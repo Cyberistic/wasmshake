@@ -12,6 +12,7 @@ print_usage :: proc() {
 
 Usage:
   wasmshake inspect <in.wasm> [--top=N] [--per-export]
+  wasmshake bloat   <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
   wasmshake shake   <in.wasm> -o <out.wasm> [options]
   wasmshake check   <in.wasm>
 
@@ -22,7 +23,8 @@ Shake options:
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
   --closed-table=<idx>      Treat specific table index as closed (repeatable)
   --trim-data-zeros         Losslessly strip/split zero runs (>=16B) in active data segments
-  --gc-data-relocs          GC dead .rodata/.data symbols via --emit-relocs (implies --trim-data-zeros)
+  --gc-relocs               Coupled 3-way CODE<->DATA<->TABLE reloc GC via --emit-relocs (alias: --gc-data-relocs)
+  --icf[=safe|all]          Identical Code Folding (default: safe, preserves fn-ptr equality; all folds all)
   --devirt                  Devirtualize single-target call_indirect (guarded, trap-preserving)
   --devirt-unchecked        Devirtualize single-target call_indirect (unchecked: drop; call)
   --trap-stub               Use shared unreachable trap stub instead of sparse active elem splitting
@@ -70,6 +72,71 @@ cmd_inspect :: proc(args: []string) -> int {
 	ierr := wasm.inspect_module(&m, path, opts)
 	if ierr != .None {
 		fmt.eprintf("error: inspect failed on %s: %v\n", path, ierr)
+		return 1
+	}
+	return 0
+}
+
+cmd_bloat :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: bloat requires <in.wasm>")
+		return 2
+	}
+	path := ""
+	opts := wasm.Bloat_Options{
+		top_n = 20,
+		shake = wasm.Shake_Options{keep_memory_export = true},
+	}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+
+	for arg in args {
+		if strings.has_prefix(arg, "--top=") {
+			if n, ok := strconv.parse_int(arg[len("--top="):]); ok {
+				opts.top_n = n
+			}
+		} else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if arg == "--prune-indirect-by-sig" {
+			opts.shake.prune_indirect_by_sig = true
+		} else if arg == "--closed-tables" {
+			opts.shake.closed_tables = true
+		} else if arg == "--gc-relocs" || arg == "--gc-data-relocs" {
+			opts.shake.gc_data_relocs = true
+		} else if !strings.has_prefix(arg, "-") && path == "" {
+			path = arg
+		} else {
+			fmt.eprintf("error: unknown bloat option: %s\n", arg)
+			return 2
+		}
+	}
+	if path == "" {
+		fmt.eprintln("error: bloat requires <in.wasm>")
+		return 2
+	}
+	opts.shake.exports = exports_list[:]
+
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("error: failed to read %s: %v\n", path, rerr)
+		return 1
+	}
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None {
+		fmt.eprintf("error: failed to parse %s: %v\n", path, perr)
+		return 1
+	}
+	defer wasm.module_destroy(&m)
+
+	berr := wasm.print_bloat_report(&m, path, opts)
+	if berr != .None {
+		fmt.eprintf("error: bloat failed on %s: %v\n", path, berr)
 		return 1
 	}
 	return 0
@@ -163,8 +230,14 @@ cmd_shake :: proc(args: []string) -> int {
 			}
 		} else if arg == "--trim-data-zeros" {
 			opts.trim_data_zeros = true
-		} else if arg == "--gc-data-relocs" {
+		} else if arg == "--gc-data-relocs" || arg == "--gc-relocs" {
 			opts.gc_data_relocs = true
+		} else if arg == "--icf" || arg == "--icf=safe" {
+			opts.icf_mode = .Safe
+		} else if arg == "--icf=all" {
+			opts.icf_mode = .All
+		} else if arg == "--icf=none" {
+			opts.icf_mode = .None
 		} else if arg == "--devirt" {
 			opts.devirt = true
 		} else if arg == "--devirt-unchecked" {
@@ -258,7 +331,7 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"devirtSigs":%d,"devirtSites":%d,"elapsedMs":%.2f,"prunedImports":[`,
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"elapsedMs":%.2f,"prunedImports":[`,
 			rep.orig_bytes, rep.out_bytes,
 			rep.orig_funcs, rep.kept_funcs,
 			rep.orig_func_imports, rep.kept_func_imports,
@@ -268,6 +341,8 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.orig_exports, rep.kept_exports,
 			rep.orig_table_slots, rep.live_table_slots, rep.pruned_table_slots,
 			rep.orig_data_bytes, rep.kept_data_bytes, rep.data_zero_bytes_trimmed,
+			rep.reloc_table_applied, rep.reloc_dead_data_syms, rep.reloc_zeroed_data_bytes,
+			rep.icf_folded_funcs, rep.icf_saved_code_bytes,
 			rep.devirt_sigs, rep.devirt_sites, elapsed_ms,
 		)
 		first := true
@@ -301,9 +376,13 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.orig_tags, rep.kept_tags, rep.orig_exports, rep.kept_exports)
 		fmt.printf("  Table:      %d slots -> %d live, %d pruned (sparse segs=%d, stub=%v)\n",
 			rep.orig_table_slots, rep.live_table_slots, rep.pruned_table_slots, rep.sparse_elem_segments, rep.used_trap_stub)
-		if rep.reloc_dead_data_syms > 0 {
-			fmt.printf("  Reloc-GC:   %d dead DATA symbols zeroed (%d non-zero bytes reclaimed)\n",
-				rep.reloc_dead_data_syms, rep.reloc_zeroed_data_bytes)
+		if rep.reloc_dead_data_syms > 0 || rep.reloc_table_applied {
+			fmt.printf("  Reloc-GC:   3-way table=%v | %d dead DATA symbols zeroed (%d non-zero bytes reclaimed)\n",
+				rep.reloc_table_applied, rep.reloc_dead_data_syms, rep.reloc_zeroed_data_bytes)
+		}
+		if rep.icf_folded_funcs > 0 {
+			fmt.printf("  ICF:        %d identical functions folded (%d code bytes saved)\n",
+				rep.icf_folded_funcs, rep.icf_saved_code_bytes)
 		}
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
@@ -324,6 +403,8 @@ main :: proc() {
 	switch cmd {
 	case "inspect":
 		code = cmd_inspect(rest)
+	case "bloat":
+		code = cmd_bloat(rest)
 	case "shake":
 		code = cmd_shake(rest)
 	case "check":

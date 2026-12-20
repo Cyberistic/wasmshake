@@ -752,3 +752,330 @@ test_reloc_gc_on_tqc_relocs :: proc(t: ^testing.T) {
 	testing.expect(t, rep.reloc_dead_data_syms > 1000, "expected >1000 dead DATA symbols reclaimed")
 	testing.expect(t, len(shaken) < 100, "expected tq_ping with --gc-data-relocs to be <100 bytes")
 }
+
+@(test)
+test_coupled_3way_reloc_vtable_gc :: proc(t: ^testing.T) {
+	// 0. Self-contained synthetic 3-way CODE <-> DATA <-> TABLE vtable test (runs in CI without corpus/):
+	//    - type 0: (i32) -> (i32)
+	//    - f0 (exported "entry"): loads vtable0 ptr (reloc.CODE MEMORY_ADDR -> sym_vt0) and call_indirect(type 0, tbl 0)
+	//    - f1 (table slot 0): live vtable0 method, references sym_lut0
+	//    - f2 (table slot 1): DEAD vtable1 method sharing EXACT SAME type 0 signature, references sym_lut1
+	//    - DATA seg 0 (64 bytes): [0..4)=vt0 (reloc.DATA TABLE_INDEX -> f1), [4..8)=vt1 (reloc.DATA TABLE_INDEX -> f2),
+	//                             [8..36)=lut0 (28 non-zero bytes), [36..64)=lut1 (28 non-zero bytes)
+	{
+		m_syn: wasm.Module
+		defer wasm.module_destroy(&m_syn)
+		t0_raw := []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}
+		append(&m_syn.types, wasm.Func_Type{raw = t0_raw, params = []u8{0x7F}, results = []u8{0x7F}})
+		append(&m_syn.func_types, 0, 0, 0)
+		append(&m_syn.tables, wasm.Table_Def{reftype = []u8{0x70}, flags = 0, min = 2, raw = []u8{0x70, 0x00, 0x02}})
+		m_syn.has_memory = true
+		m_syn.memory_raw = []u8{0x01, 0x00, 0x01}
+		append(&m_syn.exports, wasm.Export{name = "entry", kind = .Func, index = 0})
+		seg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x41, 0x00, 0x0B}}
+		append(&seg.func_indices, 1, 2)
+		append(&m_syn.elems, seg)
+
+		// f0: i32.const 1024; local.get 0; call_indirect (type 0, tbl 0); end
+		b0 := []u8{0x00, 0x41, 0x80, 0x08, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0B}
+		// f1: i32.const 1032; drop; local.get 0; i32.const 1; i32.add; end
+		b1 := []u8{0x00, 0x41, 0x88, 0x08, 0x1A, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B}
+		// f2: i32.const 1060; drop; local.get 0; i32.const 2; i32.add; end
+		b2 := []u8{0x00, 0x41, 0xA4, 0x08, 0x1A, 0x20, 0x00, 0x41, 0x02, 0x6A, 0x0B}
+		append(&m_syn.codes, b0, b1, b2)
+
+		dbuf := make([]u8, 64)
+		defer delete(dbuf)
+		for k in 0 ..< 64 { dbuf[k] = u8(0x10 + (k & 0x3F)) }
+		append(&m_syn.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x80, 0x08, 0x0B}, bytes = dbuf})
+
+		// Encode base module once to get exact code_spans & data_payload_starts, then attach linking + reloc.CODE + reloc.DATA!
+		base_bytes := wasm.encode_module(&m_syn)
+		defer delete(base_bytes)
+		m_parsed, perr := wasm.parse_module(base_bytes)
+		testing.expect_value(t, perr, wasm.Error.None)
+		defer wasm.module_destroy(&m_parsed)
+
+		// Build linking (version=2, sub_id=8 SYMTAB):
+		//   sym 0: DATA "vt0"  seg=0 off=0  size=4
+		//   sym 1: DATA "vt1"  seg=0 off=4  size=4
+		//   sym 2: DATA "lut0" seg=0 off=8  size=28
+		//   sym 3: DATA "lut1" seg=0 off=36 size=28
+		//   sym 4: FUNC index=1 "m0"
+		//   sym 5: FUNC index=2 "m1"
+		link_buf := make([dynamic]u8); defer delete(link_buf)
+		sym_sub := make([dynamic]u8);  defer delete(sym_sub)
+		wasm.write_uleb32(&sym_sub, 6)
+		// sym 0..3 DATA
+		write_data_sym :: proc(b: ^[dynamic]u8, name: string, off, sz: u32) {
+			wasm.write_byte(b, 1) // SYMTAB_DATA
+			wasm.write_uleb32(b, 0) // flags (defined)
+			wasm.write_name(b, name)
+			wasm.write_uleb32(b, 0) // seg 0
+			wasm.write_uleb32(b, off)
+			wasm.write_uleb32(b, sz)
+		}
+		write_func_sym :: proc(b: ^[dynamic]u8, idx: u32, name: string) {
+			wasm.write_byte(b, 0) // SYMTAB_FUNCTION
+			wasm.write_uleb32(b, 0)
+			wasm.write_uleb32(b, idx)
+			wasm.write_name(b, name)
+		}
+		write_data_sym(&sym_sub, "vt0", 0, 4)
+		write_data_sym(&sym_sub, "vt1", 4, 4)
+		write_data_sym(&sym_sub, "lut0", 8, 28)
+		write_data_sym(&sym_sub, "lut1", 36, 28)
+		write_func_sym(&sym_sub, 1, "m0")
+		write_func_sym(&sym_sub, 2, "m1")
+		wasm.write_uleb32(&link_buf, 2) // version 2
+		wasm.write_byte(&link_buf, 8)   // WASM_SYMBOL_TABLE
+		wasm.write_uleb32(&link_buf, u32(len(sym_sub)))
+		wasm.write_bytes(&link_buf, sym_sub[:])
+
+		// reloc.CODE: f0 -> MEMORY_ADDR_SLEB(4) sym 0 (vt0); f1 -> sym 2 (lut0); f2 -> sym 3 (lut1)
+		rcode := make([dynamic]u8); defer delete(rcode)
+		wasm.write_uleb32(&rcode, 0) // sec idx
+		wasm.write_uleb32(&rcode, 3) // count
+		wasm.write_byte(&rcode, 4); wasm.write_uleb32(&rcode, u32(m_parsed.code_spans[0][0] + 1)); wasm.write_uleb32(&rcode, 0); wasm.write_sleb32(&rcode, 0)
+		wasm.write_byte(&rcode, 4); wasm.write_uleb32(&rcode, u32(m_parsed.code_spans[1][0] + 1)); wasm.write_uleb32(&rcode, 2); wasm.write_sleb32(&rcode, 0)
+		wasm.write_byte(&rcode, 4); wasm.write_uleb32(&rcode, u32(m_parsed.code_spans[2][0] + 1)); wasm.write_uleb32(&rcode, 3); wasm.write_sleb32(&rcode, 0)
+
+		// reloc.DATA: vt0 (off 0) -> TABLE_INDEX_I32(2) sym 4 (f1); vt1 (off 4) -> TABLE_INDEX_I32(2) sym 5 (f2)
+		rdata := make([dynamic]u8); defer delete(rdata)
+		wasm.write_uleb32(&rdata, 0) // sec idx
+		wasm.write_uleb32(&rdata, 2) // count
+		dstart := u32(m_parsed.data_payload_starts[0])
+		wasm.write_byte(&rdata, 2); wasm.write_uleb32(&rdata, dstart + 0); wasm.write_uleb32(&rdata, 4)
+		wasm.write_byte(&rdata, 2); wasm.write_uleb32(&rdata, dstart + 4); wasm.write_uleb32(&rdata, 5)
+
+		append(&m_parsed.customs,
+			wasm.Custom_Section{name = "linking", payload = link_buf[:]},
+			wasm.Custom_Section{name = "reloc.CODE", payload = rcode[:]},
+			wasm.Custom_Section{name = "reloc.DATA", payload = rdata[:]},
+		)
+
+		// Sig-only keeps BOTH f1 and f2 (2/2 slots, 3 funcs, 64 data bytes).
+		s_sig, rep_sig, e_sig := wasm.shake_module(&m_parsed, wasm.Shake_Options{
+			exports = []string{"entry"}, prune_indirect_by_sig = true, trim_data_zeros = true, strip_custom = true,
+		})
+		testing.expect_value(t, e_sig, wasm.Error.None)
+		defer delete(s_sig)
+		testing.expect_value(t, rep_sig.kept_funcs, 3)
+		testing.expect_value(t, rep_sig.live_table_slots, 2)
+		testing.expect_value(t, rep_sig.kept_data_bytes, 64)
+
+		// 3-way coupled --gc-relocs eliminates f2 (dead vtable1 method), vt1 (4B), AND lut1 (28B)!
+		s_3w, rep_3w, e_3w := wasm.shake_module(&m_parsed, wasm.Shake_Options{
+			exports = []string{"entry"}, prune_indirect_by_sig = true, gc_data_relocs = true, strip_custom = true,
+		})
+		testing.expect_value(t, e_3w, wasm.Error.None)
+		defer delete(s_3w)
+		testing.expect_value(t, rep_3w.reloc_table_applied, true)
+		testing.expect_value(t, rep_3w.kept_funcs, 2)
+		testing.expect_value(t, rep_3w.live_table_slots, 1)
+		testing.expect_value(t, rep_3w.pruned_table_slots, 1)
+		testing.expect_value(t, rep_3w.reloc_dead_data_syms, 2) // vt1 + lut1
+		testing.expect_value(t, rep_3w.reloc_zeroed_data_bytes, 32)
+		testing.expect_value(t, rep_3w.kept_data_bytes, 36) // vt0(4) + 4B gap(<16B kept) + lut0(28) = 36B; trailing lut1(28B) trimmed!
+	}
+
+	// 1. Rust 40-impl dyn Trait vtable binary (all 80 methods share identical (i32,i32,i32)->(i32) sig).
+	rust_data, rerr := os.read_entire_file("corpus/v02_vtables/rust_dyn_trait.wasm", context.allocator)
+	if rerr == nil {
+		defer delete(rust_data)
+		m, err := wasm.parse_module(rust_data)
+		testing.expect_value(t, err, wasm.Error.None)
+		defer wasm.module_destroy(&m)
+
+		// Sig-only cannot prune any of the 80 same-signature slots.
+		s_sig, rep_sig, e1 := wasm.shake_module(&m, wasm.Shake_Options{
+			exports               = []string{"run_filter_01"},
+			prune_indirect_by_sig = true,
+			trim_data_zeros       = true,
+			keep_memory_export    = true,
+			strip_custom          = true,
+		})
+		testing.expect_value(t, e1, wasm.Error.None)
+		defer delete(s_sig)
+		testing.expect_value(t, rep_sig.live_table_slots, 80)
+		testing.expect_value(t, rep_sig.pruned_table_slots, 0)
+
+		// Coupled 3-way CODE<->DATA<->TABLE eliminates 39/40 dead dyn Trait impls (78/80 slots)!
+		s_3w, rep_3w, e2 := wasm.shake_module(&m, wasm.Shake_Options{
+			exports               = []string{"run_filter_01"},
+			prune_indirect_by_sig = true,
+			gc_data_relocs        = true,
+			keep_memory_export    = true,
+			strip_custom          = true,
+		})
+		testing.expect_value(t, e2, wasm.Error.None)
+		defer delete(s_3w)
+		testing.expect_value(t, rep_3w.reloc_table_applied, true)
+		testing.expect_value(t, rep_3w.kept_funcs, 4)
+		testing.expect_value(t, rep_3w.live_table_slots, 2)
+		testing.expect_value(t, rep_3w.pruned_table_slots, 78)
+		testing.expect(t, rep_3w.kept_data_bytes < 2048, "expected dead vtables & LUTs reclaimed")
+	}
+
+	// 2. C++ 30-subclass virtual hierarchy binary (all 60 virtual methods share identical signature).
+	cpp_data, cerr := os.read_entire_file("corpus/v02_vtables/cpp_vtables.wasm", context.allocator)
+	if cerr == nil {
+		defer delete(cpp_data)
+		m, err := wasm.parse_module(cpp_data)
+		testing.expect_value(t, err, wasm.Error.None)
+		defer wasm.module_destroy(&m)
+
+		s_3w, rep_3w, e2 := wasm.shake_module(&m, wasm.Shake_Options{
+			exports               = []string{"run_codec_01"},
+			prune_indirect_by_sig = true,
+			gc_data_relocs        = true,
+			keep_memory_export    = true,
+			strip_custom          = true,
+		})
+		testing.expect_value(t, e2, wasm.Error.None)
+		defer delete(s_3w)
+		testing.expect_value(t, rep_3w.reloc_table_applied, true)
+		testing.expect_value(t, rep_3w.kept_funcs, 4)
+		testing.expect_value(t, rep_3w.live_table_slots, 2)
+		testing.expect_value(t, rep_3w.pruned_table_slots, 58)
+	}
+}
+
+@(test)
+test_icf_safe_vs_all_and_fixed_point :: proc(t: ^testing.T) {
+	// Build synthetic module with:
+	//   type 0: () -> (i32)
+	//   f0, f1: identical non-addr-taken leaves returning 42
+	//   f2: calls f0; f3: calls f1 (become identical in round 2 after f1 folds into f0!)
+	//   f4, f5: identical addr-taken table funcs returning 99
+	//   f6: non-addr-taken clone of f4 returning 99
+	//   f7 (exported "main"): calls f2, f3, f6, and call_indirect(type 0, tbl 0)
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+
+	t0_raw := []u8{0x60, 0x00, 0x01, 0x7F}
+	append(&m.types, wasm.Func_Type{raw = t0_raw, results = []u8{0x7F}})
+	for _ in 0 ..< 8 { append(&m.func_types, 0) }
+	append(&m.tables, wasm.Table_Def{
+		reftype = []u8{0x70}, flags = 0, min = 2,
+		raw     = []u8{0x70, 0x00, 0x02},
+	})
+	append(&m.exports, wasm.Export{name = "main", kind = .Func, index = 7})
+
+	seg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x41, 0x00, 0x0B}}
+	append(&seg.func_indices, 4, 5)
+	append(&m.elems, seg)
+
+	leaf42 := []u8{0x00, 0x41, 42, 0x0B}
+	call_f0 := []u8{0x00, 0x10, 0x00, 0x0B}
+	call_f1 := []u8{0x00, 0x10, 0x01, 0x0B}
+	leaf99 := []u8{0x00, 0x41, 0xE3, 0x00, 0x0B} // i32.const 99
+	// main: call f2 + call f3 + call f6 + call_indirect(0,0,0)
+	main_body := []u8{
+		0x00,
+		0x10, 0x02,
+		0x10, 0x03, 0x6A,
+		0x10, 0x06, 0x6A,
+		0x41, 0x00, 0x11, 0x00, 0x00, 0x6A,
+		0x0B,
+	}
+	append(&m.codes, leaf42, leaf42, call_f0, call_f1, leaf99, leaf99, leaf99, main_body)
+
+	// 1. Safe ICF: folds f1->f0, f3->f2 (round 2!), and f6->f4, keeping f4 & f5 distinct!
+	out_safe, rep_safe, e1 := wasm.shake_module(&m, wasm.Shake_Options{icf_mode = .Safe})
+	testing.expect_value(t, e1, wasm.Error.None)
+	defer delete(out_safe)
+	testing.expect_value(t, rep_safe.icf_folded_funcs, 3)
+	testing.expect_value(t, rep_safe.kept_funcs, 5)
+
+	m_safe, ps := wasm.parse_module(out_safe)
+	testing.expect_value(t, ps, wasm.Error.None)
+	defer wasm.module_destroy(&m_safe)
+	testing.expect_value(t, len(m_safe.elems[0].func_indices), 2)
+	testing.expect(t, m_safe.elems[0].func_indices[0] != m_safe.elems[0].func_indices[1],
+		"icf=safe must preserve distinct address-taken table functions")
+
+	// 2. All ICF: ALSO folds f5->f4 (4 folded total, 4 funcs kept).
+	out_all, rep_all, e2 := wasm.shake_module(&m, wasm.Shake_Options{icf_mode = .All})
+	testing.expect_value(t, e2, wasm.Error.None)
+	defer delete(out_all)
+	testing.expect_value(t, rep_all.icf_folded_funcs, 4)
+	testing.expect_value(t, rep_all.kept_funcs, 4)
+}
+
+@(test)
+test_bloat_dominator_retained_sizes :: proc(t: ^testing.T) {
+	// Graph:
+	//   export "entry" -> f0 (10 B) -> f1 (20 B) -> f3 (30 B)
+	//                              \-> f2 (15 B) -> f3 (30 B)
+	//   f0 also exclusively calls f4 (50 B) -> f5 (100 B).
+	// Expected dominator retained sizes:
+	//   f5: 100 B (dominated by f4)
+	//   f4: 150 B (50 + 100, dominated by f0)
+	//   f3: 30 B (reachable via both f1 and f2 -> idom is f0!)
+	//   f1: 20 B (does NOT dominate f3)
+	//   f2: 15 B (does NOT dominate f3)
+	//   f0: 225 B (10 + 20 + 15 + 30 + 150)
+	make_pad_body :: proc(calls: []u8, total_len: int, alloc := context.allocator) -> []u8 {
+		buf := make([dynamic]u8, 0, total_len, alloc)
+		append(&buf, 0x00) // 0 locals
+		for c in calls {
+			append(&buf, 0x10, c)
+		}
+		for len(buf) + 1 < total_len {
+			append(&buf, 0x01) // nop
+		}
+		append(&buf, 0x0B) // end
+		return buf[:]
+	}
+
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	for _ in 0 ..< 6 { append(&m.func_types, 0) }
+	append(&m.exports, wasm.Export{name = "entry", kind = .Func, index = 0})
+
+	b0 := make_pad_body([]u8{1, 2, 4}, 10); defer delete(b0)
+	b1 := make_pad_body([]u8{3}, 20);       defer delete(b1)
+	b2 := make_pad_body([]u8{3}, 15);       defer delete(b2)
+	b3 := make_pad_body(nil, 30);           defer delete(b3)
+	b4 := make_pad_body([]u8{5}, 50);       defer delete(b4)
+	b5 := make_pad_body(nil, 100);          defer delete(b5)
+	append(&m.codes, b0, b1, b2, b3, b4, b5)
+
+	rep, err := wasm.analyze_bloat(&m, wasm.Bloat_Options{top_n = 10})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.bloat_report_destroy(&rep)
+
+	testing.expect_value(t, rep.live_code_bytes, 225)
+	ret_by_func: [6]int
+	for nd in rep.nodes {
+		if nd.kind == .Func && nd.fidx < 6 {
+			ret_by_func[nd.fidx] = nd.retained_bytes
+		}
+	}
+	testing.expect_value(t, ret_by_func[0], 225)
+	testing.expect_value(t, ret_by_func[1], 20)
+	testing.expect_value(t, ret_by_func[2], 15)
+	testing.expect_value(t, ret_by_func[3], 30)
+	testing.expect_value(t, ret_by_func[4], 150)
+	testing.expect_value(t, ret_by_func[5], 100)
+}
+
+@(test)
+test_self_hosted_wasmshake_valid :: proc(t: ^testing.T) {
+	data, rerr := os.read_entire_file("packages/wasmshake-plugin/wasmshake.wasm", context.allocator)
+	if rerr != nil { return }
+	defer delete(data)
+
+	m, err := wasm.parse_module(data)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.module_destroy(&m)
+	testing.expect(t, len(m.codes) > 50, "expected self-hosted wasmshake.wasm engine functions")
+	for body in m.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		berr := wasm.scan_code_body(body, &refs)
+		testing.expect_value(t, berr, wasm.Error.None)
+	}
+}

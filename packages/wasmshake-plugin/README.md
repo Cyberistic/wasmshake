@@ -1,24 +1,18 @@
 # `wasmshake-plugin`
 
-Post-AST-tree-shaking WebAssembly tree-shaker plugin for **Vite**, **Rollup**, **Rolldown**, and **esbuild**.
+Post-AST-tree-shaking WebAssembly tree-shaker plugin for **Vite**, **Rollup**, **Rolldown**, and **esbuild** — **with a bundled self-hosted `wasmshake.wasm` engine (zero native binary installation required!)**.
 
-Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code, walks the surviving AST with zero regexes and zero hardcoded wrapper maps, extracts the exact Wasm exports actually reachable from your app, invokes the native `wasmshake` binary (with SHA-256 content-addressable disk caching), and optionally strips dead JS import stubs (`stripDeadImportStubs: true`).
+Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code, walks the surviving AST with zero regexes and zero hardcoded wrapper maps (including **Class-Method AST Shaking** for `wasm-bindgen` ES6 wrapper classes), extracts the exact Wasm exports actually reachable from your app, runs `wasmshake` (automatically using the native CLI fast-path when available or falling back seamlessly to the bundled 141 KiB self-hosted `wasmshake.wasm` in-process with SHA-256 content-addressable disk caching), and optionally strips dead JS import stubs (`stripDeadImportStubs: true`).
 
-## Prerequisites
-
-Install the `wasmshake` CLI binary on your `PATH` (or pass `binPath: '/path/to/wasmshake'`):
-
-```bash
-# Build from source (requires Odin)
-git clone https://github.com/Cyberistic/wasmshake.git
-cd wasmshake && make build
-```
-
-Then install the plugin:
+## Install
 
 ```bash
 npm install -D wasmshake-plugin
 ```
+
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`144,727 B` raw / `50.2 KiB` gzip-9, byte-for-byte identical output to the native Odin CLI).
+
+If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
 ## Quickstart
 
@@ -36,6 +30,7 @@ export default defineConfig({
       assetName: 'module.wasm',
       pruneIndirectBySig: true,
       trimDataZeros: true,
+      icf: 'safe',
       stripCustom: true,
       stripDeadImportStubs: true,
     }),
@@ -58,6 +53,7 @@ export default {
       assetName: 'module.wasm',
       pruneIndirectBySig: true,
       trimDataZeros: true,
+      icf: 'safe',
       stripCustom: true,
     }),
   ],
@@ -82,6 +78,7 @@ await esbuild.build({
       assetName: 'module.wasm',
       pruneIndirectBySig: true,
       trimDataZeros: true,
+      icf: 'safe',
       stripCustom: true,
       stripDeadImportStubs: true,
     }),
@@ -89,18 +86,40 @@ await esbuild.build({
 });
 ```
 
-## Library Author Guide: Reclaiming Dead `.rodata` / `.data` with `--emit-relocs`
+### Programmatic In-Process API (Zero Disk I/O, Zero Native Binary)
 
-Standard stripped `.wasm` binaries merge all `.rodata`/`.data` symbols into opaque active data segments, so tree-shakers can strip dead code and zero runs (`trimDataZeros: true`) but cannot identify dead non-zero constants (lookup tables, grammar tables, RTTI).
+```js
+import { readFileSync } from 'node:fs';
+import { shakeWasmInProcess } from 'wasmshake-plugin';
 
-If you publish a `.wasm` library and want downstream consumers to tree-shake dead static data too:
+const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
+  exportsList: ['memory', 'decode', '__wbindgen_malloc', '__wbindgen_free'],
+  pruneIndirectBySig: true,
+  trimDataZeros: true,
+  icf: 'safe',
+  stripCustom: true,
+});
+```
+
+## v0.2.0 Highlights
+
+- **Zero-Install Self-Hosted `wasmshake.wasm`**: `144,727 B` (`50.2 KiB` gzip-9), verified **byte-for-byte identical** to the native Odin binary across `photon-node`, TinyQuery `tqc_relocs.wasm`, `@jsquash/png`, and a 120-language highlighter.
+- **Class-Method AST Shaking**: Detects ES6 `class C { m() { wasm.x() } }` and `C.prototype.m = ...` inside Wasm wrapper modules, excludes unreferenced non-lifecycle class methods from Wasm export extraction, and fails open safely on `C.prototype[dyn]`, `for..in`, `Object.getOwnPropertyNames(C.prototype)`, or exported classes. Shrinks zero-config `@silvia-odwyer/photon-node` in both esbuild and Rollup from `1,881,634 B` (`1.88 MB`) down to **`578,138 B (-69.3%)`** with 100% RGBA pixel parity!
+- **Coupled 3-Way `CODE ↔ DATA ↔ TABLE` Relocation GC (`gcDataRelocs: true`)**: Eliminates dead Rust `dyn Trait` / C++ vtable methods even when they share the exact same signature, plus their dead vtables and `.rodata` tables!
+- **Identical Code Folding (`icf: 'safe' | 'all'`)**: Fixed-point duplicate function folding preserving function-pointer equality by default (`'safe'`).
+
+## Library Author Guide: Reclaiming Dead Vtables & `.rodata` with `--emit-relocs`
+
+Standard stripped `.wasm` binaries merge all `.rodata`/`.data` symbols into opaque active data segments and erase which functions belong to which vtables.
+
+If you publish a `.wasm` library and want downstream consumers to tree-shake dead vtables, dead same-signature `dyn Trait` / virtual methods, and dead `.rodata` too:
 
 1. **Expose independent operations as separate Wasm exports** (avoid a single runtime string-dispatch registry that retains all subsystems).
-2. **Link with `wasm-ld --emit-relocs`** so `linking`, `reloc.CODE`, and `reloc.DATA` sections preserve exact `DATA` symbol boundaries:
+2. **Link with `wasm-ld --emit-relocs`** so `linking`, `reloc.CODE`, and `reloc.DATA` preserve exact `DATA` symbol and `TABLE_INDEX` vtable edges:
    - **Odin**: `odin build . -target:js_wasm32 -o:size -extra-linker-flags:"--emit-relocs --gc-sections"`
-   - **C / Clang**: `clang --target=wasm32 -Os -Wl,--emit-relocs,--gc-sections,--no-entry ...`
-   - **Rust**: `RUSTFLAGS="-C link-arg=--emit-relocs" cargo build --target wasm32-unknown-unknown --release`
-3. **Enable `gcDataRelocs: true`** in the plugin options (or `--gc-data-relocs` in the CLI). `wasmshake` traces transitive `DATA` symbol reachability from live functions, zeros dead symbols in place (zero address shifts), splits them out via `--trim-data-zeros`, and strips the custom relocation sections from the final production `.wasm`.
+   - **C / C++**: `clang++ --target=wasm32 -Oz -Wl,--emit-relocs,--gc-sections,--no-entry ...`
+   - **Rust**: `rustc --target=wasm32-unknown-unknown -C opt-level=z --emit=obj ...` + `wasm-ld --emit-relocs --gc-sections ...`
+3. **Enable `gcDataRelocs: true`** in the plugin options (or `--gc-relocs` in the CLI).
 
 ## Options
 
@@ -109,13 +128,15 @@ If you publish a `.wasm` library and want downstream consumers to tree-shake dea
 | `wasmPath` | *(required)* | Path to input `.wasm` binary |
 | `assetName` | `'module.wasm'` | Emitted `.wasm` filename in output directory |
 | `outWasmPath` | `null` | *(esbuild only)* Explicit output path for shaken `.wasm` |
-| `binPath` | local `./wasmshake` or `'wasmshake'` on `PATH` | Path to `wasmshake` binary |
+| `engine` | `'auto'` | `'auto'` (native fast-path + `wasmshake.wasm` fallback), `'wasm'` (in-process only), or `'native'` |
+| `binPath` | auto-detected | Explicit path to `wasmshake` binary, or `null` to force `wasmshake.wasm` |
 | `cacheDir` | `'.wasmshake-cache'` | SHA-256 content-addressable cache directory |
 | `implicitExports` | `['memory']` | Exports always kept if present in the binary |
 | `pruneIndirectBySig` | `true` | Signature-filtered `call_indirect` pruning on closed tables |
 | `closedTables` | `false` | Treat imported/exported tables as closed |
 | `trimDataZeros` | `true` | Losslessly strip/split zero runs (`>= 16 B`) in active data |
-| `gcDataRelocs` | `false` | GC unreachable `.rodata`/`.data` via `--emit-relocs` metadata |
+| `gcDataRelocs` | `false` | Coupled 3-way `CODE ↔ DATA ↔ TABLE` reloc GC via `--emit-relocs` |
+| `icf` | `false` | Identical Code Folding (`false`, `true` / `'safe'`, or `'all'`) |
 | `devirt` | `false` | Guarded, trap-preserving single-target `call_indirect` devirtualization |
 | `devirtUnchecked` | `false` | Unchecked single-target `call_indirect` devirtualization |
 | `trapStub` | `false` | Shared `unreachable` stub instead of sparse active `elem` splitting |

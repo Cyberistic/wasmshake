@@ -10,7 +10,8 @@ Shake_Options :: struct {
 	closed_table_indices:  []u32,    // specific table indices explicitly marked closed
 	use_trap_stub:         bool,     // force shared unreachable trap stub instead of sparse active elem splitting
 	trim_data_zeros:       bool,     // lossless active .data zero-run splitting & leading/trailing zero trimming
-	gc_data_relocs:        bool,     // zero unreachable DATA symbols via linking + reloc.CODE/DATA (implies trim_data_zeros)
+	gc_data_relocs:        bool,     // coupled 3-way CODE<->DATA<->TABLE reloc GC via --emit-relocs (implies trim_data_zeros)
+	icf_mode:              Icf_Mode, // identical code folding (.None, .Safe, .All)
 	devirt:                bool,     // single-target call_indirect guarded devirtualization (100% trap-preserving)
 	devirt_unchecked:      bool,     // single-target call_indirect unchecked devirtualization (drop; call $f)
 	keep_imports:          bool,     // if true, never drop unused function/tag imports
@@ -51,6 +52,9 @@ Shake_Report :: struct {
 	data_segments_split:     int,
 	reloc_dead_data_syms:    int,
 	reloc_zeroed_data_bytes: int,
+	reloc_table_applied:     bool,
+	icf_folded_funcs:        int,
+	icf_saved_code_bytes:    int,
 	devirt_sigs:             int,
 	devirt_sites:            int,
 }
@@ -188,7 +192,7 @@ compute_canonical_types :: proc(m: ^Module, allocator := context.allocator) -> (
 	return canon, int(next_id)
 }
 
-// Reachability result used by both `shake_module` and `inspect`.
+// Reachability result used by `shake_module`, `inspect`, and `bloat`.
 Reachability :: struct {
 	live_func:             []bool,
 	live_global:           []bool,
@@ -205,6 +209,12 @@ Reachability :: struct {
 	n_canon_types:         int,
 	called_sigs:           [][]bool, // [table_idx][canon_type_id]
 	elem_targets_table:    [][]bool, // [elem_idx][table_idx]
+	// Coupled 3-way relocation reachability state (populated when opts.gc_data_relocs is active):
+	reloc_graph:           Reloc_Graph,
+	reloc_applied:         bool,
+	reloc_table_applied:   bool,
+	reloc_live_data_sym:   []bool,
+	reloc_live_table_func: []bool,
 }
 
 reachability_destroy :: proc(rc: ^Reachability) {
@@ -227,6 +237,9 @@ reachability_destroy :: proc(rc: ^Reachability) {
 	delete(rc.called_sigs)
 	for row in rc.elem_targets_table { delete(row) }
 	delete(rc.elem_targets_table)
+	reloc_graph_destroy(&rc.reloc_graph)
+	delete(rc.reloc_live_data_sym)
+	delete(rc.reloc_live_table_func)
 }
 
 analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, Error) {
@@ -372,6 +385,29 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 	defer delete(func_work)
 	global_work := make([dynamic]u32)
 	defer delete(global_work)
+	data_sym_work := make([dynamic]u32)
+	defer delete(data_sym_work)
+
+	// Optional coupled 3-way CODE <-> DATA <-> TABLE relocation graph (`--gc-data-relocs` / `--gc-relocs`).
+	reloc_aborted := false
+	if opts.gc_data_relocs {
+		rc.reloc_graph = parse_reloc_graph(m)
+		if rc.reloc_graph.valid {
+			rc.reloc_live_data_sym = make([]bool, len(rc.reloc_graph.syms))
+			rc.reloc_live_table_func = make([]bool, n_funcs)
+			for dsym in rc.reloc_graph.root_data_syms {
+				if int(dsym) < len(rc.reloc_live_data_sym) && !rc.reloc_live_data_sym[dsym] {
+					rc.reloc_live_data_sym[dsym] = true
+					append(&data_sym_work, dsym)
+				}
+			}
+			for tf in rc.reloc_graph.root_table_funcs {
+				if int(tf) < len(rc.reloc_live_table_func) {
+					rc.reloc_live_table_func[tf] = true
+				}
+			}
+		}
+	}
 
 	mark_func :: proc(rc: ^Reachability, work: ^[dynamic]u32, fidx: u32) -> bool {
 		if int(fidx) >= len(rc.live_func) || rc.live_func[fidx] { return false }
@@ -384,6 +420,13 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 		if int(gidx) >= len(rc.live_global) || rc.live_global[gidx] { return false }
 		rc.live_global[gidx] = true
 		append(work, gidx)
+		return true
+	}
+
+	mark_data_sym :: proc(rc: ^Reachability, work: ^[dynamic]u32, si: u32) -> bool {
+		if int(si) >= len(rc.reloc_live_data_sym) || rc.reloc_live_data_sym[si] { return false }
+		rc.reloc_live_data_sym[si] = true
+		append(work, si)
 		return true
 	}
 
@@ -526,6 +569,50 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 					}
 				}
 			}
+
+			// Coupled CODE -> DATA / TABLE edges from reloc.CODE.
+			if rc.reloc_graph.valid && !reloc_aborted && def_f < len(rc.reloc_graph.func_has_sec_reloc) {
+				if rc.reloc_graph.func_has_sec_reloc[def_f] {
+					reloc_aborted = true
+					changed = true
+				} else {
+					for dsym in rc.reloc_graph.func_data_refs[def_f] {
+						if mark_data_sym(&rc, &data_sym_work, dsym) { changed = true }
+					}
+					for tf in rc.reloc_graph.func_table_func_refs[def_f] {
+						if int(tf) < len(rc.reloc_live_table_func) && !rc.reloc_live_table_func[tf] {
+							rc.reloc_live_table_func[tf] = true
+							changed = true
+						}
+					}
+					for df in rc.reloc_graph.func_direct_func_refs[def_f] {
+						if mark_func(&rc, &func_work, df) { changed = true }
+					}
+					for g in rc.reloc_graph.func_global_refs[def_f] {
+						if mark_global(&rc, &global_work, g) { changed = true }
+					}
+				}
+			}
+		}
+
+		// Drain DATA symbol worklist (DATA -> DATA & DATA -> TABLE_INDEX vtable slots!).
+		if rc.reloc_graph.valid && !reloc_aborted {
+			for len(data_sym_work) > 0 {
+				dsym := pop(&data_sym_work)
+				if nbrs, ok := rc.reloc_graph.data_to_data[dsym]; ok {
+					for dst in nbrs {
+						if mark_data_sym(&rc, &data_sym_work, dst) { changed = true }
+					}
+				}
+				if tfs, ok := rc.reloc_graph.data_to_table_func[dsym]; ok {
+					for tf in tfs {
+						if int(tf) < len(rc.reloc_live_table_func) && !rc.reloc_live_table_func[tf] {
+							rc.reloc_live_table_func[tf] = true
+							changed = true
+						}
+					}
+				}
+			}
 		}
 
 		// Propagate table -> elem -> function reachability.
@@ -538,14 +625,27 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 
 			for t in 0 ..< n_tables {
 				if !rc.elem_targets_table[ei][t] { continue }
-				keep_all := rc.table_open[t] || (!opts.prune_indirect_by_sig && rc.any_indirect_on_table[t])
-				filter_by_sig := !keep_all && opts.prune_indirect_by_sig && rc.any_indirect_on_table[t]
-				if !keep_all && !filter_by_sig { continue }
+				use_reloc_table := rc.reloc_graph.valid && rc.reloc_graph.can_prune_tables && !reloc_aborted && !rc.table_open[t] && t == 0
+				keep_all := rc.table_open[t] || (!use_reloc_table && !opts.prune_indirect_by_sig && rc.any_indirect_on_table[t])
+				filter_by_sig := !keep_all && !use_reloc_table && opts.prune_indirect_by_sig && rc.any_indirect_on_table[t]
+				reloc_active := use_reloc_table && rc.any_indirect_on_table[t]
+				if !keep_all && !filter_by_sig && !reloc_active { continue }
 
 				if seg.flags <= 3 {
 					for fi in seg.func_indices {
 						if keep_all {
 							if mark_func(&rc, &func_work, fi) { changed = true }
+						} else if reloc_active {
+							if int(fi) < len(rc.reloc_live_table_func) && rc.reloc_live_table_func[fi] {
+								sig_ok := true
+								if opts.prune_indirect_by_sig {
+									ft, ok := func_type_index(m, fi)
+									sig_ok = ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]]
+								}
+								if sig_ok {
+									if mark_func(&rc, &func_work, fi) { changed = true }
+								}
+							}
 						} else if filter_by_sig {
 							ft, ok := func_type_index(m, fi)
 							if ok && int(ft) < len(rc.canon_type) {
@@ -561,6 +661,17 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 					for fi in elem_expr_refs[ei].ref_funcs {
 						if keep_all {
 							if mark_func(&rc, &func_work, fi) { changed = true }
+						} else if reloc_active {
+							if int(fi) < len(rc.reloc_live_table_func) && rc.reloc_live_table_func[fi] {
+								sig_ok := true
+								if opts.prune_indirect_by_sig {
+									ft, ok := func_type_index(m, fi)
+									sig_ok = ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]]
+								}
+								if sig_ok {
+									if mark_func(&rc, &func_work, fi) { changed = true }
+								}
+							}
 						} else if filter_by_sig {
 							ft, ok := func_type_index(m, fi)
 							if ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]] {
@@ -575,11 +686,13 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 			}
 		}
 
-		if !changed && len(func_work) == 0 && len(global_work) == 0 {
+		if !changed && len(func_work) == 0 && len(global_work) == 0 && len(data_sym_work) == 0 {
 			break
 		}
 	}
 
+	rc.reloc_applied = rc.reloc_graph.valid && !reloc_aborted
+	rc.reloc_table_applied = rc.reloc_applied && rc.reloc_graph.can_prune_tables
 	return rc, .None
 }
 
@@ -606,6 +719,14 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	rc, err := analyze_reachability(m, opts)
 	if err != .None { return nil, report, err }
 	defer reachability_destroy(&rc)
+	report.reloc_table_applied = rc.reloc_table_applied
+
+	// Optional Identical Code Folding (`--icf` / `--icf=safe` / `--icf=all`).
+	icf_res, icf_err := compute_icf(m, &rc, opts.icf_mode)
+	if icf_err != .None { return nil, report, icf_err }
+	defer icf_result_destroy(&icf_res)
+	report.icf_folded_funcs = icf_res.folded_funcs
+	report.icf_saved_code_bytes = icf_res.saved_code_bytes
 
 	// Check whether any live bytecode references elem/data indices or initializes tables dynamically.
 	n_tables := int(m.n_table_imports) + len(m.tables)
@@ -654,10 +775,13 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 
 		has_dead := false
 		if seg.flags <= 3 {
+			reloc_t0 := seg.flags == 0 && rc.reloc_table_applied && len(rc.table_open) > 0 && !rc.table_open[0]
 			for fi in seg.func_indices {
-				if int(fi) < len(rc.live_func) && !rc.live_func[fi] {
-					has_dead = true
-					break
+				if int(fi) < len(rc.live_func) {
+					if !rc.live_func[fi] || (reloc_t0 && !rc.reloc_live_table_func[fi]) {
+						has_dead = true
+						break
+					}
 				}
 			}
 		}
@@ -726,10 +850,17 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 
 	for i in 0 ..< len(m.func_types) {
 		old_fidx := m.n_func_imports + u32(i)
-		if rc.live_func[old_fidx] {
+		if rc.live_func[old_fidx] && icf_res.canon_func[old_fidx] == old_fidx {
 			func_map[old_fidx] = new_func_idx
 			append(&kept_def_indices, i)
 			new_func_idx += 1
+		}
+	}
+	// Map ICF-folded functions to their canonical representative's new index.
+	for i in 0 ..< len(m.func_types) {
+		old_fidx := m.n_func_imports + u32(i)
+		if rc.live_func[old_fidx] && icf_res.canon_func[old_fidx] != old_fidx {
+			func_map[old_fidx] = func_map[icf_res.canon_func[old_fidx]]
 		}
 	}
 
@@ -915,12 +1046,13 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 				same_func := true
 				for slot, fi in slot_func {
 					if int(fi) >= len(rc.live_func) || !rc.live_func[fi] { continue }
+					if t == 0 && rc.reloc_table_applied && !rc.reloc_live_table_func[fi] { continue }
 					ft, ok := func_type_index(m, fi)
 					if !ok || int(ft) >= len(rc.canon_type) || int(rc.canon_type[ft]) != cs { continue }
 					if match_slots == 0 {
 						only_slot = slot
 						unique_func = fi
-					} else if fi != unique_func {
+					} else if func_map[fi] != func_map[unique_func] {
 						same_func = false
 					}
 					match_slots += 1
@@ -1075,6 +1207,9 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 
 	slot_is_live_in_t0 :: proc(m: ^Module, rc: ^Reachability, devirt_pruned_sig: [][]bool, fi: u32) -> bool {
 		if int(fi) >= len(rc.live_func) || !rc.live_func[fi] { return false }
+		if rc.reloc_table_applied && len(rc.table_open) > 0 && !rc.table_open[0] && !rc.reloc_live_table_func[fi] {
+			return false
+		}
 		if len(devirt_pruned_sig) > 0 {
 			if ft, ok := func_type_index(m, fi); ok && int(ft) < len(rc.canon_type) {
 				cs := rc.canon_type[ft]
@@ -1221,11 +1356,11 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	}
 	out_mod.elems = new_elems
 
-	// Optional relocation-guided active `.data` GC (`--gc-data-relocs`).
+	// Optional relocation-guided active `.data` GC (`--gc-data-relocs` / `--gc-relocs`).
 	reloc_gc: Reloc_GC_Result
 	defer reloc_gc_result_destroy(&reloc_gc)
-	if opts.gc_data_relocs {
-		reloc_gc = gc_data_via_relocs(m, rc.live_func)
+	if opts.gc_data_relocs && rc.reloc_applied {
+		reloc_gc = apply_reloc_data_gc(m, &rc.reloc_graph, rc.reloc_live_data_sym)
 		if reloc_gc.applied {
 			report.reloc_dead_data_syms = reloc_gc.dead_syms
 			report.reloc_zeroed_data_bytes = reloc_gc.zeroed_bytes
@@ -1346,7 +1481,16 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 				continue // stale after index compaction
 			}
 			if c.name == "name" {
-				rewritten_name := rewrite_name_section(c.payload, rc.live_func, func_map)
+				// Filter name section to kept representative functions (so no duplicate funcidx after ICF).
+				kept_rep_mask := make([]bool, len(rc.live_func))
+				defer delete(kept_rep_mask)
+				for i in 0 ..< int(m.n_func_imports) {
+					if rc.live_func[i] || opts.keep_imports { kept_rep_mask[i] = true }
+				}
+				for di in kept_def_indices {
+					kept_rep_mask[m.n_func_imports + u32(di)] = true
+				}
+				rewritten_name := rewrite_name_section(c.payload, kept_rep_mask, func_map)
 				append(&alloc_exprs, rewritten_name)
 				append(&new_customs, Custom_Section{
 					name     = "name",

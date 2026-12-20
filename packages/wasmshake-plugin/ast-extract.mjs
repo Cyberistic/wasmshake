@@ -187,6 +187,8 @@ export function extractWasmExportsFromAst(code, options = {}) {
   const nodeScope = new WeakMap();
   const fnBindings = new Map(); // fnNode -> Binding | null (for named/assigned functions)
   const bindingToFn = new Map(); // bindingId -> fnNode
+  const classBindings = new Map(); // classNode -> Binding | null
+  const bindingToClass = new Map(); // bindingId -> classNode
 
   function makeScope(parent, isFunctionScope, ownerNode) {
     return { parent, isFunctionScope, ownerNode, bindings: new Map() };
@@ -280,7 +282,9 @@ export function extractWasmExportsFromAst(code, options = {}) {
         for (const id of ids) declareBinding(innerScope, id, node, null);
       }
     } else if (node.type === 'ClassDeclaration' && node.id) {
-      declareBinding(scope, node.id, node, node);
+      const b = declareBinding(scope, node.id, node, node);
+      classBindings.set(node, b);
+      bindingToClass.set(b.id, node);
     } else if (node.type === 'VariableDeclaration') {
       const targetScope = node.kind === 'var' ? hoistScope(scope) : scope;
       for (const d of node.declarations) {
@@ -292,6 +296,9 @@ export function extractWasmExportsFromAst(code, options = {}) {
           if (init && isFunctionNode(init)) {
             fnBindings.set(init, b);
             bindingToFn.set(b.id, init);
+          } else if (init && init.type === 'ClassExpression') {
+            classBindings.set(init, b);
+            bindingToClass.set(b.id, init);
           }
         }
       }
@@ -364,6 +371,9 @@ export function extractWasmExportsFromAst(code, options = {}) {
         if (node.declaration.type === 'FunctionDeclaration' && node.declaration.id) {
           const b = resolveBinding(node.declaration, node.declaration.id.name);
           if (b) b.exported = true;
+        } else if (node.declaration.type === 'ClassDeclaration' && node.declaration.id) {
+          const b = resolveBinding(node.declaration, node.declaration.id.name);
+          if (b) b.exported = true;
         } else if (node.declaration.type === 'VariableDeclaration') {
           for (const d of node.declaration.declarations) {
             const ids = [];
@@ -382,6 +392,9 @@ export function extractWasmExportsFromAst(code, options = {}) {
     } else if (node.type === 'ExportDefaultDeclaration') {
       if (node.declaration.type === 'Identifier') {
         const b = resolveBinding(node, node.declaration.name);
+        if (b) b.exported = true;
+      } else if (node.declaration.type === 'ClassDeclaration' && node.declaration.id) {
+        const b = resolveBinding(node.declaration, node.declaration.id.name);
         if (b) b.exported = true;
       }
     } else if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier') {
@@ -777,6 +790,285 @@ export function extractWasmExportsFromAst(code, options = {}) {
     }
   }
 
+  // 5b. Class-Method AST Shaking:
+  //     Detect ES6 `class C { m1() { wasm.x() } ... }` and `C.prototype.m = fn` inside Wasm wrapper modules.
+  //     Exclude provably unreferenced non-lifecycle class method bodies from Wasm export extraction
+  //     (failing open on a class if exported, subclassed, or reflected via C.prototype[dyn] / for..in / Object.getOwnPropertyNames).
+  const LIFECYCLE_METHODS = new Set([
+    'constructor',
+    'free',
+    '__destroy_into_raw',
+    '__wrap',
+    'ptr',
+    '__wbg_ptr',
+    'dispose',
+    'toString',
+    'valueOf',
+    'toJSON',
+  ]);
+  const PROTOTYPE_REFLECT_FNS = new Set([
+    'getOwnPropertyNames',
+    'getOwnPropertyDescriptors',
+    'getOwnPropertySymbols',
+    'keys',
+    'entries',
+    'values',
+    'ownKeys',
+  ]);
+
+  function isSymbolLifecycleKey(keyNode) {
+    return (
+      keyNode &&
+      keyNode.type === 'MemberExpression' &&
+      !keyNode.computed &&
+      keyNode.object.type === 'Identifier' &&
+      keyNode.object.name === 'Symbol' &&
+      keyNode.property.type === 'Identifier' &&
+      (keyNode.property.name === 'dispose' ||
+        keyNode.property.name === 'asyncDispose' ||
+        keyNode.property.name === 'iterator')
+    );
+  }
+
+  // Map: bindingId (or classNode for anonymous classes) -> ClassInfo
+  const classInfos = new Map();
+  const protoDefLhsNodes = new Set();
+  let hasForIn = false;
+
+  function getOrCreateClassInfo(key, binding, classNode) {
+    let info = classInfos.get(key);
+    if (!info) {
+      info = {
+        key,
+        binding: binding || null,
+        classNode: classNode || null,
+        methods: [], // { name: string, node: Node, lifecycle: boolean, isStatic: boolean }
+        escaped: false,
+      };
+      classInfos.set(key, info);
+    }
+    return info;
+  }
+
+  walk(ast, (node) => {
+    if (node.type === 'ForInStatement') {
+      hasForIn = true;
+    } else if (node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      const b = classBindings.get(node) || null;
+      const key = b ? b.id : node;
+      const info = getOrCreateClassInfo(key, b, node);
+      if (node.superClass) info.escaped = true;
+      if (b && b.exported) info.escaped = true;
+      for (const item of node.body.body) {
+        if (item.type === 'MethodDefinition') {
+          if (item.computed) {
+            if (isSymbolLifecycleKey(item.key)) {
+              info.methods.push({ name: `[Symbol.${item.key.property.name}]`, node: item.value, lifecycle: true, isStatic: Boolean(item.static) });
+            } else {
+              info.escaped = true;
+            }
+          } else {
+            const mname = getStaticPropName(item);
+            if (mname === null) {
+              info.escaped = true;
+            } else {
+              const isLife = item.kind === 'constructor' || LIFECYCLE_METHODS.has(mname);
+              info.methods.push({ name: mname, node: item.value, lifecycle: isLife, isStatic: Boolean(item.static) });
+            }
+          }
+        }
+      }
+    } else if (
+      node.type === 'AssignmentExpression' &&
+      node.operator === '=' &&
+      node.left.type === 'MemberExpression' &&
+      node.left.object.type === 'MemberExpression' &&
+      getStaticMemberName(node.left.object) === 'prototype' &&
+      node.left.object.object.type === 'Identifier'
+    ) {
+      const cb = idToBinding.get(node.left.object.object);
+      if (cb) {
+        const info = getOrCreateClassInfo(cb.id, cb, bindingToClass.get(cb.id) || null);
+        if (cb.exported) info.escaped = true;
+        const mname = getStaticMemberName(node.left);
+        if (mname === null) {
+          info.escaped = true;
+        } else if (isFunctionNode(node.right)) {
+          protoDefLhsNodes.add(node.left);
+          info.methods.push({
+            name: mname,
+            node: node.right,
+            lifecycle: LIFECYCLE_METHODS.has(mname),
+            isStatic: false,
+          });
+        }
+      }
+    }
+  });
+
+  // Check per-class reflection / dynamic access fail-open rules.
+  for (const info of classInfos.values()) {
+    if (hasForIn) {
+      info.escaped = true;
+      continue;
+    }
+    if (info.binding) {
+      for (const ref of info.binding.refs) {
+        const par = ref.parent;
+        if (!par) continue;
+        // C[dyn]
+        if (par.type === 'MemberExpression' && par.object === ref) {
+          const prop = getStaticMemberName(par);
+          if (prop === null) {
+            info.escaped = true;
+            break;
+          }
+          // C.prototype...
+          if (prop === 'prototype') {
+            const gpar = par.parent;
+            if (gpar && gpar.type === 'MemberExpression' && gpar.object === par) {
+              if (getStaticMemberName(gpar) === null) {
+                info.escaped = true;
+                break;
+              }
+            } else if (gpar && gpar.type === 'CallExpression' && gpar.arguments.includes(par)) {
+              const callee = gpar.callee;
+              if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier') {
+                const objName = callee.object.name;
+                const fnName = callee.property.name;
+                if ((objName === 'Object' || objName === 'Reflect') && PROTOTYPE_REFLECT_FNS.has(fnName)) {
+                  info.escaped = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (info.escaped) continue;
+    // Check `this[dyn]` inside any method of C.
+    for (const m of info.methods) {
+      walk(m.node, (n) => {
+        if (n.type === 'MemberExpression' && n.object.type === 'ThisExpression' && getStaticMemberName(n) === null) {
+          info.escaped = true;
+          return false;
+        }
+      });
+      if (info.escaped) break;
+    }
+  }
+
+  // Keep only non-escaped classes that actually contain at least one method touching Wasm.
+  const methodNodeHasWasm = new Set();
+  for (const site of directAccessSites) {
+    let cur = site.node;
+    while (cur) {
+      if (isFunctionNode(cur)) methodNodeHasWasm.add(cur);
+      cur = cur.parent;
+    }
+  }
+  for (const bid of exportPropBindings.keys()) {
+    const b = allBindings.get(bid);
+    for (const ref of b.refs) {
+      let cur = ref;
+      while (cur) {
+        if (isFunctionNode(cur)) methodNodeHasWasm.add(cur);
+        cur = cur.parent;
+      }
+    }
+  }
+
+  const deadMethodNodes = new Set();
+  const candidateDeadMethods = []; // { name, node }
+  let classesAnalyzed = 0;
+
+  for (const info of classInfos.values()) {
+    if (info.escaped || info.methods.length === 0) continue;
+    const touchesWasm = info.methods.some((m) => methodNodeHasWasm.has(m.node));
+    if (!touchesWasm) continue;
+    classesAnalyzed++;
+    for (const m of info.methods) {
+      if (!m.lifecycle) {
+        deadMethodNodes.add(m.node);
+        candidateDeadMethods.push(m);
+      }
+    }
+  }
+
+  // Fixed-point: revive any candidate class method whose name is statically referenced anywhere
+  // outside dead method bodies (and outside unvisited facade properties).
+  if (deadMethodNodes.size > 0) {
+    const referencedPropNames = new Set();
+
+    function collectPropRefsInSubtree(root, skipDead) {
+      walk(root, (node) => {
+        if (skipDead && deadMethodNodes.has(node)) return false;
+        if (node.type === 'MemberExpression') {
+          if (protoDefLhsNodes.has(node)) return;
+          const name = getStaticMemberName(node);
+          if (name !== null) referencedPropNames.add(name);
+        } else if (node.type === 'ObjectPattern') {
+          for (const prop of node.properties) {
+            if (prop.type === 'Property') {
+              const name = getStaticPropName(prop);
+              if (name !== null) referencedPropNames.add(name);
+            }
+          }
+        }
+      });
+    }
+
+    collectPropRefsInSubtree(ast, true);
+
+    while (true) {
+      let revived = false;
+      for (const m of candidateDeadMethods) {
+        if (!deadMethodNodes.has(m.node)) continue;
+        if (referencedPropNames.has(m.name)) {
+          deadMethodNodes.delete(m.node);
+          collectPropRefsInSubtree(m.node, false);
+          revived = true;
+        }
+      }
+      if (!revived) break;
+    }
+
+    // Also prune non-exported module helper functions whose ONLY references live inside dead methods.
+    function isInsideDeadNode(node) {
+      let cur = node;
+      while (cur) {
+        if (deadMethodNodes.has(cur)) return true;
+        cur = cur.parent;
+      }
+      return false;
+    }
+
+    while (true) {
+      let addedDeadFn = false;
+      for (const fn of allFunctions) {
+        if (deadMethodNodes.has(fn)) continue;
+        const fb = fnBindings.get(fn);
+        if (!fb || fb.exported || fb.refs.length === 0) continue;
+        if (fb.refs.every((r) => isInsideDeadNode(r))) {
+          deadMethodNodes.add(fn);
+          addedDeadFn = true;
+        }
+      }
+      if (!addedDeadFn) break;
+    }
+  }
+
+  function isInsideDeadMethod(node) {
+    if (deadMethodNodes.size === 0) return false;
+    let cur = node;
+    while (cur) {
+      if (deadMethodNodes.has(cur)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  }
+
   // 6. Collect live Wasm exports:
   //    - For non-escaped Facade Factories: run exact intra-factory AST transitive reachability
   //      starting ONLY from used facade properties (plus non-declaration init statements in factory)!
@@ -876,17 +1168,17 @@ export function extractWasmExportsFromAst(code, options = {}) {
     }
   }
 
-  // 6b. All direct accesses & export-prop binding refs OUTSIDE non-escaped Facade Factories.
+  // 6b. All direct accesses & export-prop binding refs OUTSIDE non-escaped Facade Factories & dead class methods.
   for (const name of wasmReExportNames) addExportName(name);
   for (const site of directAccessSites) {
-    if (!enclosingActiveFacade(site.node)) {
+    if (!enclosingActiveFacade(site.node) && !isInsideDeadMethod(site.node)) {
       addExportName(site.name);
     }
   }
   for (const [bid, expName] of exportPropBindings.entries()) {
     const b = allBindings.get(bid);
     for (const ref of b.refs) {
-      if (!enclosingActiveFacade(ref)) {
+      if (!enclosingActiveFacade(ref) && !isInsideDeadMethod(ref)) {
         addExportName(expName);
         break;
       }
@@ -898,6 +1190,8 @@ export function extractWasmExportsFromAst(code, options = {}) {
     failedOpen: false,
     reason: null,
     facadesAnalyzed: facades.size,
+    classesAnalyzed,
+    classMethodsPruned: candidateDeadMethods.filter((m) => deadMethodNodes.has(m.node)).length,
     directExportRefs: directAccessSites.length,
   };
 }

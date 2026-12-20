@@ -1,7 +1,18 @@
-.PHONY: build test test-proposals test-ts clean
+.PHONY: build build-wasm test test-proposals test-ts test-v02 clean
 
 build:
 	odin build src -out:wasmshake -o:speed -vet
+
+build-wasm: build
+	@mkdir -p out
+	@LLD_BIN=""; for d in /opt/homebrew/Cellar/lld@22/*/bin /opt/homebrew/Cellar/lld@20/*/bin /opt/homebrew/opt/lld/bin; do \
+		if [ -x "$$d/wasm-ld" ]; then LLD_BIN="$$d:"; break; fi; \
+	done; \
+	PATH="$$LLD_BIN$$PATH" odin build src/wasm_api -target:js_wasm32 -no-entry-point -o:size -disable-assert -no-type-assert -vet \
+		-extra-linker-flags:"--strip-all --gc-sections" -out:out/wasmshake_raw.wasm
+	./wasmshake shake out/wasmshake_raw.wasm -o packages/wasmshake-plugin/wasmshake.wasm \
+		--exports=memory,ws_alloc_in,ws_alloc_exports,ws_shake,ws_out_ptr,ws_out_len,ws_report_ptr,ws_report_len,ws_reset \
+		--prune-indirect-by-sig --trim-data-zeros --icf --strip-custom
 
 test:
 	odin test tests -vet
@@ -11,6 +22,9 @@ test-proposals: build
 
 test-ts: build
 	node examples/ts-e2e/run_ts_e2e.mjs
+
+test-v02: build
+	node scripts/verify_v02_breakthroughs.mjs
 
 clean:
 	rm -rf wasmshake out .wasmshake-cache examples/ts-e2e/dist

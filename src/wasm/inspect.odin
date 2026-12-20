@@ -23,7 +23,6 @@ Export_Cost :: struct {
 	sig_code_bytes:   int,
 }
 
-@(private="file")
 format_type_sig :: proc(t: Func_Type) -> string {
 	// Compact human-readable signature string (allocated via temp allocator).
 	val_name :: proc(b: u8) -> string {

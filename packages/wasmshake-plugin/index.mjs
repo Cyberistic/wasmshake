@@ -1,16 +1,46 @@
 // Core runtime for `wasmshake-plugin`:
-// - Real AST post-DCE export extraction (re-exported from `./ast-extract.mjs`)
-// - SHA-256 content-addressable disk cache invoking `wasmshake` with `--report-json`
+// - Real AST post-DCE export extraction + class-method AST shaking (`./ast-extract.mjs`)
+// - Dual-engine execution: native `wasmshake` fast-path + zero-install self-hosted `wasmshake.wasm` fallback
+// - SHA-256 content-addressable disk cache with structured JSON metadce reports
 // - Bidirectional JS <-> Wasm `metadce` dead import stub stripping (AST-based)
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import { parse as acornParse } from 'acorn';
 import { extractWasmExportsFromAst } from './ast-extract.mjs';
 
 export { extractWasmExportsFromAst };
+
+const FLAG_PRUNE_INDIRECT_BY_SIG = 1 << 0;
+const FLAG_CLOSED_TABLES = 1 << 1;
+const FLAG_TRIM_DATA_ZEROS = 1 << 2;
+const FLAG_GC_DATA_RELOCS = 1 << 3;
+const FLAG_DEVIRT = 1 << 4;
+const FLAG_DEVIRT_UNCHECKED = 1 << 5;
+const FLAG_TRAP_STUB = 1 << 6;
+const FLAG_STRIP_CUSTOM = 1 << 7;
+const FLAG_KEEP_IMPORTS = 1 << 8;
+const FLAG_ICF_SAFE = 1 << 9;
+const FLAG_ICF_ALL = 1 << 10;
+const FLAG_STRICT_EXPORTS = 1 << 11;
+
+let cachedWasmEngine = null;
+
+function getWasmEngine() {
+  if (cachedWasmEngine) return cachedWasmEngine;
+  const wasmFile = fileURLToPath(new URL('./wasmshake.wasm', import.meta.url));
+  const bytes = readFileSync(wasmFile);
+  const mod = new WebAssembly.Module(bytes);
+  const inst = new WebAssembly.Instance(mod, {
+    odin_env: { write: () => {} },
+  });
+  cachedWasmEngine = inst.exports;
+  return cachedWasmEngine;
+}
 
 /**
  * Inspect a `.wasm` binary directly via V8's `WebAssembly.Module.exports` to get
@@ -21,18 +51,25 @@ export function getWasmModuleExports(wasmBytes) {
   return WebAssembly.Module.exports(mod).map((e) => e.name);
 }
 
+function normalizeIcf(icf) {
+  if (icf === 'all') return 'all';
+  if (icf === true || icf === 'safe') return 'safe';
+  return 'none';
+}
+
 /**
  * Content-addressable cache key:
- * sha256("wasmshake/v2\0" || flags || wasmBytes || sortedExports).
+ * sha256("wasmshake/v3\0" || flags || wasmBytes || sortedExports).
  */
 export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
   const h = createHash('sha256');
-  h.update('wasmshake/v2\0');
+  h.update('wasmshake/v3\0');
   h.update(JSON.stringify({
     pruneIndirectBySig: Boolean(flags.pruneIndirectBySig),
     closedTables: Boolean(flags.closedTables),
     trimDataZeros: Boolean(flags.trimDataZeros),
     gcDataRelocs: Boolean(flags.gcDataRelocs),
+    icf: normalizeIcf(flags.icf),
     devirt: Boolean(flags.devirt),
     devirtUnchecked: Boolean(flags.devirtUnchecked),
     trapStub: Boolean(flags.trapStub),
@@ -48,23 +85,104 @@ export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
 }
 
 function defaultBinPath() {
-  const local = resolve(new URL('../../wasmshake', import.meta.url).pathname);
+  const local = fileURLToPath(new URL('../../wasmshake', import.meta.url));
   return existsSync(local) ? local : 'wasmshake';
 }
 
 /**
+ * Shake a `.wasm` Buffer purely in-process via the bundled self-hosted `wasmshake.wasm`
+ * (zero native binary required; works on macOS, Linux, Windows, WebContainers, CI).
+ */
+export function shakeWasmInProcess(wasmBytes, options = {}) {
+  const {
+    exportsList = [],
+    pruneIndirectBySig = true,
+    closedTables = false,
+    trimDataZeros = true,
+    gcDataRelocs = false,
+    icf = false,
+    devirt = false,
+    devirtUnchecked = false,
+    trapStub = false,
+    stripCustom = true,
+    keepImports = false,
+    strictExports = false,
+  } = options;
+
+  const ex = getWasmEngine();
+  const t0 = performance.now();
+
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const sortedExps = exportsList && exportsList.length > 0 ? [...new Set(exportsList)].sort().join(',') : '';
+  const expBuf = Buffer.from(sortedExps, 'utf8');
+  if (expBuf.length > 0) {
+    const expPtr = ex.ws_alloc_exports(expBuf.length);
+    if (!expPtr) throw new Error('wasmshake.wasm: failed to allocate exports buffer');
+    new Uint8Array(ex.memory.buffer, expPtr, expBuf.length).set(expBuf);
+  }
+
+  let flags = 0;
+  if (pruneIndirectBySig) flags |= FLAG_PRUNE_INDIRECT_BY_SIG;
+  if (closedTables) flags |= FLAG_CLOSED_TABLES;
+  if (trimDataZeros) flags |= FLAG_TRIM_DATA_ZEROS;
+  if (gcDataRelocs) flags |= FLAG_GC_DATA_RELOCS;
+  if (devirt) flags |= FLAG_DEVIRT;
+  if (devirtUnchecked) flags |= FLAG_DEVIRT_UNCHECKED;
+  if (trapStub) flags |= FLAG_TRAP_STUB;
+  if (stripCustom) flags |= FLAG_STRIP_CUSTOM;
+  if (keepImports) flags |= FLAG_KEEP_IMPORTS;
+  if (strictExports) flags |= FLAG_STRICT_EXPORTS;
+  const icfMode = normalizeIcf(icf);
+  if (icfMode === 'safe') flags |= FLAG_ICF_SAFE;
+  else if (icfMode === 'all') flags |= FLAG_ICF_ALL;
+
+  const rc = ex.ws_shake(inBytes.length, expBuf.length, flags >>> 0);
+  if (rc !== 0) {
+    throw new Error(`wasmshake.wasm failed with error code ${rc}`);
+  }
+
+  const outLen = ex.ws_out_len();
+  const outPtr = ex.ws_out_ptr();
+  const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, outPtr, outLen));
+
+  const repLen = ex.ws_report_len();
+  const repPtr = ex.ws_report_ptr();
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, repPtr, repLen)).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+
+  return {
+    bytes: outBytes,
+    report,
+    prunedImports: report.prunedImports || [],
+    engine: 'wasm',
+  };
+}
+
+/**
  * Invoke `wasmshake` with content-addressable disk caching (atomic temp + rename)
- * and structured `--report-json` metadce output.
+ * and structured JSON metadce output.
+ *
+ * Engine resolution:
+ *  - `engine: 'wasm'` or `binPath: null`: always runs bundled in-process `wasmshake.wasm`
+ *  - `engine: 'native'`: requires native `wasmshake` binary
+ *  - `engine: 'auto'` (default): tries native binary fast-path, falls back automatically to `wasmshake.wasm`
  */
 export function shakeWasmCached({
   wasmPath,
   exportsList = [],
-  binPath = defaultBinPath(),
+  binPath = undefined,
+  engine = 'auto',
   cacheDir = resolve(process.cwd(), '.wasmshake-cache'),
   pruneIndirectBySig = true,
   closedTables = false,
   trimDataZeros = true,
   gcDataRelocs = false,
+  icf = false,
   devirt = false,
   devirtUnchecked = false,
   trapStub = false,
@@ -72,11 +190,13 @@ export function shakeWasmCached({
   keepImports = false,
 }) {
   const wasmBytes = readFileSync(wasmPath);
+  const icfMode = normalizeIcf(icf);
   const flags = {
     pruneIndirectBySig,
     closedTables,
     trimDataZeros,
     gcDataRelocs,
+    icf: icfMode,
     devirt,
     devirtUnchecked,
     trapStub,
@@ -96,37 +216,83 @@ export function shakeWasmCached({
       prunedImports: report.prunedImports || [],
       cacheKey: key,
       cacheHit: true,
+      engine: report.engine || 'cached',
     };
   }
 
+  const useWasmOnly = engine === 'wasm' || binPath === null;
+  const resolvedBin = binPath === undefined ? defaultBinPath() : binPath;
+
   const tmpWasm = join(cacheDir, `${key}.${process.pid}.tmp.wasm`);
   const tmpMeta = join(cacheDir, `${key}.${process.pid}.tmp.json`);
-  const args = ['shake', wasmPath, '-o', tmpWasm, '--report-json'];
-  if (exportsList && exportsList.length > 0) {
-    args.push(`--exports=${[...new Set(exportsList)].sort().join(',')}`);
-  }
-  if (pruneIndirectBySig) args.push('--prune-indirect-by-sig');
-  if (closedTables) args.push('--closed-tables');
-  if (trimDataZeros) args.push('--trim-data-zeros');
-  if (gcDataRelocs) args.push('--gc-data-relocs');
-  if (devirt) args.push('--devirt');
-  if (devirtUnchecked) args.push('--devirt-unchecked');
-  if (trapStub) args.push('--trap-stub');
-  if (stripCustom) args.push('--strip-custom');
-  if (keepImports) args.push('--keep-imports');
 
-  const stdout = execFileSync(binPath, args, { encoding: 'utf8' });
-  const report = JSON.parse(stdout.trim());
+  let report;
+  let outBytes;
+  let usedEngine = 'native';
+
+  if (!useWasmOnly) {
+    const args = ['shake', wasmPath, '-o', tmpWasm, '--report-json'];
+    if (exportsList && exportsList.length > 0) {
+      args.push(`--exports=${[...new Set(exportsList)].sort().join(',')}`);
+    }
+    if (pruneIndirectBySig) args.push('--prune-indirect-by-sig');
+    if (closedTables) args.push('--closed-tables');
+    if (trimDataZeros) args.push('--trim-data-zeros');
+    if (gcDataRelocs) args.push('--gc-data-relocs');
+    if (icfMode === 'safe') args.push('--icf=safe');
+    else if (icfMode === 'all') args.push('--icf=all');
+    if (devirt) args.push('--devirt');
+    if (devirtUnchecked) args.push('--devirt-unchecked');
+    if (trapStub) args.push('--trap-stub');
+    if (stripCustom) args.push('--strip-custom');
+    if (keepImports) args.push('--keep-imports');
+
+    try {
+      const stdout = execFileSync(resolvedBin, args, { encoding: 'utf8' });
+      report = JSON.parse(stdout.trim());
+      report.engine = 'native';
+      outBytes = readFileSync(tmpWasm);
+    } catch (err) {
+      if (engine === 'native' || (err && err.code !== 'ENOENT' && err.code !== 'EACCES')) {
+        throw err;
+      }
+      // Native binary not found -> seamlessly fall back to bundled self-hosted wasmshake.wasm!
+      usedEngine = 'wasm';
+    }
+  } else {
+    usedEngine = 'wasm';
+  }
+
+  if (usedEngine === 'wasm') {
+    const res = shakeWasmInProcess(wasmBytes, {
+      exportsList,
+      pruneIndirectBySig,
+      closedTables,
+      trimDataZeros,
+      gcDataRelocs,
+      icf: icfMode,
+      devirt,
+      devirtUnchecked,
+      trapStub,
+      stripCustom,
+      keepImports,
+    });
+    outBytes = res.bytes;
+    report = res.report;
+    writeFileSync(tmpWasm, outBytes);
+  }
+
   writeFileSync(tmpMeta, JSON.stringify(report));
   renameSync(tmpWasm, cachedWasm);
   renameSync(tmpMeta, cachedMeta);
 
   return {
-    bytes: readFileSync(cachedWasm),
+    bytes: outBytes,
     report,
     prunedImports: report.prunedImports || [],
     cacheKey: key,
     cacheHit: false,
+    engine: usedEngine,
   };
 }
 

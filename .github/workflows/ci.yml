@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
@@ -28,7 +31,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Build CLI (-vet)
         run: make build
@@ -39,9 +42,18 @@ jobs:
       - name: Run live V8 proposal & devirt verification
         run: make test-proposals
 
-      - name: Verify wasmshake-plugin package
+      - name: Verify wasmshake-plugin & self-hosted wasmshake.wasm
         working-directory: packages/wasmshake-plugin
         run: |
           npm ci
-          node -e "import('./index.mjs').then(m => { const r = m.extractWasmExportsFromAst('const x = inst.exports.foo();'); if (!r.exports?.includes('foo')) process.exit(1); console.log('AST smoke OK:', r.exports); })"
+          node -e "
+            import fs from 'node:fs';
+            import { extractWasmExportsFromAst, shakeWasmInProcess } from './index.mjs';
+            const r = extractWasmExportsFromAst('import * as w from \"./m.wasm\"; class C { constructor(){w.init();} used(){w.used();} dead(){w.dead();} } export function go(){const c=new C(); c.used();}');
+            if (JSON.stringify(r.exports) !== JSON.stringify(['init','used'])) { console.error('Bad AST exports:', r); process.exit(1); }
+            const selfBin = fs.readFileSync('./wasmshake.wasm');
+            const sh = shakeWasmInProcess(selfBin, { exportsList: ['memory', 'ws_out_len'], pruneIndirectBySig: true, trimDataZeros: true, icf: 'safe', stripCustom: true });
+            if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs !== 1 || sh.bytes.length >= 200) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
+            console.log('AST class-method shake + self-hosted wasmshake.wasm OK:', sh.report.origBytes, '->', sh.bytes.length, 'B');
+          "
           npm pack --dry-run

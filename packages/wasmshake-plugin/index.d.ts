@@ -3,6 +3,9 @@ export interface PrunedImport {
   name: string;
 }
 
+export type WasmshakeEngine = 'auto' | 'native' | 'wasm';
+export type WasmshakeIcfMode = boolean | 'none' | 'safe' | 'all';
+
 export interface WasmshakeReport {
   origBytes: number;
   outBytes: number;
@@ -24,9 +27,15 @@ export interface WasmshakeReport {
   origDataBytes: number;
   keptDataBytes: number;
   dataZeroBytesTrimmed: number;
+  relocTableApplied?: boolean;
+  relocDeadDataSyms?: number;
+  relocZeroedDataBytes?: number;
+  icfFoldedFuncs?: number;
+  icfSavedCodeBytes?: number;
   devirtSigs: number;
   devirtSites: number;
   elapsedMs: number;
+  engine?: 'native' | 'wasm';
   prunedImports: PrunedImport[];
 }
 
@@ -40,31 +49,47 @@ export interface AstExtractResult {
   failedOpen: boolean;
   reason: string | null;
   facadesAnalyzed: number;
+  classesAnalyzed?: number;
+  classMethodsPruned?: number;
   directExportRefs: number;
 }
 
-export interface ShakeWasmOptions {
-  wasmPath: string;
+export interface ShakeWasmInProcessOptions {
   exportsList?: string[];
-  binPath?: string;
-  cacheDir?: string;
   pruneIndirectBySig?: boolean;
   closedTables?: boolean;
   trimDataZeros?: boolean;
   gcDataRelocs?: boolean;
+  icf?: WasmshakeIcfMode;
   devirt?: boolean;
   devirtUnchecked?: boolean;
   trapStub?: boolean;
   stripCustom?: boolean;
   keepImports?: boolean;
+  strictExports?: boolean;
+}
+
+export interface ShakeWasmInProcessResult {
+  bytes: Uint8Array;
+  report: WasmshakeReport;
+  prunedImports: PrunedImport[];
+  engine: 'wasm';
+}
+
+export interface ShakeWasmOptions extends ShakeWasmInProcessOptions {
+  wasmPath: string;
+  binPath?: string | null;
+  engine?: WasmshakeEngine;
+  cacheDir?: string;
 }
 
 export interface ShakeWasmResult {
-  bytes: Buffer;
+  bytes: Uint8Array;
   report: WasmshakeReport;
   prunedImports: PrunedImport[];
   cacheKey: string;
   cacheHit: boolean;
+  engine: string;
 }
 
 export interface PluginReportEvent extends ShakeWasmResult {
@@ -89,8 +114,9 @@ export interface WasmshakeEsbuildOptions extends WasmshakePluginOptions {
 }
 
 export function extractWasmExportsFromAst(code: string, options?: AstExtractOptions): AstExtractResult;
-export function getWasmModuleExports(wasmBytes: Uint8Array | Buffer): string[];
-export function computeCacheKey(wasmBytes: Uint8Array | Buffer, exportsList?: string[], flags?: Record<string, unknown>): string;
+export function getWasmModuleExports(wasmBytes: Uint8Array): string[];
+export function computeCacheKey(wasmBytes: Uint8Array, exportsList?: string[], flags?: Record<string, unknown>): string;
+export function shakeWasmInProcess(wasmBytes: Uint8Array, options?: ShakeWasmInProcessOptions): ShakeWasmInProcessResult;
 export function shakeWasmCached(options: ShakeWasmOptions): ShakeWasmResult;
 export function stripDeadWasmImportStubs(
   code: string,

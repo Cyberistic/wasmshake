@@ -1,7 +1,7 @@
 {
   "name": "wasmshake-plugin",
-  "version": "0.1.0",
-  "description": "Post-AST-tree-shaking WebAssembly tree-shaker plugin for Vite, Rollup, Rolldown, and esbuild",
+  "version": "0.2.0",
+  "description": "Post-AST-tree-shaking WebAssembly tree-shaker plugin (with bundled zero-install wasmshake.wasm) for Vite, Rollup, Rolldown, and esbuild",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
@@ -11,6 +11,7 @@
     "ast-extract.mjs",
     "vite.mjs",
     "esbuild.mjs",
+    "wasmshake.wasm",
     "index.d.ts",
     "README.md",
     "LICENSE"
@@ -46,7 +47,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/Cyberistic/wasmshake.git",
+    "url": "git+https://github.com/Cyberistic/wasmshake.git",
     "directory": "packages/wasmshake-plugin"
   },
   "dependencies": {

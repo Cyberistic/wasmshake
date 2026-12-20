@@ -23,15 +23,18 @@ make test    # odin test tests -vet
 # Inspect section breakdown, top functions, table OPEN/CLOSED reasons, call_indirect signatures
 ./wasmshake inspect path/to/module.wasm --top=15 --per-export
 
-# Tree-shake with signature filtering, zero-trimming, guarded devirt, and JSON metadce report
+# Profile exact dominator-tree retained sizes, shortest retainer chains, and actionable flags
+./wasmshake bloat path/to/module.wasm --exports=run_filter_01 --top=20
+
+# Tree-shake with signature filtering, ICF, zero-trimming, guarded devirt, and JSON metadce report
 ./wasmshake shake input.wasm -o output.wasm \
   --exports=tq_ping,tq_input_ptr,tq_alloc_input,tq_transpile \
-  --prune-indirect-by-sig --trim-data-zeros --devirt --strip-custom --report-json
+  --prune-indirect-by-sig --icf --trim-data-zeros --devirt --strip-custom --report-json
 
-# Tree-shake a binary linked with `wasm-ld --emit-relocs` (also GCs unreachable .rodata/.data!)
+# Tree-shake a binary linked with `wasm-ld --emit-relocs` (coupled 3-way CODE<->DATA<->TABLE vtable & .rodata GC!)
 ./wasmshake shake input_relocs.wasm -o output.wasm \
-  --exports=tq_ping,tq_input_ptr,tq_alloc_input,tq_schema_diff \
-  --prune-indirect-by-sig --gc-data-relocs --strip-custom
+  --exports=run_filter_01 \
+  --prune-indirect-by-sig --gc-relocs --icf --strip-custom
 
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
@@ -47,7 +50,8 @@ make test    # odin test tests -vet
 | `--closed-tables` | Treat imported/exported tables as closed (opt-in for Emscripten/`wasm-bindgen`) |
 | `--closed-table=<idx>` | Treat a specific table index as closed (repeatable) |
 | `--trim-data-zeros` | Losslessly strip/split zero runs (`>= 16 B`) in active data segments |
-| `--gc-data-relocs` | GC dead `.rodata`/`.data` symbols via `--emit-relocs` metadata (implies `--trim-data-zeros`) |
+| `--gc-relocs` | Coupled 3-way `CODE ↔ DATA ↔ TABLE` vtable & `.rodata`/`.data` GC via `--emit-relocs` (alias: `--gc-data-relocs`, implies `--trim-data-zeros`) |
+| `--icf[=safe\|all]` | Fixed-point Identical Code Folding (`safe` default preserves fn-ptr equality; `all` folds address-taken too) |
 | `--devirt` | Devirtualize single-target `call_indirect` (guarded, 100% trap-preserving) |
 | `--devirt-unchecked` | Devirtualize single-target `call_indirect` (unchecked: `drop; call`) |
 | `--trap-stub` | Use shared `unreachable` trap stub instead of sparse active `elem` splitting |
@@ -201,16 +205,45 @@ Tested read-only against TinyQuery's production Odin Wasm binaries (already buil
 | `tq-compiler.wasm`: `build` only (sig) | 262,749 (-21.8%) | 115,856 (-20.8%) | 96,751 (-19.4%) | 383→313 | 20/22 | 7.2 | 0.8 | PASS |
 | `tq-compiler.wasm`: `tq_ping` only (sig) | **64,829 (-80.7%)** | **30,254 (-79.3%)** | **24,320 (-79.7%)** | 383→1 | 0/22 | 4.6 | 0.1 | PASS |
 
-### Cracking Odin's Active `.data` Floor with `--emit-relocs` (`--gc-data-relocs`)
+### v0.2.0 Breakthroughs: Coupled 3-Way `CODE ↔ DATA ↔ TABLE` Vtable GC, ICF, Bloat Profiler, Class-Method AST Shaking & Self-Hosted `wasmshake.wasm`
 
-When an Odin Wasm binary is linked with `-extra-linker-flags:"--emit-relocs --gc-sections"`, `wasm-ld` emits `linking` + `reloc.CODE` + `reloc.DATA` preserving **100% of individual `DATA` symbol boundaries** (e.g., `1,867` symbols in `tqc_relocs.wasm`, `685` in `odin_relocs.wasm`; `2,827/2,827` code memory relocs resolve directly to named `DATA` symbols):
+Verified live in [`scripts/verify_v02_breakthroughs.mjs`](scripts/verify_v02_breakthroughs.mjs) with `WebAssembly.validate` + live V8 differential execution:
 
-| Binary & Target | Trim Zeros Only (Data B / Total B) | With `--gc-data-relocs` (Data B / Total B) | Dead DATA Syms Reclaimed | Live Diff |
-|---|---:|---:|---:|:---:|
-| `odin_relocs.wasm` (`fn_ping`) | 32,170 B / 32,914 B | **0 B / 61 B (-99.8% vs trim)** | 685 / 685 | PASS |
-| `tqc_relocs.wasm` (`tq_ping`) | 66,851 B / 67,036 B | **0 B / 61 B (-99.9% vs trim)** | 1,867 / 1,867 | PASS |
-| `tqc_relocs.wasm` (`tq_schema_diff`) | 66,851 B / 190,143 B | **39,262 B (-41.3% data) / 163,812 B** | 1,173 / 1,867 | PASS |
-| `tqc_relocs.wasm` (`tq_build`) | 66,851 B / 291,265 B | **51,445 B (-23.0% data) / 277,083 B** | 635 / 1,867 | PASS |
+#### 1. Cracking Rust `dyn Trait` & C++ Vtables via Coupled 3-Way `--gc-relocs`
+
+When linked with `--emit-relocs`, `wasmshake` runs a **coupled 3-way fixed-point (`CODE ↔ DATA ↔ TABLE`)** over `reloc.CODE` and `reloc.DATA` (`R_WASM_MEMORY_ADDR_*`, `R_WASM_TABLE_INDEX_*`, `R_WASM_FUNCTION_INDEX_*`, `R_WASM_GLOBAL_INDEX_*`). Dead `dyn Trait` / C++ virtual methods whose vtables are unreachable are **100% eliminated even when all methods share the exact same signature**:
+
+| Benchmark | Orig B | Sig-Only (Slots / Funcs / B) | 3-Way `--gc-relocs` (Slots / Funcs / B) | Delta vs Sig-Only | Live V8 |
+|---|---:|---|---|---:|:---:|
+| Rust 40-impl `dyn Filter` (all 80 methods same sig) | 71,959 | 80/80 slots · 82 fn · 47,864 B | **2/80 slots · 4 fn · 1,342 B** | **-97.2%** | PASS |
+| C++ 30-subclass virtual hierarchy (all 60 methods same sig) | 45,007 | 60/60 slots · 62 fn · 36,074 B | **2/60 slots · 4 fn · 1,330 B** | **-96.3%** | PASS |
+| Odin TinyQuery `tqc_relocs`: `tq_ping` | 933,138 | 0/22 slots · 1 fn · 67,036 B | **0/22 slots · 1 fn · 61 B** | **-99.9%** | PASS |
+| Odin TinyQuery `tqc_relocs`: `schemaDiff` | 933,138 | 9/22 slots · 183 fn · 190,125 B | **5/22 slots · 178 fn · 163,424 B** | **-14.0%** | PASS |
+| Odin TinyQuery `tqc_relocs`: `build` | 933,138 | 20/22 slots · 369 fn · 291,248 B | **20/22 slots · 367 fn · 276,786 B** | **-5.0%** | PASS |
+
+#### 2. Pure-Odin Identical Code Folding (`--icf=safe`) & Built-in Dominator Bloat Profiler (`wasmshake bloat`)
+
+`--icf=safe` hashes `(canonical_type, normalized_body)` to fixed point while preserving distinct address-taken function pointers (`elem` / `ref.func`):
+
+| Real-World Binary | Orig Funcs | Folded (`--icf=safe`) | Code Saved | Total Size (no-ICF → `--icf`) | Time ms | Valid + Parity |
+|---|---:|---:|---:|---|---:|:---:|
+| Rust: `photon-node` (1.88 MB) | 2,283 | **36** | **13,067 B** | 1,725,773 → **1,712,603 B** (-0.8%) | 45.8 | PASS |
+| Rust: `@swc/wasm-web` (18.6 MB) | 17,611 | **373** | **211,054 B** | 18,547,206 → **18,288,674 B** (-1.4%) | 658.5 | PASS |
+| C/C++: `magick-wasm` x86 (15.6 MB) | 14,216 | **25** | **14,886 B** | 15,647,232 → **15,632,292 B** (-0.1%) | 326.5 | PASS |
+| Odin: TinyQuery `tq.wasm` (1.92 MB) | 1,473 | 0 | 0 B | 2,201,576 → 2,201,576 B (0.0%) | 70.4 | PASS |
+
+`wasmshake bloat <in.wasm>` computes the exact Cooper-Harvey-Kennedy dominator tree, retained bytes per function and `call_indirect` signature group, shortest retainer chains, and dynamic flag recommendations.
+
+#### 3. Self-Hosted `wasmshake.wasm` (Zero Native Binary Required!)
+
+`src/wasm_api/wasm_entry.odin` compiles the core engine directly to **`packages/wasmshake-plugin/wasmshake.wasm`** (`144,727 B` raw / `50,238 B` gzip-9 after self-shaking with `--prune-indirect-by-sig --trim-data-zeros --icf --strip-custom`, pruning 1 unused import, 6 dead functions, 2 table slots, and folding 2 identical functions). Running self-shaken `wasmshake.wasm` on itself achieves a **byte-for-byte identical bootstrap fixed-point** vs the native Odin binary:
+
+| Target (`engine: "wasm"`, `binPath: null`) | Orig B | Shaken B (Delta) | In-Process ms | == Native Binary | Live Exec |
+|---|---:|---:|---:|:---:|:---:|
+| `photon-node` (esbuild + Rollup, class-method shake) | 1,881,634 | **578,138 (-69.3%)** | 27.7 | **EXACT** | PASS |
+| TinyQuery `tqc_relocs.wasm` (`schemaDiff`, 3-way relocs + ICF) | 933,138 | **163,424 (-82.5%)** | 20.0 | **EXACT** | PASS |
+| `@jsquash/png` (`decode` only) | 181,088 | **121,219 (-33.1%)** | 1.9 | **EXACT** | PASS |
+| 120-lang Odin highlighter (TS+SQL, `--gc-relocs`) | 971,015 | **11,901 (-98.8%)** | 105.7 | **EXACT** | PASS |
 
 ---
 
@@ -253,9 +286,9 @@ Verified via [`scripts/verify_realworld_highlight_image.mjs`](scripts/verify_rea
 | Highlight | 120-lang Odin highlighter (std): TS+SQL (code+trim) | 452,557 → 434,124 (-4.1%) | 73,718 (-5.7%) | 33,227 (-7.8%) | 136→17 | 429,332→429,329 | 0.7 | 3.2 MiB | PASS |
 | Highlight | 120-lang Odin highlighter (`--emit-relocs`): TS+SQL (`--gc-data-relocs`) | 452,557 → **11,901 (-97.4%)** | **4,685 (-94.0%)** | **3,691 (-89.8%)** | 136→17 | **560,460→7,073** | 73.0 | 4.2 MiB | PASS |
 
-**Zero-config TypeScript bundler plugins (`packages/wasmshake-plugin`)** on real `wasm-bindgen` (`--target web` & `--target bundler`) and 120-language highlighter apps (both `esbuild` and `Rollup` produce identical shaken binaries with live parity):
+**Zero-config TypeScript bundler plugins (`packages/wasmshake-plugin`)** with **Class-Method AST Shaking** on real `wasm-bindgen` (`--target web` & `--target bundler`) and 120-language highlighter apps (both `esbuild` and `Rollup` produce identical shaken binaries with live parity):
+- `@silvia-odwyer/photon-node/photon_rs_bg.js` (`import { PhotonImage, resize, grayscale }`): `1,881,634 B` → **`578,138 B (-69.3%)`**, funcs `2283→957` (class-method AST shaking drops unreferenced `PhotonImage` JPEG/WebP/PNG/base64 prototype methods automatically, unlocking the full `-69.3%` zero-config with exact RGBA pixel parity!).
 - `@jsquash/png` (`import { initSync, decode }`): `181,088 B` → **`121,219 B (-33.1%)`**, funcs `214→93` (extracts `__wbindgen_free, __wbindgen_malloc, decode, memory` automatically).
-- `@silvia-odwyer/photon-node/photon_rs_bg.js` (`import { PhotonImage, resize, grayscale }`): `1,881,634 B` → **`1,424,423 B (-24.3%)`**, funcs `2283→1760` (prunes ~150 standalone filters & TTF font parser automatically; JS bundlers retain `class PhotonImage`'s unused JPEG/WebP codec prototype methods, whereas explicit exports or a thin facade drops codecs too to **`578,416 B (-69.3%)`**).
 - 120-lang highlighter (`import { initHighlighter, highlightTypeScript, highlightSQL }`, `gcDataRelocs: true`): `452,557 B` → **`11,901 B (-97.4%)`**, funcs `136→17`, data `560,460→7,073 B`.
 
 **Honest architectural diagnosis — why real-world libraries shake by X%**:
@@ -287,6 +320,9 @@ node scripts/verify_tinyquery.mjs
 # Run live V8 12-scenario multi-language & 13–23 MB corpus gauntlet
 node scripts/verify_corpus.mjs
 
+# Run v0.2.0 breakthrough verification suite (3-way Rust/C++/Odin vtables, ICF, bloat, class-method AST, self-hosted wasmshake.wasm)
+make test-v02
+
 # Run real-world image library & code highlighter verification suite (15 CLI + 6 bundler scenarios)
 node scripts/verify_realworld_highlight_image.mjs
 ```
@@ -295,32 +331,34 @@ node scripts/verify_realworld_highlight_image.mjs
 
 ## Publish-Readiness & Honest Limitations
 
-**Ready for `v0.1.0`** across Odin, C/Clang, Zig, and modular Wasm libraries:
-- Zero external Odin dependencies, `0` `-vet` warnings, `0` memory leaks across 11 unit test suites, validated across 40+ live V8 differential execution scenarios up to 23 MB / 25,000 functions / 16,500 types.
-- Post-AST-DCE Rollup/Vite/Rolldown and esbuild plugins require zero per-library configuration and fail open safely on dynamic `exports[...]`.
+**Ready for `v0.2.0`** across Rust, C/C++, Odin, Zig, and modular Wasm libraries:
+- Zero external Odin dependencies, `0` `-vet` warnings, `0` memory leaks across 15 unit test suites, validated across 50+ live V8 differential execution scenarios up to 23 MB / 25,000 functions / 16,500 types.
+- Post-AST-DCE Rollup/Vite/Rolldown and esbuild plugins require zero per-library configuration, ship a bundled self-hosted `wasmshake.wasm` (`141 KiB` raw / `50 KiB` gzip) requiring zero native binary installation, shake unused ES6 class methods, and fail open safely on dynamic reflection or `exports[...]`.
 
 **Honest remaining limitations**:
-1. **Uniform-signature `call_indirect` fanout in Rust & Go**: Rust `dyn Trait` / `Drop` vtables and Go's uniform `(i32)->(i32)` ABI pack hundreds/thousands of functions under one signature; signature-only pruning cannot separate them without devirtualizing/specializing tables or reading DWARF/vtable metadata.
-2. **Active `.data` GC requires `--emit-relocs`**: On already-stripped binaries without `linking`/`reloc.*`, `--trim-data-zeros` still strips zero runs losslessly, while reclaiming non-zero dead `.rodata`/RTTI requires building the producer `.wasm` with `--emit-relocs` and passing `--gc-data-relocs`.
-3. **Wasm GC (`struct`/`array`/`rec` types)**: Core Wasm 2.0 + EH + Tail Calls + SIMD + Relaxed SIMD + Atomics + Multi-Memory + Memory64 + Extended Const are supported; full Wasm GC (`0xFB` prefix & `rec`/`sub` type groups) is future work.
+1. **Stripped binaries without `--emit-relocs`**: Coupled 3-way `CODE ↔ DATA ↔ TABLE` vtable GC and non-zero `.rodata` GC require linking the producer `.wasm` with `--emit-relocs` and passing `--gc-relocs`. On already-stripped binaries without `linking`/`reloc.*`, `--prune-indirect-by-sig`, `--icf`, `--devirt`, and `--trim-data-zeros` still apply cleanly.
+2. **Wasm GC (`struct`/`array`/`rec` types)**: Core Wasm 2.0 + EH + Tail Calls + SIMD + Relaxed SIMD + Atomics + Multi-Memory + Memory64 + Extended Const are supported; full Wasm GC (`0xFB` prefix & `rec`/`sub` type groups) is future work.
 
 ---
 
 ## Project Layout
 
-- [`src/main.odin`](src/main.odin) — CLI (`inspect`, `shake`, `check`, `--report-json`)
+- [`src/main.odin`](src/main.odin) — CLI (`inspect`, `bloat`, `shake`, `check`, `--report-json`)
 - [`src/wasm/leb.odin`](src/wasm/leb.odin) — Checked LEB128 (`u32`/`u64`/`s32`/`s33`/`s64`) reader & canonical writer
 - [`src/wasm/module.odin`](src/wasm/module.odin) — Wasm section parser & encoder (including `Tag=13`, `DataCount=12`, `Elem` 0..7, `Data` 0..2, `name`)
 - [`src/wasm/bytecode.odin`](src/wasm/bytecode.odin) — Unified immediate-aware opcode scanner, index rewriter, extended const evaluator, & devirtualizer
-- [`src/wasm/shake.odin`](src/wasm/shake.odin) — Fixed-point reachability, open/closed table policy, zero-shift sparse `elem` / trap-stub pruning, `--trim-data-zeros`, `--devirt`
-- [`src/wasm/reloc_gc.odin`](src/wasm/reloc_gc.odin) — `--emit-relocs` `linking`/`reloc.CODE`/`reloc.DATA` active `.data` GC
+- [`src/wasm/shake.odin`](src/wasm/shake.odin) — Coupled fixed-point reachability, open/closed table policy, zero-shift sparse `elem` / trap-stub pruning, `--trim-data-zeros`, `--devirt`
+- [`src/wasm/reloc_gc.odin`](src/wasm/reloc_gc.odin) — Coupled 3-way `CODE ↔ DATA ↔ TABLE` relocation graph & active `.data`/`.rodata` GC (`--gc-relocs`)
+- [`src/wasm/icf.odin`](src/wasm/icf.odin) — Pure-Odin fixed-point Identical Code Folding (`--icf=safe|all`)
+- [`src/wasm/bloat.odin`](src/wasm/bloat.odin) — Dominator-tree retainer & bloat profiler (`wasmshake bloat`)
 - [`src/wasm/inspect.odin`](src/wasm/inspect.odin) — Section, top-N, table openness, indirect-signature, and per-export analyzer
 - [`src/wasm/js_extract.odin`](src/wasm/js_extract.odin) — CLI `--from-js` static extractor with fail-open safety
-- [`tests/wasmshake_test.odin`](tests/wasmshake_test.odin) — 11 Odin unit test suites (0 leaks)
-- [`packages/wasmshake-plugin/`](packages/wasmshake-plugin/) — Publishable post-AST-DCE Rollup/Vite/Rolldown + esbuild plugin package (`index.mjs`, `ast-extract.mjs`, `vite.mjs`, `esbuild.mjs`, `index.d.ts`, `README.md`)
+- [`src/wasm_api/wasm_entry.odin`](src/wasm_api/wasm_entry.odin) — Thin `js_wasm32` ABI entrypoint compiled to self-hosted `wasmshake.wasm`
+- [`tests/wasmshake_test.odin`](tests/wasmshake_test.odin) — 15 Odin unit test suites (0 leaks)
+- [`packages/wasmshake-plugin/`](packages/wasmshake-plugin/) — Publishable post-AST-DCE Rollup/Vite/Rolldown + esbuild plugin package with bundled self-hosted `wasmshake.wasm` (`index.mjs`, `ast-extract.mjs`, `vite.mjs`, `esbuild.mjs`, `wasmshake.wasm`, `index.d.ts`, `README.md`)
 - [`examples/ts-e2e/`](examples/ts-e2e/) — Real `tsc` + `esbuild` + `rollup` end-to-end TypeScript apps (TinyQuery, C, Rust)
-- [`scripts/verify_proposals_live.mjs`](scripts/verify_proposals_live.mjs), [`scripts/verify_tinyquery.mjs`](scripts/verify_tinyquery.mjs), [`scripts/verify_corpus.mjs`](scripts/verify_corpus.mjs), [`scripts/verify_realworld_highlight_image.mjs`](scripts/verify_realworld_highlight_image.mjs), [`scripts/gen_stress_wasm.mjs`](scripts/gen_stress_wasm.mjs) — Live V8 validation, differential execution, real-world image/highlighter case studies, & 25k-function stress harness
-- [`Makefile`](Makefile), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`LICENSE`](LICENSE) — Build, CI, cross-platform release automation, and MIT license
+- [`scripts/verify_proposals_live.mjs`](scripts/verify_proposals_live.mjs), [`scripts/verify_tinyquery.mjs`](scripts/verify_tinyquery.mjs), [`scripts/verify_corpus.mjs`](scripts/verify_corpus.mjs), [`scripts/verify_realworld_highlight_image.mjs`](scripts/verify_realworld_highlight_image.mjs), [`scripts/verify_v02_breakthroughs.mjs`](scripts/verify_v02_breakthroughs.mjs), [`scripts/gen_stress_wasm.mjs`](scripts/gen_stress_wasm.mjs) — Live V8 validation, differential execution, real-world image/highlighter & vtable case studies, & 25k-function stress harness
+- [`Makefile`](Makefile), [`.github/workflows/ci.yml`](.github/workflows/ci.yml), [`.github/workflows/release.yml`](.github/workflows/release.yml), [`LICENSE`](LICENSE) — Build, self-host Wasm build, CI, cross-platform release automation, and MIT license
 
 ## License
 
