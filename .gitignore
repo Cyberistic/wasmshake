@@ -1,0 +1,9 @@
+wasmshake
+wasmshake.exe
+out/
+corpus/
+.wasmshake-cache/
+**/node_modules/
+examples/ts-e2e/dist/
+*.tgz
+.DS_Store

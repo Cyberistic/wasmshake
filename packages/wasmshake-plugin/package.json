@@ -1,0 +1,75 @@
+{
+  "name": "wasmshake-plugin",
+  "version": "0.1.0",
+  "description": "Post-AST-tree-shaking WebAssembly tree-shaker plugin for Vite, Rollup, Rolldown, and esbuild",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "files": [
+    "index.mjs",
+    "ast-extract.mjs",
+    "vite.mjs",
+    "esbuild.mjs",
+    "index.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
+    "./vite": {
+      "types": "./index.d.ts",
+      "import": "./vite.mjs"
+    },
+    "./esbuild": {
+      "types": "./index.d.ts",
+      "import": "./esbuild.mjs"
+    }
+  },
+  "keywords": [
+    "wasm",
+    "webassembly",
+    "tree-shaking",
+    "dead-code-elimination",
+    "vite",
+    "rollup",
+    "rolldown",
+    "esbuild",
+    "bundler",
+    "wasmshake"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cyberistic/wasmshake.git",
+    "directory": "packages/wasmshake-plugin"
+  },
+  "dependencies": {
+    "acorn": "^8.14.0"
+  },
+  "peerDependencies": {
+    "esbuild": ">=0.20",
+    "rolldown": ">=0.15",
+    "rollup": ">=4",
+    "vite": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "esbuild": {
+      "optional": true
+    },
+    "rolldown": {
+      "optional": true
+    },
+    "rollup": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
+  }
+}

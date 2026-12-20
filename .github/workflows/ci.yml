@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: latest
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build CLI (-vet)
+        run: make build
+
+      - name: Run Odin unit tests (-vet)
+        run: make test
+
+      - name: Run live V8 proposal & devirt verification
+        run: make test-proposals
+
+      - name: Verify wasmshake-plugin package
+        working-directory: packages/wasmshake-plugin
+        run: |
+          npm ci
+          node -e "import('./index.mjs').then(m => { const r = m.extractWasmExportsFromAst('const x = inst.exports.foo();'); if (!r.exports?.includes('foo')) process.exit(1); console.log('AST smoke OK:', r.exports); })"
+          npm pack --dry-run

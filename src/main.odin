@@ -1,0 +1,340 @@
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+import wasm "./wasm"
+
+print_usage :: proc() {
+	fmt.println(`wasmshake — zero-dependency WebAssembly tree-shaker in Odin
+
+Usage:
+  wasmshake inspect <in.wasm> [--top=N] [--per-export]
+  wasmshake shake   <in.wasm> -o <out.wasm> [options]
+  wasmshake check   <in.wasm>
+
+Shake options:
+  --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
+  --from-js=<entry.js>      Statically extract required Wasm exports from a JS/TS file
+  --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
+  --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
+  --closed-table=<idx>      Treat specific table index as closed (repeatable)
+  --trim-data-zeros         Losslessly strip/split zero runs (>=16B) in active data segments
+  --gc-data-relocs          GC dead .rodata/.data symbols via --emit-relocs (implies --trim-data-zeros)
+  --devirt                  Devirtualize single-target call_indirect (guarded, trap-preserving)
+  --devirt-unchecked        Devirtualize single-target call_indirect (unchecked: drop; call)
+  --trap-stub               Use shared unreachable trap stub instead of sparse active elem splitting
+  --keep-imports            Do not drop unused function/tag imports
+  --strip-custom            Strip all custom sections (name, producers, debug, etc.)
+  --strict-exports          Error if any requested export name is not found in the module
+  --report-json             Emit machine-readable JSON shake + metadce report to stdout
+  --quiet                   Suppress summary report`)
+}
+
+cmd_inspect :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: inspect requires <in.wasm>")
+		return 2
+	}
+	path := args[0]
+	opts := wasm.Inspect_Options{top_n = 15, show_per_export = false}
+	for arg in args[1:] {
+		if strings.has_prefix(arg, "--top=") {
+			if n, ok := strconv.parse_int(arg[len("--top="):]); ok {
+				opts.top_n = n
+			}
+		} else if arg == "--per-export" {
+			opts.show_per_export = true
+		} else {
+			fmt.eprintf("error: unknown inspect option: %s\n", arg)
+			return 2
+		}
+	}
+
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("error: failed to read %s: %v\n", path, rerr)
+		return 1
+	}
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None {
+		fmt.eprintf("error: failed to parse %s: %v\n", path, perr)
+		return 1
+	}
+	defer wasm.module_destroy(&m)
+
+	ierr := wasm.inspect_module(&m, path, opts)
+	if ierr != .None {
+		fmt.eprintf("error: inspect failed on %s: %v\n", path, ierr)
+		return 1
+	}
+	return 0
+}
+
+cmd_check :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: check requires <in.wasm>")
+		return 2
+	}
+	path := args[0]
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("error: failed to read %s: %v\n", path, rerr)
+		return 1
+	}
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None {
+		fmt.eprintf("FAIL %s: parse error %v\n", path, perr)
+		return 1
+	}
+	defer wasm.module_destroy(&m)
+
+	for body, i in m.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		berr := wasm.scan_code_body(body, &refs)
+		if berr != .None {
+			fmt.eprintf("FAIL %s: bytecode error %v in defined func %d\n", path, berr, i)
+			return 1
+		}
+	}
+	fmt.printf("OK %s (%d B, %d types, %d imports, %d funcs, %d exports, %d elems, %d datas)\n",
+		path, len(data), len(m.types), len(m.imports), len(m.codes), len(m.exports), len(m.elems), len(m.datas))
+	return 0
+}
+
+cmd_shake :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: shake requires <in.wasm> -o <out.wasm>")
+		return 2
+	}
+
+	in_path := ""
+	out_path := ""
+	from_js_path := ""
+	quiet := false
+	report_json := false
+	opts := wasm.Shake_Options{keep_memory_export = true}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+	closed_table_list := make([dynamic]u32)
+	defer delete(closed_table_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) {
+				fmt.eprintln("error: -o requires an output path")
+				return 2
+			}
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") {
+			out_path = arg[3:]
+		} else if strings.has_prefix(arg, "--out=") {
+			out_path = arg[6:]
+		} else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if strings.has_prefix(arg, "--from-js=") {
+			from_js_path = arg[len("--from-js="):]
+		} else if arg == "--prune-indirect-by-sig" {
+			opts.prune_indirect_by_sig = true
+		} else if arg == "--closed-tables" {
+			opts.closed_tables = true
+		} else if strings.has_prefix(arg, "--closed-table=") {
+			if n, ok := strconv.parse_uint(arg[len("--closed-table="):]); ok {
+				append(&closed_table_list, u32(n))
+			} else {
+				fmt.eprintf("error: invalid table index in %s\n", arg)
+				return 2
+			}
+		} else if arg == "--trim-data-zeros" {
+			opts.trim_data_zeros = true
+		} else if arg == "--gc-data-relocs" {
+			opts.gc_data_relocs = true
+		} else if arg == "--devirt" {
+			opts.devirt = true
+		} else if arg == "--devirt-unchecked" {
+			opts.devirt_unchecked = true
+		} else if arg == "--trap-stub" {
+			opts.use_trap_stub = true
+		} else if arg == "--keep-imports" {
+			opts.keep_imports = true
+		} else if arg == "--strip-custom" {
+			opts.strip_custom = true
+		} else if arg == "--strict-exports" {
+			opts.strict_exports = true
+		} else if arg == "--report-json" {
+			report_json = true
+		} else if arg == "--quiet" {
+			quiet = true
+		} else if !strings.has_prefix(arg, "-") && in_path == "" {
+			in_path = arg
+		} else {
+			fmt.eprintf("error: unknown option: %s\n", arg)
+			return 2
+		}
+		i += 1
+	}
+
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: shake requires <in.wasm> and -o <out.wasm>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr)
+		return 1
+	}
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None {
+		fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr)
+		return 1
+	}
+	defer wasm.module_destroy(&m)
+
+	js_data: []u8
+	defer delete(js_data)
+	if from_js_path != "" {
+		jerr: os.Error
+		js_data, jerr = os.read_entire_file(from_js_path, context.allocator)
+		if jerr != nil {
+			fmt.eprintf("error: failed to read JS file %s: %v\n", from_js_path, jerr)
+			return 1
+		}
+		jres := wasm.extract_exports_from_js(string(js_data), &m)
+		defer wasm.js_extract_result_destroy(&jres)
+		if jres.failed_open && !quiet {
+			fmt.eprintf("warning: --from-js failed open (%s); keeping all exports\n", jres.fail_open_reason)
+		}
+		for ex in jres.exports {
+			append(&exports_list, ex)
+		}
+	}
+
+	opts.exports = exports_list[:]
+	opts.closed_table_indices = closed_table_list[:]
+	out_bytes, rep, serr := wasm.shake_module(&m, opts)
+	if serr != .None {
+		fmt.eprintf("error: shake failed: %v\n", serr)
+		return 1
+	}
+	defer delete(out_bytes)
+
+	werr := os.write_entire_file(out_path, out_bytes)
+	if werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		// Re-parse output imports to report exact kept & pruned imports for JS<->Wasm metadce.
+		m_out, oerr := wasm.parse_module(out_bytes)
+		defer if oerr == .None { wasm.module_destroy(&m_out) }
+		kept_imp_set := make(map[string]bool)
+		defer delete(kept_imp_set)
+		if oerr == .None {
+			for imp in m_out.imports {
+				kept_imp_set[fmt.tprintf("%s\x00%s", imp.module_name, imp.field_name)] = true
+			}
+		}
+		fmt.print("{")
+		fmt.printf(
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"devirtSigs":%d,"devirtSites":%d,"elapsedMs":%.2f,"prunedImports":[`,
+			rep.orig_bytes, rep.out_bytes,
+			rep.orig_funcs, rep.kept_funcs,
+			rep.orig_func_imports, rep.kept_func_imports,
+			rep.orig_tags, rep.kept_tags,
+			rep.orig_types, rep.kept_types,
+			rep.orig_globals, rep.kept_globals,
+			rep.orig_exports, rep.kept_exports,
+			rep.orig_table_slots, rep.live_table_slots, rep.pruned_table_slots,
+			rep.orig_data_bytes, rep.kept_data_bytes, rep.data_zero_bytes_trimmed,
+			rep.devirt_sigs, rep.devirt_sites, elapsed_ms,
+		)
+		first := true
+		for imp in m.imports {
+			if imp.kind != .Func && imp.kind != .Tag { continue }
+			key := fmt.tprintf("%s\x00%s", imp.module_name, imp.field_name)
+			if !kept_imp_set[key] {
+				if !first { fmt.print(",") }
+				first = false
+				fmt.print("{")
+				fmt.printf(`"module":%q,"name":%q`, imp.module_name, imp.field_name)
+				fmt.print("}")
+			}
+		}
+		fmt.println("]}")
+	} else if !quiet {
+		saved := rep.orig_bytes - rep.out_bytes
+		pct := 0.0
+		if rep.orig_bytes > 0 { pct = 100.0 * f64(saved) / f64(rep.orig_bytes) }
+		mode := "sig-filtered" if opts.prune_indirect_by_sig else "conservative"
+		slot_mode := "trap-stub" if rep.used_trap_stub else "sparse-elem"
+		fmt.printf("wasmshake (%s, %s): %s -> %s in %.2f ms\n", mode, slot_mode, in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B (saved %d B, -%.2f%%)\n", rep.orig_bytes, rep.out_bytes, saved, pct)
+		fmt.printf("  Code:       %d B -> %d B\n", rep.orig_code_bytes, rep.kept_code_bytes)
+		fmt.printf("  Data:       %d B -> %d B (%d -> %d segs, zeros trimmed=%d B)\n",
+			rep.orig_data_bytes, rep.kept_data_bytes, rep.orig_datas, rep.kept_datas, rep.data_zero_bytes_trimmed)
+		fmt.printf("  Funcs:      %d -> %d defined | imports %d -> %d\n",
+			rep.orig_funcs, rep.kept_funcs, rep.orig_func_imports, rep.kept_func_imports)
+		fmt.printf("  Types:      %d -> %d | Globals: %d -> %d | Tags: %d -> %d | Exports: %d -> %d\n",
+			rep.orig_types, rep.kept_types, rep.orig_globals, rep.kept_globals,
+			rep.orig_tags, rep.kept_tags, rep.orig_exports, rep.kept_exports)
+		fmt.printf("  Table:      %d slots -> %d live, %d pruned (sparse segs=%d, stub=%v)\n",
+			rep.orig_table_slots, rep.live_table_slots, rep.pruned_table_slots, rep.sparse_elem_segments, rep.used_trap_stub)
+		if rep.reloc_dead_data_syms > 0 {
+			fmt.printf("  Reloc-GC:   %d dead DATA symbols zeroed (%d non-zero bytes reclaimed)\n",
+				rep.reloc_dead_data_syms, rep.reloc_zeroed_data_bytes)
+		}
+		if rep.devirt_sigs > 0 {
+			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
+				rep.devirt_sigs, rep.devirt_sites)
+		}
+	}
+	return 0
+}
+
+main :: proc() {
+	if len(os.args) < 2 {
+		print_usage()
+		os.exit(2)
+	}
+	cmd := os.args[1]
+	rest := os.args[2:]
+	code := 0
+	switch cmd {
+	case "inspect":
+		code = cmd_inspect(rest)
+	case "shake":
+		code = cmd_shake(rest)
+	case "check":
+		code = cmd_check(rest)
+	case "-h", "--help", "help":
+		print_usage()
+		code = 0
+	case:
+		fmt.eprintf("error: unknown command %q\n", cmd)
+		print_usage()
+		code = 2
+	}
+	os.exit(code)
+}

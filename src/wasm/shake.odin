@@ -1,0 +1,1366 @@
+package wasm
+
+import "core:bytes"
+import "core:strings"
+
+Shake_Options :: struct {
+	exports:               []string, // if empty, retain all exports
+	prune_indirect_by_sig: bool,     // signature-filtered call_indirect reachability on closed tables
+	closed_tables:         bool,     // treat imported/exported tables as closed (opt-in for Emscripten/Rust)
+	closed_table_indices:  []u32,    // specific table indices explicitly marked closed
+	use_trap_stub:         bool,     // force shared unreachable trap stub instead of sparse active elem splitting
+	trim_data_zeros:       bool,     // lossless active .data zero-run splitting & leading/trailing zero trimming
+	gc_data_relocs:        bool,     // zero unreachable DATA symbols via linking + reloc.CODE/DATA (implies trim_data_zeros)
+	devirt:                bool,     // single-target call_indirect guarded devirtualization (100% trap-preserving)
+	devirt_unchecked:      bool,     // single-target call_indirect unchecked devirtualization (drop; call $f)
+	keep_imports:          bool,     // if true, never drop unused function/tag imports
+	keep_memory_export:    bool,     // if true (default in CLI), auto-retain exported memory
+	strip_custom:          bool,     // strip all custom sections (including name/producers)
+	strict_exports:        bool,     // fail with .Unknown_Export if any requested export is missing
+}
+
+Shake_Report :: struct {
+	orig_bytes:              int,
+	out_bytes:               int,
+	orig_funcs:              int,
+	kept_funcs:              int,
+	orig_func_imports:       int,
+	kept_func_imports:       int,
+	orig_tags:               int,
+	kept_tags:               int,
+	orig_tag_imports:        int,
+	kept_tag_imports:        int,
+	orig_types:              int,
+	kept_types:              int,
+	orig_globals:            int,
+	kept_globals:            int,
+	orig_exports:            int,
+	kept_exports:            int,
+	orig_table_slots:        int,
+	live_table_slots:        int,
+	pruned_table_slots:      int,
+	sparse_elem_segments:    int,
+	used_trap_stub:          bool,
+	orig_code_bytes:         int,
+	kept_code_bytes:         int,
+	orig_datas:              int,
+	kept_datas:              int,
+	orig_data_bytes:         int,
+	kept_data_bytes:         int,
+	data_zero_bytes_trimmed: int,
+	data_segments_split:     int,
+	reloc_dead_data_syms:    int,
+	reloc_zeroed_data_bytes: int,
+	devirt_sigs:             int,
+	devirt_sites:            int,
+}
+
+Table_Open_Flag :: enum {
+	Imported,
+	Exported,
+	Bytecode_Escape,
+}
+Table_Open_Reason :: bit_set[Table_Open_Flag]
+
+@(private="file")
+is_table_forced_closed :: proc(tbl: int, opts: Shake_Options) -> bool {
+	if opts.closed_tables { return true }
+	for idx in opts.closed_table_indices {
+		if int(idx) == tbl { return true }
+	}
+	return false
+}
+
+@(private="file")
+make_i32_const_expr :: proc(val: i32, allocator := context.allocator) -> []u8 {
+	buf := make([dynamic]u8, 0, 7, allocator)
+	write_byte(&buf, 0x41)
+	write_sleb32(&buf, val)
+	write_byte(&buf, 0x0B)
+	return buf[:]
+}
+
+@(private="file")
+rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, allocator := context.allocator) -> []u8 {
+	r := reader_init(payload)
+	out := make([dynamic]u8, 0, len(payload), allocator)
+	write_name(&out, "name")
+
+	sub_buf := make([dynamic]u8)
+	defer delete(sub_buf)
+
+	for reader_remaining(&r) > 0 {
+		sub_id, e1 := read_byte(&r)
+		if e1 != .None { break }
+		sub_len, e2 := read_uleb32(&r)
+		if e2 != .None { break }
+		sub_bytes, e3 := read_bytes(&r, int(sub_len))
+		if e3 != .None { break }
+
+		switch sub_id {
+		case 0: // module name: unchanged
+			write_byte(&out, sub_id)
+			write_uleb32(&out, u32(len(sub_bytes)))
+			write_bytes(&out, sub_bytes)
+
+		case 1: // function names: filter & remap funcidx
+			sr := reader_init(sub_bytes)
+			cnt, ce := read_uleb32(&sr)
+			if ce != .None { continue }
+			Entry :: struct { idx: u32, name: string }
+			kept := make([dynamic]Entry)
+			defer delete(kept)
+			for _ in 0 ..< cnt {
+				fi, fe := read_uleb32(&sr)
+				if fe != .None { break }
+				nm, ne := read_name(&sr)
+				if ne != .None { break }
+				if int(fi) < len(live_func) && live_func[fi] {
+					append(&kept, Entry{idx = func_map[fi], name = nm})
+				}
+			}
+			clear(&sub_buf)
+			write_uleb32(&sub_buf, u32(len(kept)))
+			for k in kept {
+				write_uleb32(&sub_buf, k.idx)
+				write_name(&sub_buf, k.name)
+			}
+			write_byte(&out, 1)
+			write_uleb32(&out, u32(len(sub_buf)))
+			write_bytes(&out, sub_buf[:])
+
+		case 2: // local names: filter & remap outer funcidx
+			sr := reader_init(sub_bytes)
+			cnt, ce := read_uleb32(&sr)
+			if ce != .None { continue }
+			Local_Entry :: struct { idx: u32, raw_locals: []u8 }
+			kept := make([dynamic]Local_Entry)
+			defer delete(kept)
+			for _ in 0 ..< cnt {
+				fi, fe := read_uleb32(&sr)
+				if fe != .None { break }
+				lstart := sr.pos
+				lcnt, lce := read_uleb32(&sr)
+				if lce != .None { break }
+				bad := false
+				for _ in 0 ..< lcnt {
+					_, e_li := read_uleb32(&sr)
+					_, e_ln := read_name(&sr)
+					if e_li != .None || e_ln != .None { bad = true; break }
+				}
+				if bad { break }
+				if int(fi) < len(live_func) && live_func[fi] {
+					append(&kept, Local_Entry{idx = func_map[fi], raw_locals = sub_bytes[lstart:sr.pos]})
+				}
+			}
+			clear(&sub_buf)
+			write_uleb32(&sub_buf, u32(len(kept)))
+			for k in kept {
+				write_uleb32(&sub_buf, k.idx)
+				write_bytes(&sub_buf, k.raw_locals)
+			}
+			write_byte(&out, 2)
+			write_uleb32(&out, u32(len(sub_buf)))
+			write_bytes(&out, sub_buf[:])
+		}
+	}
+	return out[:]
+}
+
+// Compute structural canonical type ID for each type in `m.types` in O(T).
+// Identical `(params) -> (results)` byte encodings map to the same canonical ID.
+compute_canonical_types :: proc(m: ^Module, allocator := context.allocator) -> ([]u32, int) {
+	canon := make([]u32, len(m.types), allocator)
+	seen := make(map[string]u32, len(m.types))
+	defer delete(seen)
+	next_id: u32 = 0
+
+	for i in 0 ..< len(m.types) {
+		key := string(m.types[i].raw)
+		if cid, ok := seen[key]; ok {
+			canon[i] = cid
+		} else {
+			seen[key] = next_id
+			canon[i] = next_id
+			next_id += 1
+		}
+	}
+	return canon, int(next_id)
+}
+
+// Reachability result used by both `shake_module` and `inspect`.
+Reachability :: struct {
+	live_func:             []bool,
+	live_global:           []bool,
+	live_tag:              []bool,
+	live_data:             []bool,
+	live_elem:             []bool,
+	kept_export:           []bool,
+	table_open:            []bool,
+	table_open_reasons:    []Table_Open_Reason,
+	any_indirect_on_table: []bool,
+	ref_func_used:         []bool,
+	body_refs:             []Expr_Refs,
+	canon_type:            []u32,
+	n_canon_types:         int,
+	called_sigs:           [][]bool, // [table_idx][canon_type_id]
+	elem_targets_table:    [][]bool, // [elem_idx][table_idx]
+}
+
+reachability_destroy :: proc(rc: ^Reachability) {
+	delete(rc.live_func)
+	delete(rc.live_global)
+	delete(rc.live_tag)
+	delete(rc.live_data)
+	delete(rc.live_elem)
+	delete(rc.kept_export)
+	delete(rc.table_open)
+	delete(rc.table_open_reasons)
+	delete(rc.any_indirect_on_table)
+	delete(rc.ref_func_used)
+	for &br in rc.body_refs {
+		expr_refs_destroy(&br)
+	}
+	delete(rc.body_refs)
+	delete(rc.canon_type)
+	for row in rc.called_sigs { delete(row) }
+	delete(rc.called_sigs)
+	for row in rc.elem_targets_table { delete(row) }
+	delete(rc.elem_targets_table)
+}
+
+analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, Error) {
+	rc: Reachability
+	n_funcs := int(total_func_count(m))
+	n_globals := int(m.n_global_imports) + len(m.globals)
+	n_tags := int(m.n_tag_imports) + len(m.tags)
+	n_tables := int(m.n_table_imports) + len(m.tables)
+
+	rc.live_func = make([]bool, n_funcs)
+	rc.live_global = make([]bool, n_globals)
+	rc.live_tag = make([]bool, n_tags)
+	rc.live_data = make([]bool, len(m.datas))
+	rc.live_elem = make([]bool, len(m.elems))
+	rc.kept_export = make([]bool, len(m.exports))
+	rc.table_open = make([]bool, n_tables)
+	rc.table_open_reasons = make([]Table_Open_Reason, n_tables)
+	rc.any_indirect_on_table = make([]bool, n_tables)
+	rc.ref_func_used = make([]bool, n_funcs)
+	rc.body_refs = make([]Expr_Refs, len(m.codes))
+	rc.canon_type, rc.n_canon_types = compute_canonical_types(m)
+
+	rc.called_sigs = make([][]bool, n_tables)
+	for t in 0 ..< n_tables {
+		rc.called_sigs[t] = make([]bool, rc.n_canon_types)
+	}
+	rc.elem_targets_table = make([][]bool, len(m.elems))
+	for e in 0 ..< len(m.elems) {
+		rc.elem_targets_table[e] = make([]bool, n_tables)
+	}
+
+	// Pre-scan all defined function bodies once.
+	for i in 0 ..< len(m.codes) {
+		err := scan_code_body(m.codes[i], &rc.body_refs[i])
+		if err != .None {
+			reachability_destroy(&rc)
+			return rc, err
+		}
+	}
+
+	// Pre-scan global init expressions.
+	global_refs := make([]Expr_Refs, len(m.globals))
+	defer {
+		for &gr in global_refs { expr_refs_destroy(&gr) }
+		delete(global_refs)
+	}
+	for i in 0 ..< len(m.globals) {
+		r := reader_init(m.globals[i].init_expr)
+		err := walk_expr(&r, &global_refs[i], nil, nil)
+		if err != .None {
+			reachability_destroy(&rc)
+			return rc, err
+		}
+	}
+
+	// Pre-scan elem offset/item expressions.
+	elem_expr_refs := make([]Expr_Refs, len(m.elems))
+	defer {
+		for &er in elem_expr_refs { expr_refs_destroy(&er) }
+		delete(elem_expr_refs)
+	}
+	for i in 0 ..< len(m.elems) {
+		seg := m.elems[i]
+		if seg.flags == 0 || seg.flags == 2 || seg.flags == 4 || seg.flags == 6 {
+			r := reader_init(seg.offset_expr)
+			err := walk_expr(&r, &elem_expr_refs[i], nil, nil)
+			if err != .None {
+				reachability_destroy(&rc)
+				return rc, err
+			}
+			if int(seg.table_idx) < n_tables {
+				rc.elem_targets_table[i][seg.table_idx] = true
+			}
+		}
+		if seg.flags >= 4 {
+			for ex in seg.exprs {
+				r := reader_init(ex)
+				err := walk_expr(&r, &elem_expr_refs[i], nil, nil)
+				if err != .None {
+					reachability_destroy(&rc)
+					return rc, err
+				}
+			}
+		}
+	}
+
+	// Pre-scan active data offset expressions.
+	data_off_refs := make([]Expr_Refs, len(m.datas))
+	defer {
+		for &dr in data_off_refs { expr_refs_destroy(&dr) }
+		delete(data_off_refs)
+	}
+	for i in 0 ..< len(m.datas) {
+		seg := m.datas[i]
+		if seg.flags == 0 || seg.flags == 2 {
+			rc.live_data[i] = true // active data segments are always live
+			r := reader_init(seg.offset_expr)
+			err := walk_expr(&r, &data_off_refs[i], nil, nil)
+			if err != .None {
+				reachability_destroy(&rc)
+				return rc, err
+			}
+		}
+	}
+
+	// Select retained exports.
+	if len(opts.exports) == 0 {
+		for i in 0 ..< len(m.exports) {
+			rc.kept_export[i] = true
+		}
+	} else {
+		want := make(map[string]bool)
+		defer delete(want)
+		for name in opts.exports {
+			trimmed := strings.trim_space(name)
+			if len(trimmed) > 0 {
+				want[trimmed] = true
+			}
+		}
+		found_count := 0
+		seen_want := make(map[string]bool)
+		defer delete(seen_want)
+
+		for ex, i in m.exports {
+			if want[ex.name] {
+				rc.kept_export[i] = true
+				if !seen_want[ex.name] {
+					seen_want[ex.name] = true
+					found_count += 1
+				}
+			} else if ex.kind == .Memory && opts.keep_memory_export {
+				rc.kept_export[i] = true
+			}
+		}
+		if opts.strict_exports && found_count < len(want) {
+			reachability_destroy(&rc)
+			return rc, .Unknown_Export
+		}
+	}
+
+	// Worklists.
+	func_work := make([dynamic]u32)
+	defer delete(func_work)
+	global_work := make([dynamic]u32)
+	defer delete(global_work)
+
+	mark_func :: proc(rc: ^Reachability, work: ^[dynamic]u32, fidx: u32) -> bool {
+		if int(fidx) >= len(rc.live_func) || rc.live_func[fidx] { return false }
+		rc.live_func[fidx] = true
+		append(work, fidx)
+		return true
+	}
+
+	mark_global :: proc(rc: ^Reachability, work: ^[dynamic]u32, gidx: u32) -> bool {
+		if int(gidx) >= len(rc.live_global) || rc.live_global[gidx] { return false }
+		rc.live_global[gidx] = true
+		append(work, gidx)
+		return true
+	}
+
+	// Seed roots.
+	for t in 0 ..< int(m.n_table_imports) {
+		rc.table_open_reasons[t] += {.Imported}
+		if !is_table_forced_closed(t, opts) {
+			rc.table_open[t] = true
+		}
+	}
+	for ex, i in m.exports {
+		if !rc.kept_export[i] { continue }
+		switch ex.kind {
+		case .Func:
+			mark_func(&rc, &func_work, ex.index)
+		case .Global:
+			mark_global(&rc, &global_work, ex.index)
+		case .Table:
+			if int(ex.index) < n_tables {
+				rc.table_open_reasons[ex.index] += {.Exported}
+				if !is_table_forced_closed(int(ex.index), opts) {
+					rc.table_open[ex.index] = true
+				}
+			}
+		case .Tag:
+			if int(ex.index) < len(rc.live_tag) {
+				rc.live_tag[ex.index] = true
+			}
+		case .Memory:
+		}
+	}
+	if m.has_start {
+		mark_func(&rc, &func_work, m.start_func)
+	}
+	// Active data offset global refs.
+	for i in 0 ..< len(m.datas) {
+		if rc.live_data[i] {
+			for g in data_off_refs[i].globals {
+				mark_global(&rc, &global_work, g)
+			}
+		}
+	}
+	// Active elem offset global refs.
+	for i in 0 ..< len(m.elems) {
+		seg := m.elems[i]
+		if seg.flags == 0 || seg.flags == 2 || seg.flags == 4 || seg.flags == 6 {
+			for g in elem_expr_refs[i].globals {
+				mark_global(&rc, &global_work, g)
+			}
+		}
+	}
+
+	// Fixed-point loop.
+	for {
+		changed := false
+
+		// Drain global worklist.
+		for len(global_work) > 0 {
+			gidx := pop(&global_work)
+			if gidx >= m.n_global_imports {
+				def_g := int(gidx - m.n_global_imports)
+				if def_g < len(global_refs) {
+					for f in global_refs[def_g].ref_funcs {
+						rc.ref_func_used[f] = true
+						if mark_func(&rc, &func_work, f) { changed = true }
+					}
+					for g2 in global_refs[def_g].globals {
+						if mark_global(&rc, &global_work, g2) { changed = true }
+					}
+				}
+			}
+		}
+
+		// Drain function worklist.
+		for len(func_work) > 0 {
+			fidx := pop(&func_work)
+			if fidx < m.n_func_imports { continue }
+			def_f := int(fidx - m.n_func_imports)
+			refs := &rc.body_refs[def_f]
+
+			for callee in refs.calls {
+				if mark_func(&rc, &func_work, callee) { changed = true }
+			}
+			for rf in refs.ref_funcs {
+				if int(rf) < len(rc.ref_func_used) {
+					rc.ref_func_used[rf] = true
+				}
+				if mark_func(&rc, &func_work, rf) { changed = true }
+			}
+			for g in refs.globals {
+				if mark_global(&rc, &global_work, g) { changed = true }
+			}
+			for tg in refs.tags {
+				if int(tg) < len(rc.live_tag) && !rc.live_tag[tg] {
+					rc.live_tag[tg] = true
+					changed = true
+				}
+			}
+			for d in refs.data_refs {
+				if int(d) < len(rc.live_data) && !rc.live_data[d] {
+					rc.live_data[d] = true
+					changed = true
+				}
+			}
+			for e in refs.elem_refs {
+				if int(e) < len(rc.live_elem) && !rc.live_elem[e] {
+					rc.live_elem[e] = true
+					changed = true
+				}
+			}
+			for ti in refs.table_inits {
+				if int(ti.elem_idx) < len(m.elems) && int(ti.table_idx) < n_tables {
+					if !rc.elem_targets_table[ti.elem_idx][ti.table_idx] {
+						rc.elem_targets_table[ti.elem_idx][ti.table_idx] = true
+						changed = true
+					}
+				}
+			}
+			for tbl in refs.table_escapes {
+				if int(tbl) < n_tables {
+					rc.table_open_reasons[tbl] += {.Bytecode_Escape}
+					if !rc.table_open[tbl] {
+						rc.table_open[tbl] = true
+						changed = true
+					}
+				}
+			}
+			for ic in refs.indirect_calls {
+				if int(ic.table_idx) < n_tables {
+					if !rc.any_indirect_on_table[ic.table_idx] {
+						rc.any_indirect_on_table[ic.table_idx] = true
+						changed = true
+					}
+					if int(ic.type_idx) < len(rc.canon_type) {
+						cs := rc.canon_type[ic.type_idx]
+						if !rc.called_sigs[ic.table_idx][cs] {
+							rc.called_sigs[ic.table_idx][cs] = true
+							changed = true
+						}
+					}
+				}
+			}
+		}
+
+		// Propagate table -> elem -> function reachability.
+		for ei in 0 ..< len(m.elems) {
+			seg := m.elems[ei]
+			is_active := (seg.flags == 0 || seg.flags == 2 || seg.flags == 4 || seg.flags == 6)
+			if !is_active && !rc.live_elem[ei] {
+				continue
+			}
+
+			for t in 0 ..< n_tables {
+				if !rc.elem_targets_table[ei][t] { continue }
+				keep_all := rc.table_open[t] || (!opts.prune_indirect_by_sig && rc.any_indirect_on_table[t])
+				filter_by_sig := !keep_all && opts.prune_indirect_by_sig && rc.any_indirect_on_table[t]
+				if !keep_all && !filter_by_sig { continue }
+
+				if seg.flags <= 3 {
+					for fi in seg.func_indices {
+						if keep_all {
+							if mark_func(&rc, &func_work, fi) { changed = true }
+						} else if filter_by_sig {
+							ft, ok := func_type_index(m, fi)
+							if ok && int(ft) < len(rc.canon_type) {
+								cs := rc.canon_type[ft]
+								if rc.called_sigs[t][cs] {
+									if mark_func(&rc, &func_work, fi) { changed = true }
+								}
+							}
+						}
+					}
+				} else {
+					// Expr-based elem segments (flags 4..7): inspect ref_funcs in exprs.
+					for fi in elem_expr_refs[ei].ref_funcs {
+						if keep_all {
+							if mark_func(&rc, &func_work, fi) { changed = true }
+						} else if filter_by_sig {
+							ft, ok := func_type_index(m, fi)
+							if ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]] {
+								if mark_func(&rc, &func_work, fi) { changed = true }
+							}
+						}
+					}
+					for g in elem_expr_refs[ei].globals {
+						if mark_global(&rc, &global_work, g) { changed = true }
+					}
+				}
+			}
+		}
+
+		if !changed && len(func_work) == 0 && len(global_work) == 0 {
+			break
+		}
+	}
+
+	return rc, .None
+}
+
+// Shake `m` according to `opts` and return a newly encoded `.wasm` binary + detailed report.
+shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.allocator) -> ([]u8, Shake_Report, Error) {
+	context.allocator = allocator
+	report := Shake_Report{
+		orig_bytes        = m.total_bytes,
+		orig_funcs        = len(m.codes),
+		orig_func_imports = int(m.n_func_imports),
+		orig_tags         = len(m.tags),
+		orig_tag_imports  = int(m.n_tag_imports),
+		orig_types        = len(m.types),
+		orig_globals      = len(m.globals),
+		orig_exports      = len(m.exports),
+		orig_datas        = len(m.datas),
+	}
+	for c in m.codes { report.orig_code_bytes += len(c) }
+	for d in m.datas { report.orig_data_bytes += len(d.bytes) }
+	for e in m.elems {
+		if e.flags <= 3 { report.orig_table_slots += len(e.func_indices) } else { report.orig_table_slots += len(e.exprs) }
+	}
+
+	rc, err := analyze_reachability(m, opts)
+	if err != .None { return nil, report, err }
+	defer reachability_destroy(&rc)
+
+	// Check whether any live bytecode references elem/data indices or initializes tables dynamically.
+	n_tables := int(m.n_table_imports) + len(m.tables)
+	any_elem_idx_ref := false
+	any_data_idx_ref := false
+	table_has_init := make([]bool, n_tables)
+	defer delete(table_has_init)
+	for i in 0 ..< len(m.codes) {
+		fidx := m.n_func_imports + u32(i)
+		if !rc.live_func[fidx] { continue }
+		if len(rc.body_refs[i].elem_refs) > 0 { any_elem_idx_ref = true }
+		if len(rc.body_refs[i].data_refs) > 0 { any_data_idx_ref = true }
+		for ti in rc.body_refs[i].table_inits {
+			if int(ti.table_idx) < n_tables { table_has_init[ti.table_idx] = true }
+		}
+	}
+
+	// Count active elem segments targeting table 0 to verify non-overlap.
+	active_t0_count := 0
+	for e in m.elems {
+		if (e.flags == 0 || e.flags == 4) || ((e.flags == 2 || e.flags == 6) && e.table_idx == 0) {
+			active_t0_count += 1
+		}
+	}
+
+	// Decide for each elem segment whether it is structurally splittable and whether dead slots need trap stub.
+	seg_is_splittable := make([]bool, len(m.elems))
+	defer delete(seg_is_splittable)
+	seg_can_split := make([]bool, len(m.elems))
+	defer delete(seg_can_split)
+	need_trap_stub := false
+
+	for seg, ei in m.elems {
+		if !opts.use_trap_stub &&
+		   !any_elem_idx_ref &&
+		   seg.flags == 0 &&
+		   active_t0_count == 1 &&
+		   m.n_table_imports == 0 &&
+		   len(m.tables) > 0 &&
+		   !rc.table_open[0] {
+			off, ok := eval_const_i32_expr(seg.offset_expr)
+			if ok && off >= 0 && u64(off) + u64(len(seg.func_indices)) <= m.tables[0].min {
+				seg_is_splittable[ei] = true
+			}
+		}
+
+		has_dead := false
+		if seg.flags <= 3 {
+			for fi in seg.func_indices {
+				if int(fi) < len(rc.live_func) && !rc.live_func[fi] {
+					has_dead = true
+					break
+				}
+			}
+		}
+		if !has_dead { continue }
+
+		can_split := seg_is_splittable[ei]
+
+		// Passive/declarative segments not referenced by live code can be emptied/dropped cleanly
+		// only when no live bytecode indexes elem segments (otherwise elemidx would shift).
+		if !any_elem_idx_ref && (seg.flags == 1 || seg.flags == 3) {
+			if !rc.live_elem[ei] {
+				can_split = true // will drop/filter dead funcs
+			}
+		}
+
+		seg_can_split[ei] = can_split
+		if !can_split && seg.flags <= 3 {
+			need_trap_stub = true
+		}
+	}
+
+	// --- Build new Function & Tag index maps ---
+	n_total_funcs := int(total_func_count(m))
+	func_map := make([]u32, n_total_funcs)
+	defer delete(func_map)
+
+	n_total_tags := int(m.n_tag_imports) + len(m.tags)
+	tag_map := make([]u32, n_total_tags)
+	defer delete(tag_map)
+
+	new_imports := make([dynamic]Import)
+	defer delete(new_imports)
+	new_func_idx: u32 = 0
+	old_func_imp_idx: u32 = 0
+	new_tag_idx: u32 = 0
+	old_tag_imp_idx: u32 = 0
+
+	for imp in m.imports {
+		if imp.kind == .Func {
+			keep := opts.keep_imports || rc.live_func[old_func_imp_idx]
+			if keep {
+				func_map[old_func_imp_idx] = new_func_idx
+				append(&new_imports, imp)
+				new_func_idx += 1
+				report.kept_func_imports += 1
+			}
+			old_func_imp_idx += 1
+		} else if imp.kind == .Tag {
+			keep := opts.keep_imports || (int(old_tag_imp_idx) < len(rc.live_tag) && rc.live_tag[old_tag_imp_idx])
+			if keep {
+				tag_map[old_tag_imp_idx] = new_tag_idx
+				append(&new_imports, imp)
+				new_tag_idx += 1
+				report.kept_tag_imports += 1
+			}
+			old_tag_imp_idx += 1
+		} else {
+			append(&new_imports, imp)
+		}
+	}
+
+	new_n_func_imports := new_func_idx
+	new_n_tag_imports := new_tag_idx
+	kept_def_indices := make([dynamic]int)
+	defer delete(kept_def_indices)
+
+	for i in 0 ..< len(m.func_types) {
+		old_fidx := m.n_func_imports + u32(i)
+		if rc.live_func[old_fidx] {
+			func_map[old_fidx] = new_func_idx
+			append(&kept_def_indices, i)
+			new_func_idx += 1
+		}
+	}
+
+	kept_tag_defs := make([dynamic]int)
+	defer delete(kept_tag_defs)
+	for i in 0 ..< len(m.tags) {
+		old_tidx := m.n_tag_imports + u32(i)
+		if rc.live_tag[old_tidx] {
+			tag_map[old_tidx] = new_tag_idx
+			append(&kept_tag_defs, i)
+			new_tag_idx += 1
+		}
+	}
+	report.kept_tags = len(kept_tag_defs)
+
+	trap_stub_func_idx: u32 = 0
+	if need_trap_stub {
+		trap_stub_func_idx = new_func_idx
+		new_func_idx += 1
+		report.used_trap_stub = true
+	}
+	report.kept_funcs = len(kept_def_indices) + (1 if need_trap_stub else 0)
+
+	// --- Build new Global index map ---
+	n_total_globals := int(m.n_global_imports) + len(m.globals)
+	global_map := make([]u32, n_total_globals)
+	defer delete(global_map)
+	for i in 0 ..< int(m.n_global_imports) {
+		global_map[i] = u32(i)
+	}
+	new_global_idx := m.n_global_imports
+	kept_global_defs := make([dynamic]int)
+	defer delete(kept_global_defs)
+	for i in 0 ..< len(m.globals) {
+		old_gidx := m.n_global_imports + u32(i)
+		if rc.live_global[old_gidx] {
+			global_map[old_gidx] = new_global_idx
+			append(&kept_global_defs, i)
+			new_global_idx += 1
+		}
+	}
+	report.kept_globals = len(kept_global_defs)
+
+	// --- Build new Data index map (active segments preserved; dead passive segments dropped) ---
+	data_map := make([]u32, len(m.datas))
+	defer delete(data_map)
+	kept_data_indices := make([dynamic]int)
+	defer delete(kept_data_indices)
+	for i in 0 ..< len(m.datas) {
+		if rc.live_data[i] {
+			data_map[i] = u32(len(kept_data_indices))
+			append(&kept_data_indices, i)
+		}
+	}
+
+	// --- Build new Type index map (prune unused + deduplicate identical structural types) ---
+	type_map := make([]u32, len(m.types))
+	defer delete(type_map)
+	new_types := make([dynamic]Func_Type)
+	defer delete(new_types)
+	trap_stub_type_idx: u32 = 0
+	void_void_raw := []u8{0x60, 0x00, 0x00}
+
+	{
+		live_canon := make([]bool, rc.n_canon_types)
+		defer delete(live_canon)
+		// Mark canonical types used by kept imports, kept defined tags, kept defined funcs, and kept bodies.
+		for imp in new_imports {
+			if (imp.kind == .Func || imp.kind == .Tag) && int(imp.type_idx) < len(rc.canon_type) {
+				live_canon[rc.canon_type[imp.type_idx]] = true
+			}
+		}
+		for ti in kept_tag_defs {
+			type_i := m.tags[ti].type_idx
+			if int(type_i) < len(rc.canon_type) {
+				live_canon[rc.canon_type[type_i]] = true
+			}
+		}
+		for di in kept_def_indices {
+			ti := m.func_types[di]
+			if int(ti) < len(rc.canon_type) {
+				live_canon[rc.canon_type[ti]] = true
+			}
+			for tr in rc.body_refs[di].type_refs {
+				if int(tr) < len(rc.canon_type) {
+					live_canon[rc.canon_type[tr]] = true
+				}
+			}
+		}
+
+		canon_to_new := make([]u32, rc.n_canon_types)
+		defer delete(canon_to_new)
+		canon_rep := make([]int, rc.n_canon_types)
+		defer delete(canon_rep)
+		for i in 0 ..< rc.n_canon_types { canon_rep[i] = -1 }
+		for i in 0 ..< len(m.types) {
+			c := rc.canon_type[i]
+			if canon_rep[c] == -1 { canon_rep[c] = i }
+		}
+		for c in 0 ..< rc.n_canon_types {
+			if live_canon[c] && canon_rep[c] >= 0 {
+				canon_to_new[c] = u32(len(new_types))
+				append(&new_types, m.types[canon_rep[c]])
+			}
+		}
+		for i in 0 ..< len(m.types) {
+			c := rc.canon_type[i]
+			if live_canon[c] {
+				type_map[i] = canon_to_new[c]
+			}
+		}
+	}
+
+	if need_trap_stub {
+		found_vv := -1
+		for t, idx in new_types {
+			if bytes.equal(t.raw, void_void_raw) {
+				found_vv = idx
+				break
+			}
+		}
+		if found_vv >= 0 {
+			trap_stub_type_idx = u32(found_vv)
+		} else {
+			trap_stub_type_idx = u32(len(new_types))
+			append(&new_types, Func_Type{raw = void_void_raw})
+		}
+	}
+	report.kept_types = len(new_types)
+
+	// --- Optional single-target call_indirect devirtualization on closed tables ---
+	devirt: [][]Devirt_Target
+	devirt_pruned_sig: [][]bool
+	defer {
+		for row in devirt { delete(row) }
+		delete(devirt)
+		for row in devirt_pruned_sig { delete(row) }
+		delete(devirt_pruned_sig)
+	}
+
+	if (opts.devirt || opts.devirt_unchecked) && n_tables > 0 && rc.n_canon_types > 0 {
+		devirt = make([][]Devirt_Target, n_tables)
+		devirt_pruned_sig = make([][]bool, n_tables)
+		for t in 0 ..< n_tables {
+			devirt[t] = make([]Devirt_Target, rc.n_canon_types)
+			devirt_pruned_sig[t] = make([]bool, rc.n_canon_types)
+		}
+
+		for t in 0 ..< n_tables {
+			if rc.table_open[t] || !rc.any_indirect_on_table[t] || table_has_init[t] {
+				continue
+			}
+			// Reconstruct exact static slot -> funcidx map for table `t`.
+			slot_func := make(map[u32]u32)
+			defer delete(slot_func)
+			all_static := true
+			for seg in m.elems {
+				is_active := (seg.flags == 0 || seg.flags == 2 || seg.flags == 4 || seg.flags == 6)
+				if !is_active { continue }
+				seg_tbl := u32(0)
+				if seg.flags == 2 || seg.flags == 6 { seg_tbl = seg.table_idx }
+				if int(seg_tbl) != t { continue }
+				if seg.flags >= 4 {
+					all_static = false
+					break
+				}
+				off, ok := eval_const_i32_expr(seg.offset_expr)
+				if !ok || off < 0 {
+					all_static = false
+					break
+				}
+				for fi, j in seg.func_indices {
+					slot_func[u32(off) + u32(j)] = fi
+				}
+			}
+			if !all_static { continue }
+
+			for cs in 0 ..< rc.n_canon_types {
+				if !rc.called_sigs[t][cs] { continue }
+				match_slots := 0
+				only_slot: u32 = 0
+				unique_func: u32 = 0
+				same_func := true
+				for slot, fi in slot_func {
+					if int(fi) >= len(rc.live_func) || !rc.live_func[fi] { continue }
+					ft, ok := func_type_index(m, fi)
+					if !ok || int(ft) >= len(rc.canon_type) || int(rc.canon_type[ft]) != cs { continue }
+					if match_slots == 0 {
+						only_slot = slot
+						unique_func = fi
+					} else if fi != unique_func {
+						same_func = false
+					}
+					match_slots += 1
+				}
+				if opts.devirt_unchecked && match_slots >= 1 && same_func {
+					devirt[t][cs] = Devirt_Target{
+						enabled   = true,
+						unchecked = true,
+						slot      = only_slot,
+						func_idx  = func_map[unique_func],
+					}
+					devirt_pruned_sig[t][cs] = true
+					report.devirt_sigs += 1
+				} else if opts.devirt && match_slots == 1 {
+					devirt[t][cs] = Devirt_Target{
+						enabled   = true,
+						unchecked = false,
+						slot      = only_slot,
+						func_idx  = func_map[unique_func],
+					}
+					devirt_pruned_sig[t][cs] = true
+					report.devirt_sigs += 1
+				}
+			}
+		}
+	}
+
+	remap := Index_Remap{
+		func_map     = func_map,
+		type_map     = type_map,
+		global_map   = global_map,
+		tag_map      = tag_map,
+		data_map     = data_map,
+		canon_type   = rc.canon_type,
+		devirt       = devirt,
+		devirt_sites = &report.devirt_sites,
+	}
+
+	// --- Assemble output Module ---
+	out_mod: Module
+	out_mod.types = new_types
+	out_mod.n_func_imports = new_n_func_imports
+	out_mod.n_table_imports = m.n_table_imports
+	out_mod.n_memory_imports = m.n_memory_imports
+	out_mod.n_global_imports = m.n_global_imports
+	out_mod.n_tag_imports = new_n_tag_imports
+	out_mod.tables = m.tables
+	out_mod.has_memory = m.has_memory
+	out_mod.memory_raw = m.memory_raw
+
+	// Remap import type indices (both Func and Tag imports).
+	for &imp in new_imports {
+		if imp.kind == .Func || imp.kind == .Tag {
+			imp.type_idx = type_map[imp.type_idx]
+		}
+	}
+	out_mod.imports = new_imports
+
+	// Tags (remapped type_idx).
+	new_tags := make([dynamic]Tag_Def, 0, len(kept_tag_defs))
+	defer delete(new_tags)
+	for ti in kept_tag_defs {
+		tg := m.tags[ti]
+		append(&new_tags, Tag_Def{
+			attribute = tg.attribute,
+			type_idx  = type_map[tg.type_idx],
+		})
+	}
+	out_mod.tags = new_tags
+
+	// Function types + rewritten Code bodies.
+	new_func_types := make([dynamic]u32, 0, report.kept_funcs)
+	defer delete(new_func_types)
+	new_codes := make([dynamic][]u8, 0, report.kept_funcs)
+	defer {
+		for c in new_codes { delete(c) }
+		delete(new_codes)
+	}
+
+	for di in kept_def_indices {
+		append(&new_func_types, type_map[m.func_types[di]])
+		rewritten, rerr := rewrite_code_body(m.codes[di], &remap)
+		if rerr != .None { return nil, report, rerr }
+		report.kept_code_bytes += len(rewritten)
+		append(&new_codes, rewritten)
+	}
+	if need_trap_stub {
+		append(&new_func_types, trap_stub_type_idx)
+		stub := make([]u8, 3)
+		stub[0] = 0x00 // 0 local decl groups
+		stub[1] = 0x00 // unreachable
+		stub[2] = 0x0B // end
+		report.kept_code_bytes += len(stub)
+		append(&new_codes, stub)
+	}
+	out_mod.func_types = new_func_types
+	out_mod.codes = new_codes
+
+	// Globals (rewritten init_expr).
+	new_globals := make([dynamic]Global_Def, 0, len(kept_global_defs))
+	defer {
+		for g in new_globals { delete(g.init_expr) }
+		delete(new_globals)
+	}
+	for gi in kept_global_defs {
+		g := m.globals[gi]
+		new_init, gerr := rewrite_const_expr(g.init_expr, &remap)
+		if gerr != .None { return nil, report, gerr }
+		append(&new_globals, Global_Def{
+			valtype   = g.valtype,
+			mutable   = g.mutable,
+			init_expr = new_init,
+		})
+	}
+	out_mod.globals = new_globals
+
+	// Exports.
+	new_exports := make([dynamic]Export)
+	defer delete(new_exports)
+	for ex, i in m.exports {
+		if !rc.kept_export[i] { continue }
+		nex := ex
+		switch ex.kind {
+		case .Func:   nex.index = func_map[ex.index]
+		case .Global: nex.index = global_map[ex.index]
+		case .Tag:    nex.index = tag_map[ex.index]
+		case .Table, .Memory:
+		}
+		append(&new_exports, nex)
+	}
+	out_mod.exports = new_exports
+	report.kept_exports = len(new_exports)
+
+	// Start.
+	if m.has_start {
+		out_mod.has_start = true
+		out_mod.start_func = func_map[m.start_func]
+	}
+
+	// Elements (sparse active splitting or shared trap stubbing, ZERO table index shift!).
+	new_elems := make([dynamic]Elem_Segment)
+	alloc_exprs := make([dynamic][]u8)
+	defer {
+		for &e in new_elems {
+			delete(e.func_indices)
+			delete(e.exprs)
+		}
+		delete(new_elems)
+		for b in alloc_exprs { delete(b) }
+		delete(alloc_exprs)
+	}
+
+	slot_is_live_in_t0 :: proc(m: ^Module, rc: ^Reachability, devirt_pruned_sig: [][]bool, fi: u32) -> bool {
+		if int(fi) >= len(rc.live_func) || !rc.live_func[fi] { return false }
+		if len(devirt_pruned_sig) > 0 {
+			if ft, ok := func_type_index(m, fi); ok && int(ft) < len(rc.canon_type) {
+				cs := rc.canon_type[ft]
+				if int(cs) < len(devirt_pruned_sig[0]) && devirt_pruned_sig[0][cs] {
+					return false
+				}
+			}
+		}
+		return true
+	}
+
+	for seg, ei in m.elems {
+		if seg.flags <= 3 {
+			// Also split if devirtualization pruned any slot in a splittable table-0 segment!
+			should_split_t0 := seg_can_split[ei] && seg.flags == 0
+			if !should_split_t0 && seg_is_splittable[ei] && seg.flags == 0 && len(devirt_pruned_sig) > 0 {
+				for fi in seg.func_indices {
+					if !slot_is_live_in_t0(m, &rc, devirt_pruned_sig, fi) {
+						should_split_t0 = true
+						break
+					}
+				}
+			}
+
+			if should_split_t0 {
+				// Emit contiguous live runs as sparse active elem segments at exact original indices.
+				base_off, _ := eval_const_i32_expr(seg.offset_expr)
+				n := len(seg.func_indices)
+				idx := 0
+				for idx < n {
+					for idx < n && !slot_is_live_in_t0(m, &rc, devirt_pruned_sig, seg.func_indices[idx]) {
+						report.pruned_table_slots += 1
+						idx += 1
+					}
+					if idx >= n { break }
+					run_start := idx
+					run_funcs := make([dynamic]u32)
+					for idx < n && slot_is_live_in_t0(m, &rc, devirt_pruned_sig, seg.func_indices[idx]) {
+						append(&run_funcs, func_map[seg.func_indices[idx]])
+						report.live_table_slots += 1
+						idx += 1
+					}
+					off_expr := make_i32_const_expr(base_off + i32(run_start))
+					append(&alloc_exprs, off_expr)
+					append(&new_elems, Elem_Segment{
+						flags        = 0,
+						table_idx    = 0,
+						offset_expr  = off_expr,
+						func_indices = run_funcs,
+					})
+					report.sparse_elem_segments += 1
+				}
+			} else if seg_can_split[ei] && (seg.flags == 1 || seg.flags == 3) {
+				// Unreferenced passive or declarative segment: keep only live ref.func declarations if declarative.
+				if seg.flags == 3 {
+					kept_decl := make([dynamic]u32)
+					for fi in seg.func_indices {
+						if int(fi) < len(rc.live_func) && rc.live_func[fi] && rc.ref_func_used[fi] {
+							append(&kept_decl, func_map[fi])
+						} else {
+							report.pruned_table_slots += 1
+						}
+					}
+					if len(kept_decl) > 0 {
+						report.live_table_slots += len(kept_decl)
+						append(&new_elems, Elem_Segment{
+							flags        = 3,
+							elem_kind    = seg.elem_kind,
+							func_indices = kept_decl,
+						})
+					} else {
+						delete(kept_decl)
+					}
+				} else {
+					report.pruned_table_slots += len(seg.func_indices)
+				}
+			} else {
+				// Preserve segment slot-for-slot; replace dead slots with shared trap stub.
+				nseg := Elem_Segment{
+					flags     = seg.flags,
+					table_idx = seg.table_idx,
+					elem_kind = seg.elem_kind,
+				}
+				if len(seg.offset_expr) > 0 {
+					ne, oerr := rewrite_const_expr(seg.offset_expr, &remap)
+					if oerr != .None { return nil, report, oerr }
+					append(&alloc_exprs, ne)
+					nseg.offset_expr = ne
+				}
+				nseg.func_indices = make([dynamic]u32, 0, len(seg.func_indices))
+				for fi in seg.func_indices {
+					if int(fi) < len(rc.live_func) && rc.live_func[fi] {
+						append(&nseg.func_indices, func_map[fi])
+						report.live_table_slots += 1
+					} else {
+						append(&nseg.func_indices, trap_stub_func_idx)
+						report.pruned_table_slots += 1
+					}
+				}
+				append(&new_elems, nseg)
+			}
+		} else {
+			// Expr-based elem segment (flags 4..7): rewrite offset & item exprs.
+			nseg := Elem_Segment{
+				flags     = seg.flags,
+				table_idx = seg.table_idx,
+				ref_type  = seg.ref_type,
+			}
+			if len(seg.offset_expr) > 0 {
+				ne, oerr := rewrite_const_expr(seg.offset_expr, &remap)
+				if oerr != .None { return nil, report, oerr }
+				append(&alloc_exprs, ne)
+				nseg.offset_expr = ne
+			}
+			nseg.exprs = make([dynamic][]u8, 0, len(seg.exprs))
+			for ex in seg.exprs {
+				// If item is a simple `ref.func dead`, replace with `ref.null func` (0xD0 0x70 0x0B).
+				r_ex := reader_init(ex)
+				op0, _ := read_byte(&r_ex)
+				if op0 == 0xD2 {
+					fi, e_fi := read_uleb32(&r_ex)
+					end_b, e_end := read_byte(&r_ex)
+					if e_fi == .None && e_end == .None && end_b == 0x0B && r_ex.pos == len(ex) {
+						if int(fi) < len(rc.live_func) && !rc.live_func[fi] {
+							null_expr := make([]u8, 3)
+							null_expr[0] = 0xD0
+							null_expr[1] = 0x70
+							null_expr[2] = 0x0B
+							append(&alloc_exprs, null_expr)
+							append(&nseg.exprs, null_expr)
+							report.pruned_table_slots += 1
+							continue
+						}
+					}
+				}
+				rex, re_err := rewrite_const_expr(ex, &remap)
+				if re_err != .None { return nil, report, re_err }
+				append(&alloc_exprs, rex)
+				append(&nseg.exprs, rex)
+				report.live_table_slots += 1
+			}
+			append(&new_elems, nseg)
+		}
+	}
+	out_mod.elems = new_elems
+
+	// Optional relocation-guided active `.data` GC (`--gc-data-relocs`).
+	reloc_gc: Reloc_GC_Result
+	defer reloc_gc_result_destroy(&reloc_gc)
+	if opts.gc_data_relocs {
+		reloc_gc = gc_data_via_relocs(m, rc.live_func)
+		if reloc_gc.applied {
+			report.reloc_dead_data_syms = reloc_gc.dead_syms
+			report.reloc_zeroed_data_bytes = reloc_gc.zeroed_bytes
+		}
+	}
+	do_trim_zeros := opts.trim_data_zeros || (opts.gc_data_relocs && reloc_gc.applied)
+
+	// Data segments & DataCount (section 12), with optional lossless zero-run splitting & trimming.
+	ZERO_SPLIT_THRESHOLD :: 16
+	new_datas := make([dynamic]Data_Segment, 0, len(kept_data_indices))
+	defer delete(new_datas)
+	orig_kept_data_bytes := 0
+
+	for di in kept_data_indices {
+		d := m.datas[di]
+		if reloc_gc.applied && di < len(reloc_gc.data_slices) {
+			d.bytes = reloc_gc.data_slices[di]
+		}
+		orig_kept_data_bytes += len(d.bytes)
+
+		if do_trim_zeros && (d.flags == 0 || d.flags == 2) {
+			base_off, ok := eval_const_i32_expr(d.offset_expr)
+			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
+				if !any_data_idx_ref {
+					// Split on leading zeros, trailing zeros, and interior zero runs >= 16 bytes.
+					n := len(d.bytes)
+					p := 0
+					emitted := 0
+					for p < n {
+						for p < n && d.bytes[p] == 0 { p += 1 }
+						if p >= n { break }
+						run_start := p
+						for p < n {
+							if d.bytes[p] == 0 {
+								zstart := p
+								for p < n && d.bytes[p] == 0 { p += 1 }
+								if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
+									chunk := d.bytes[run_start:zstart]
+									off_expr := make_i32_const_expr(base_off + i32(run_start))
+									append(&alloc_exprs, off_expr)
+									append(&new_datas, Data_Segment{
+										flags       = d.flags,
+										mem_idx     = d.mem_idx,
+										offset_expr = off_expr,
+										bytes       = chunk,
+									})
+									report.kept_data_bytes += len(chunk)
+									emitted += 1
+									run_start = -1
+									break
+								}
+							} else {
+								p += 1
+							}
+						}
+						if run_start >= 0 && run_start < n {
+							chunk := d.bytes[run_start:n]
+							off_expr := make_i32_const_expr(base_off + i32(run_start))
+							append(&alloc_exprs, off_expr)
+							append(&new_datas, Data_Segment{
+								flags       = d.flags,
+								mem_idx     = d.mem_idx,
+								offset_expr = off_expr,
+								bytes       = chunk,
+							})
+							report.kept_data_bytes += len(chunk)
+							emitted += 1
+						}
+					}
+					if emitted > 1 {
+						report.data_segments_split += emitted - 1
+					}
+					continue
+				} else {
+					// Data indices referenced by memory.init/data.drop: trim leading/trailing zeros in-place.
+					start := 0
+					end := len(d.bytes)
+					for start < end && d.bytes[start] == 0 { start += 1 }
+					for end > start && d.bytes[end - 1] == 0 { end -= 1 }
+					chunk := d.bytes[start:end]
+					off := base_off if start == end else base_off + i32(start)
+					off_expr := make_i32_const_expr(off)
+					append(&alloc_exprs, off_expr)
+					append(&new_datas, Data_Segment{
+						flags       = d.flags,
+						mem_idx     = d.mem_idx,
+						offset_expr = off_expr,
+						bytes       = chunk,
+					})
+					report.kept_data_bytes += len(chunk)
+					continue
+				}
+			}
+		}
+
+		nd := d
+		if d.flags == 0 || d.flags == 2 {
+			ne, derr := rewrite_const_expr(d.offset_expr, &remap)
+			if derr != .None { return nil, report, derr }
+			append(&alloc_exprs, ne)
+			nd.offset_expr = ne
+		}
+		report.kept_data_bytes += len(nd.bytes)
+		append(&new_datas, nd)
+	}
+	report.kept_datas = len(new_datas)
+	report.data_zero_bytes_trimmed = orig_kept_data_bytes - report.kept_data_bytes
+	out_mod.datas = new_datas
+	out_mod.has_data_count = m.has_data_count
+	out_mod.data_count = u32(len(new_datas))
+
+	// Custom sections.
+	new_customs := make([dynamic]Custom_Section)
+	defer delete(new_customs)
+	if !opts.strip_custom {
+		for c in m.customs {
+			if c.name == "linking" || strings.has_prefix(c.name, "reloc.") {
+				continue // stale after index compaction
+			}
+			if c.name == "name" {
+				rewritten_name := rewrite_name_section(c.payload, rc.live_func, func_map)
+				append(&alloc_exprs, rewritten_name)
+				append(&new_customs, Custom_Section{
+					name     = "name",
+					raw_full = rewritten_name,
+				})
+			} else {
+				append(&new_customs, c)
+			}
+		}
+	}
+	out_mod.customs = new_customs
+	out_mod.total_bytes = report.kept_code_bytes + report.kept_data_bytes + 4096
+
+	out_bytes := encode_module(&out_mod, allocator)
+	report.out_bytes = len(out_bytes)
+	return out_bytes, report, .None
+}

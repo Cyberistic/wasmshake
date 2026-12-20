@@ -1,0 +1,601 @@
+package wasm
+
+// Exhaustive immediate-aware WebAssembly bytecode scanner & index rewriter.
+// Single source of truth for scanning references and rewriting indices.
+
+Indirect_Call_Ref :: struct {
+	type_idx:  u32,
+	table_idx: u32,
+}
+
+Table_Init_Ref :: struct {
+	elem_idx:  u32,
+	table_idx: u32,
+}
+
+Expr_Refs :: struct {
+	calls:             [dynamic]u32,               // call, return_call
+	ref_funcs:         [dynamic]u32,               // ref.func
+	indirect_calls:    [dynamic]Indirect_Call_Ref, // call_indirect, return_call_indirect
+	type_refs:         [dynamic]u32,               // blocktype >= 0, call_ref, ref.null >= 0
+	globals:           [dynamic]u32,               // global.get, global.set
+	tags:              [dynamic]u32,               // catch, throw, try_table catch/catch_ref
+	data_refs:         [dynamic]u32,               // memory.init, data.drop
+	elem_refs:         [dynamic]u32,               // table.init, elem.drop
+	table_inits:       [dynamic]Table_Init_Ref,    // table.init
+	table_escapes:     [dynamic]u32,               // tables touched by table.get/set/grow/fill/copy
+}
+
+expr_refs_destroy :: proc(refs: ^Expr_Refs) {
+	delete(refs.calls)
+	delete(refs.ref_funcs)
+	delete(refs.indirect_calls)
+	delete(refs.type_refs)
+	delete(refs.globals)
+	delete(refs.tags)
+	delete(refs.data_refs)
+	delete(refs.elem_refs)
+	delete(refs.table_inits)
+	delete(refs.table_escapes)
+}
+
+Devirt_Target :: struct {
+	enabled:   bool,
+	unchecked: bool,
+	slot:      u32, // exact table slot index (checked mode)
+	func_idx:  u32, // already-remapped destination funcidx
+}
+
+Index_Remap :: struct {
+	func_map:     []u32,             // old funcidx -> new funcidx
+	type_map:     []u32,             // old typeidx -> new typeidx
+	global_map:   []u32,             // old globalidx -> new globalidx
+	tag_map:      []u32,             // old tagidx -> new tagidx
+	data_map:     []u32,             // old dataidx -> new dataidx
+	elem_map:     []u32,             // old elemidx -> new elemidx
+	canon_type:   []u32,             // old typeidx -> canonical type ID (for devirt lookup)
+	devirt:       [][]Devirt_Target, // [table_idx][canon_type_id]
+	devirt_sites: ^int,              // optional counter of rewritten call_indirect sites
+}
+
+@(private="file")
+map_idx :: proc(m: []u32, idx: u32) -> u32 {
+	if len(m) == 0 { return idx }
+	return m[idx]
+}
+
+@(private="file")
+skip_memarg :: proc(r: ^Reader) -> Error {
+	align, err := read_uleb32(r)
+	if err != .None { return err }
+	if (align & 0x40) != 0 {
+		// Multi-memory proposal: explicit memidx precedes offset.
+		_, err = read_uleb32(r)
+		if err != .None { return err }
+	}
+	// Use uleb64 so both memory32 and memory64 offsets are accepted cleanly.
+	_, err = read_uleb64(r) // offset
+	return err
+}
+
+@(private="file")
+skip_valtype :: proc(r: ^Reader) -> Error {
+	b, err := read_byte(r)
+	if err != .None { return err }
+	if b == 0x63 || b == 0x64 {
+		// Typed function reference: (ref null? ht)
+		_, err = read_sleb33(r)
+		return err
+	}
+	return .None
+}
+
+// Walk a WebAssembly expression starting at `r.pos` until the matching `end` (0x0B)
+// at depth 0. Works for both function bodies (after locals) and const expressions.
+walk_expr :: proc(
+	r: ^Reader,
+	refs: ^Expr_Refs = nil,
+	remap: ^Index_Remap = nil,
+	out: ^[dynamic]u8 = nil,
+) -> Error {
+	depth := 1
+	for depth > 0 {
+		inst_start := r.pos
+		op, err := read_byte(r)
+		if err != .None { return err }
+
+		rewritten := false
+
+		switch op {
+		case 0x00, 0x01, 0x05, 0x0A, 0x0F, 0x19, 0x1A, 0x1B, 0xD1, 0xD3, 0xD4:
+			// unreachable, nop, else, throw_ref, return, catch_all, drop, select, ref.is_null, ref.eq, ref.as_non_null
+
+		case 0x0B: // end
+			depth -= 1
+
+		case 0x02, 0x03, 0x04, 0x06: // block, loop, if, try (legacy EH)
+			depth += 1
+			bt, berr := read_sleb33(r)
+			if berr != .None { return berr }
+			if bt >= 0 {
+				tidx := u32(bt)
+				if refs != nil { append(&refs.type_refs, tidx) }
+				if out != nil && remap != nil && len(remap.type_map) > 0 {
+					write_byte(out, op)
+					write_sleb33(out, i64(map_idx(remap.type_map, tidx)))
+					rewritten = true
+				}
+			}
+
+		case 0x07, 0x08: // catch <tagidx>, throw <tagidx>
+			tgidx, tgerr := read_uleb32(r)
+			if tgerr != .None { return tgerr }
+			if refs != nil { append(&refs.tags, tgidx) }
+			if out != nil && remap != nil && len(remap.tag_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.tag_map, tgidx))
+				rewritten = true
+			}
+
+		case 0x18: // delegate <labelidx> (legacy EH: closes innermost `try` block instead of `end`)
+			depth -= 1
+			_, err = read_uleb32(r)
+			if err != .None { return err }
+
+		case 0x1F: // try_table <blocktype> <vec(catch_clause)> (modern EH)
+			depth += 1
+			bt, berr := read_sleb33(r)
+			if berr != .None { return berr }
+			if bt >= 0 && refs != nil {
+				append(&refs.type_refs, u32(bt))
+			}
+			n_clauses, cerr := read_uleb32(r)
+			if cerr != .None { return cerr }
+			need_rewrite := out != nil && remap != nil && (len(remap.type_map) > 0 || len(remap.tag_map) > 0)
+			if need_rewrite {
+				write_byte(out, 0x1F)
+				if bt >= 0 {
+					write_sleb33(out, i64(map_idx(remap.type_map, u32(bt))))
+				} else {
+					write_sleb33(out, bt)
+				}
+				write_uleb32(out, n_clauses)
+				rewritten = true
+			}
+			for _ in 0 ..< n_clauses {
+				kind, kerr := read_byte(r)
+				if kerr != .None { return kerr }
+				switch kind {
+				case 0x00, 0x01: // catch <tagidx> <labelidx>, catch_ref <tagidx> <labelidx>
+					tg, tgerr := read_uleb32(r)
+					if tgerr != .None { return tgerr }
+					lbl, lerr := read_uleb32(r)
+					if lerr != .None { return lerr }
+					if refs != nil { append(&refs.tags, tg) }
+					if need_rewrite {
+						write_byte(out, kind)
+						write_uleb32(out, map_idx(remap.tag_map, tg))
+						write_uleb32(out, lbl)
+					}
+				case 0x02, 0x03: // catch_all <labelidx>, catch_all_ref <labelidx>
+					lbl, lerr := read_uleb32(r)
+					if lerr != .None { return lerr }
+					if need_rewrite {
+						write_byte(out, kind)
+						write_uleb32(out, lbl)
+					}
+				case:
+					return .Unsupported_Opcode
+				}
+			}
+
+		case 0x09, 0x0C, 0x0D, 0xD5, 0xD6: // rethrow, br, br_if, br_on_null, br_on_non_null
+			_, err = read_uleb32(r)
+			if err != .None { return err }
+
+		case 0x0E: // br_table
+			cnt, cerr := read_uleb32(r)
+			if cerr != .None { return cerr }
+			for _ in 0 ..< cnt {
+				_, err = read_uleb32(r)
+				if err != .None { return err }
+			}
+			_, err = read_uleb32(r) // default label
+			if err != .None { return err }
+
+		case 0x10, 0x12: // call, return_call
+			fidx, ferr := read_uleb32(r)
+			if ferr != .None { return ferr }
+			if refs != nil { append(&refs.calls, fidx) }
+			if out != nil && remap != nil && len(remap.func_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.func_map, fidx))
+				rewritten = true
+			}
+
+		case 0x11, 0x13: // call_indirect, return_call_indirect
+			tidx, terr := read_uleb32(r)
+			if terr != .None { return terr }
+			tbl, tberr := read_uleb32(r)
+			if tberr != .None { return tberr }
+			if refs != nil {
+				append(&refs.indirect_calls, Indirect_Call_Ref{type_idx = tidx, table_idx = tbl})
+				append(&refs.type_refs, tidx)
+			}
+			if out != nil && remap != nil {
+				did_devirt := false
+				if int(tbl) < len(remap.devirt) && int(tidx) < len(remap.canon_type) {
+					cs := remap.canon_type[tidx]
+					if int(cs) < len(remap.devirt[tbl]) && remap.devirt[tbl][cs].enabled {
+						dt := remap.devirt[tbl][cs]
+						call_op: u8 = 0x10 if op == 0x11 else 0x12
+						if dt.unchecked {
+							write_byte(out, 0x1A) // drop index
+							write_byte(out, call_op)
+							write_uleb32(out, dt.func_idx)
+						} else {
+							// Guarded 100% trap-preserving devirtualization via multi-value `if (type $t)`:
+							// stack before: [args..., idx]
+							// i32.const slot; i32.eq; if (type $t) call $f else unreachable end
+							write_byte(out, 0x41) // i32.const
+							write_sleb32(out, i32(dt.slot))
+							write_byte(out, 0x46) // i32.eq
+							write_byte(out, 0x04) // if
+							write_sleb33(out, i64(map_idx(remap.type_map, tidx)))
+							write_byte(out, call_op)
+							write_uleb32(out, dt.func_idx)
+							write_byte(out, 0x05) // else
+							write_byte(out, 0x00) // unreachable
+							write_byte(out, 0x0B) // end
+						}
+						if remap.devirt_sites != nil {
+							remap.devirt_sites^ += 1
+						}
+						did_devirt = true
+						rewritten = true
+					}
+				}
+				if !did_devirt && len(remap.type_map) > 0 {
+					write_byte(out, op)
+					write_uleb32(out, map_idx(remap.type_map, tidx))
+					write_uleb32(out, tbl)
+					rewritten = true
+				}
+			}
+
+		case 0x14, 0x15: // call_ref, return_call_ref
+			tidx, terr := read_uleb32(r)
+			if terr != .None { return terr }
+			if refs != nil { append(&refs.type_refs, tidx) }
+			if out != nil && remap != nil && len(remap.type_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.type_map, tidx))
+				rewritten = true
+			}
+
+		case 0x1C: // typed select
+			cnt, cerr := read_uleb32(r)
+			if cerr != .None { return cerr }
+			need_rewrite := out != nil && remap != nil && len(remap.type_map) > 0
+			if need_rewrite {
+				write_byte(out, 0x1C)
+				write_uleb32(out, cnt)
+				rewritten = true
+			}
+			for _ in 0 ..< cnt {
+				b, berr := read_byte(r)
+				if berr != .None { return berr }
+				if b == 0x63 || b == 0x64 {
+					ht, herr := read_sleb33(r)
+					if herr != .None { return herr }
+					if ht >= 0 && refs != nil { append(&refs.type_refs, u32(ht)) }
+					if need_rewrite {
+						write_byte(out, b)
+						if ht >= 0 {
+							write_sleb33(out, i64(map_idx(remap.type_map, u32(ht))))
+						} else {
+							write_sleb33(out, ht)
+						}
+					}
+				} else if need_rewrite {
+					write_byte(out, b)
+				}
+			}
+
+		case 0x20, 0x21, 0x22: // local.get, local.set, local.tee
+			_, err = read_uleb32(r)
+			if err != .None { return err }
+
+		case 0x23, 0x24: // global.get, global.set
+			gidx, gerr := read_uleb32(r)
+			if gerr != .None { return gerr }
+			if refs != nil { append(&refs.globals, gidx) }
+			if out != nil && remap != nil && len(remap.global_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.global_map, gidx))
+				rewritten = true
+			}
+
+		case 0x25, 0x26: // table.get, table.set
+			tbl, tberr := read_uleb32(r)
+			if tberr != .None { return tberr }
+			if refs != nil { append(&refs.table_escapes, tbl) }
+
+		case 0x28 ..= 0x3E: // memory loads & stores
+			err = skip_memarg(r)
+			if err != .None { return err }
+
+		case 0x3F, 0x40: // memory.size, memory.grow
+			_, err = read_uleb32(r)
+			if err != .None { return err }
+
+		case 0x41: // i32.const
+			_, err = read_sleb32(r)
+			if err != .None { return err }
+
+		case 0x42: // i64.const
+			_, err = read_sleb64(r)
+			if err != .None { return err }
+
+		case 0x43: // f32.const
+			_, err = read_bytes(r, 4)
+			if err != .None { return err }
+
+		case 0x44: // f64.const
+			_, err = read_bytes(r, 8)
+			if err != .None { return err }
+
+		case 0x45 ..= 0xC4:
+			// Numeric ops, comparisons, conversions, sign-extension ops (0xC0..0xC4): no immediates.
+
+		case 0xD0: // ref.null
+			ht, herr := read_sleb33(r)
+			if herr != .None { return herr }
+			if ht >= 0 {
+				tidx := u32(ht)
+				if refs != nil { append(&refs.type_refs, tidx) }
+				if out != nil && remap != nil && len(remap.type_map) > 0 {
+					write_byte(out, op)
+					write_sleb33(out, i64(map_idx(remap.type_map, tidx)))
+					rewritten = true
+				}
+			}
+
+		case 0xD2: // ref.func
+			fidx, ferr := read_uleb32(r)
+			if ferr != .None { return ferr }
+			if refs != nil { append(&refs.ref_funcs, fidx) }
+			if out != nil && remap != nil && len(remap.func_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.func_map, fidx))
+				rewritten = true
+			}
+
+		case 0xFC: // saturating truncations + bulk memory + table ops
+			sub, serr := read_uleb32(r)
+			if serr != .None { return serr }
+			switch sub {
+			case 0 ..= 7: // i32/i64.trunc_sat_f32/f64_s/u: no immediates
+			case 8: // memory.init dataidx memidx
+				didx, derr := read_uleb32(r)
+				if derr != .None { return derr }
+				midx, merr := read_uleb32(r)
+				if merr != .None { return merr }
+				if refs != nil { append(&refs.data_refs, didx) }
+				if out != nil && remap != nil && len(remap.data_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.data_map, didx))
+					write_uleb32(out, midx)
+					rewritten = true
+				}
+			case 9: // data.drop dataidx
+				didx, derr := read_uleb32(r)
+				if derr != .None { return derr }
+				if refs != nil { append(&refs.data_refs, didx) }
+				if out != nil && remap != nil && len(remap.data_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.data_map, didx))
+					rewritten = true
+				}
+			case 10: // memory.copy dst src
+				_, err = read_uleb32(r)
+				if err != .None { return err }
+				_, err = read_uleb32(r)
+				if err != .None { return err }
+			case 11: // memory.fill memidx
+				_, err = read_uleb32(r)
+				if err != .None { return err }
+			case 12: // table.init elemidx tableidx
+				eidx, eerr := read_uleb32(r)
+				if eerr != .None { return eerr }
+				tidx, terr := read_uleb32(r)
+				if terr != .None { return terr }
+				if refs != nil {
+					append(&refs.elem_refs, eidx)
+					append(&refs.table_inits, Table_Init_Ref{elem_idx = eidx, table_idx = tidx})
+				}
+				if out != nil && remap != nil && len(remap.elem_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.elem_map, eidx))
+					write_uleb32(out, tidx)
+					rewritten = true
+				}
+			case 13: // elem.drop elemidx
+				eidx, eerr := read_uleb32(r)
+				if eerr != .None { return eerr }
+				if refs != nil { append(&refs.elem_refs, eidx) }
+				if out != nil && remap != nil && len(remap.elem_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.elem_map, eidx))
+					rewritten = true
+				}
+			case 14: // table.copy dst src
+				dst, derr := read_uleb32(r)
+				if derr != .None { return derr }
+				src, serr2 := read_uleb32(r)
+				if serr2 != .None { return serr2 }
+				if refs != nil {
+					append(&refs.table_escapes, dst)
+					append(&refs.table_escapes, src)
+				}
+			case 15, 16, 17: // table.grow, table.size, table.fill
+				tbl, terr := read_uleb32(r)
+				if terr != .None { return terr }
+				if refs != nil && (sub == 15 || sub == 17) {
+					append(&refs.table_escapes, tbl)
+				}
+			case:
+				return .Unsupported_Opcode
+			}
+
+		case 0xFD: // SIMD v128
+			sub, serr := read_uleb32(r)
+			if serr != .None { return serr }
+			switch sub {
+			case 0x00 ..= 0x0B, 0x5C, 0x5D:
+				err = skip_memarg(r)
+				if err != .None { return err }
+			case 0x0C, 0x0D: // v128.const, i8x16.shuffle
+				_, err = read_bytes(r, 16)
+				if err != .None { return err }
+			case 0x15 ..= 0x22: // extract_lane / replace_lane
+				_, err = read_byte(r)
+				if err != .None { return err }
+			case 0x54 ..= 0x5B: // v128.load/store_lane
+				err = skip_memarg(r)
+				if err != .None { return err }
+				_, err = read_byte(r)
+				if err != .None { return err }
+			case 0x0E ..= 0x14, 0x23 ..= 0x53, 0x5E ..= 0x114:
+				// No immediates.
+			case:
+				return .Unsupported_Opcode
+			}
+
+		case 0xFE: // Atomics / Threads
+			sub, serr := read_uleb32(r)
+			if serr != .None { return serr }
+			switch sub {
+			case 0x03: // atomic.fence
+				_, err = read_byte(r)
+				if err != .None { return err }
+			case 0x00 ..= 0x02, 0x10 ..= 0x4E:
+				err = skip_memarg(r)
+				if err != .None { return err }
+			case:
+				return .Unsupported_Opcode
+			}
+
+		case:
+			return .Unsupported_Opcode
+		}
+
+		if out != nil && !rewritten {
+			write_bytes(out, r.data[inst_start : r.pos])
+		}
+	}
+	return .None
+}
+
+// Parse local declarations prefix of a function body, returning the byte offset
+// immediately after the locals vector (where instructions begin).
+skip_locals :: proc(body: []u8) -> (expr_offset: int, err: Error) {
+	r := reader_init(body)
+	n_groups, e := read_uleb32(&r)
+	if e != .None { return 0, e }
+	for _ in 0 ..< n_groups {
+		_, e = read_uleb32(&r) // count
+		if e != .None { return 0, e }
+		e = skip_valtype(&r)
+		if e != .None { return 0, e }
+	}
+	return r.pos, .None
+}
+
+// Scan an entire function body (locals + expression), returning all references.
+scan_code_body :: proc(body: []u8, refs: ^Expr_Refs) -> Error {
+	expr_off, err := skip_locals(body)
+	if err != .None { return err }
+	r := reader_init(body[expr_off:])
+	err = walk_expr(&r, refs, nil, nil)
+	if err != .None { return err }
+	if r.pos != len(body) - expr_off {
+		return .Unexpected_End
+	}
+	return .None
+}
+
+// Rewrite a function body (preserving locals byte-for-byte, remapping indices in expression).
+rewrite_code_body :: proc(body: []u8, remap: ^Index_Remap, allocator := context.allocator) -> ([]u8, Error) {
+	expr_off, err := skip_locals(body)
+	if err != .None { return nil, err }
+	out := make([dynamic]u8, 0, len(body), allocator)
+	write_bytes(&out, body[:expr_off])
+	r := reader_init(body[expr_off:])
+	err = walk_expr(&r, nil, remap, &out)
+	if err != .None {
+		delete(out)
+		return nil, err
+	}
+	if r.pos != len(body) - expr_off {
+		delete(out)
+		return nil, .Unexpected_End
+	}
+	return out[:], .None
+}
+
+// Rewrite a constant expression (global init, elem offset/expr, data offset).
+rewrite_const_expr :: proc(expr: []u8, remap: ^Index_Remap, allocator := context.allocator) -> ([]u8, Error) {
+	out := make([dynamic]u8, 0, len(expr), allocator)
+	r := reader_init(expr)
+	err := walk_expr(&r, nil, remap, &out)
+	if err != .None {
+		delete(out)
+		return nil, err
+	}
+	if r.pos != len(expr) {
+		delete(out)
+		return nil, .Unexpected_End
+	}
+	return out[:], .None
+}
+
+// Evaluate a pure constant i32 expression (including Extended Const Expressions:
+// i32.const, i32.add, i32.sub, i32.mul). Returns (val, true) if purely constant.
+eval_const_i32_expr :: proc(expr: []u8) -> (i32, bool) {
+	r := reader_init(expr)
+	stack: [32]i32
+	sp := 0
+	for {
+		op, err := read_byte(&r)
+		if err != .None { return 0, false }
+		switch op {
+		case 0x0B: // end
+			if r.pos != len(expr) || sp != 1 { return 0, false }
+			return stack[0], true
+		case 0x41: // i32.const
+			v, e := read_sleb32(&r)
+			if e != .None || sp >= len(stack) { return 0, false }
+			stack[sp] = v
+			sp += 1
+		case 0x6A: // i32.add
+			if sp < 2 { return 0, false }
+			stack[sp - 2] = i32(u32(stack[sp - 2]) + u32(stack[sp - 1]))
+			sp -= 1
+		case 0x6B: // i32.sub
+			if sp < 2 { return 0, false }
+			stack[sp - 2] = i32(u32(stack[sp - 2]) - u32(stack[sp - 1]))
+			sp -= 1
+		case 0x6C: // i32.mul
+			if sp < 2 { return 0, false }
+			stack[sp - 2] = i32(u32(stack[sp - 2]) * u32(stack[sp - 1]))
+			sp -= 1
+		case:
+			return 0, false
+		}
+	}
+}

@@ -1,0 +1,11 @@
+{
+  "name": "wasmshake-ts-e2e",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.25.0",
+    "rollup": "^4.34.0",
+    "typescript": "^5.7.0"
+  }
+}
