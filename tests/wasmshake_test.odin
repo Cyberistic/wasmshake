@@ -1243,3 +1243,231 @@ test_profile_on_cold_split_primary_secondary :: proc(t: ^testing.T) {
 		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
 	}
 }
+
+@(test)
+test_v04_trace_data_and_gc_data_profile :: proc(t: ^testing.T) {
+	// Module with 1 memory, active data segment [1024, 1536) (512 non-zero bytes = 2 blocks @ 256B),
+	// f0 (hot) loads from 1024, f1 (cold) loads from 1280.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 0)
+	// f0: i32.const 1024; i32.load align=2 offset=0; end
+	b0 := []u8{0x00, 0x41, 0x80, 0x08, 0x28, 0x02, 0x00, 0x0B}
+	// f1: i32.const 1280; i32.load align=2 offset=0; end
+	b1 := []u8{0x00, 0x41, 0x80, 0x0A, 0x28, 0x02, 0x00, 0x0B}
+	append(&m.codes, b0, b1)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+
+	payload := make([]u8, 512)
+	defer delete(payload)
+	for i in 0 ..< 512 { payload[i] = u8((i % 251) + 1) }
+	append(&m.datas, wasm.Data_Segment{
+		flags       = 0,
+		offset_expr = []u8{0x41, 0x80, 0x08, 0x0B}, // i32.const 1024
+		bytes       = payload,
+	})
+	append(&m.exports, wasm.Export{name = "hot", kind = .Func, index = 0})
+	append(&m.exports, wasm.Export{name = "cold", kind = .Func, index = 1})
+	append(&m.exports, wasm.Export{name = "memory", kind = .Memory, index = 0})
+
+	// 1. Instrument with --trace-data --data-block=256
+	inst_bytes, irep, ierr := wasm.instrument_module(&m, wasm.Instrument_Options{
+		trace_data      = true,
+		data_block_size = 256,
+	})
+	testing.expect_value(t, ierr, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect_value(t, irep.data_min, u32(1024))
+	testing.expect_value(t, irep.data_max, u32(1536))
+	testing.expect_value(t, irep.data_block_size, u32(256))
+	testing.expect_value(t, irep.data_num_blocks, 2)
+
+	mi, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mi)
+	for body in mi.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	// 2. Shake with --gc-data-profile (only block 0 touched -> block 1's 256 bytes zeroed & trimmed!)
+	hot_defs := []bool{true, false}
+	hot_data := []bool{true, false}
+	shaken, srep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		has_profile        = true,
+		profile_hot_defs   = hot_defs,
+		cold_policy        = .Trap,
+		gc_data_profile    = true,
+		profile_data_min   = 1024,
+		profile_data_block = 256,
+		profile_hot_data   = hot_data,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect_value(t, srep.profile_data_zeroed_bytes, 256)
+	testing.expect_value(t, srep.kept_data_bytes, 256)
+
+	// 3. Split with --on-cold=split --gc-data-profile: primary keeps block 0, secondary gets block 1 as active segment!
+	sout, sperr := wasm.split_module(&m, wasm.Shake_Options{
+		has_profile        = true,
+		profile_hot_defs   = hot_defs,
+		cold_policy        = .Split,
+		gc_data_profile    = true,
+		profile_data_min   = 1024,
+		profile_data_block = 256,
+		profile_hot_data   = hot_data,
+	})
+	testing.expect_value(t, sperr, wasm.Error.None)
+	defer wasm.split_output_destroy(&sout)
+	testing.expect_value(t, sout.report.cold_data_moved_bytes, 256)
+
+	sm, smerr := wasm.parse_module(sout.secondary_bytes)
+	testing.expect_value(t, smerr, wasm.Error.None)
+	defer wasm.module_destroy(&sm)
+	testing.expect_value(t, len(sm.datas), 1)
+	testing.expect_value(t, sm.datas[0].flags, u32(0)) // active data segment restoring [1280, 1536)!
+	testing.expect_value(t, len(sm.datas[0].bytes), 256)
+}
+
+@(test)
+test_v04_trace_blocks_and_prune_cold_blocks :: proc(t: ^testing.T) {
+	// Build a function with an `if / else` where the `else` arm is >= 32 bytes and calls `f1` (hot in profile
+	// ONLY via this arm -> once pruned, `f1` becomes unreachable and deleted!).
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 1)
+
+	b0_dyn := make([dynamic]u8)
+	defer delete(b0_dyn)
+	append(&b0_dyn, 0x00) // 0 locals
+	append(&b0_dyn, 0x20, 0x00) // local.get 0
+	append(&b0_dyn, 0x04, 0x7F) // if (result i32)
+	// then-arm: 28 nops + i32.const 11 (30 bytes >= 24)
+	for _ in 0 ..< 28 { append(&b0_dyn, 0x01) }
+	append(&b0_dyn, 0x41, 11)
+	append(&b0_dyn, 0x05) // else
+	// else-arm: 28 nops + call f1 (30 bytes >= 24)
+	for _ in 0 ..< 28 { append(&b0_dyn, 0x01) }
+	append(&b0_dyn, 0x10, 0x01)
+	append(&b0_dyn, 0x0B, 0x0B) // end if, end func
+
+	b1 := []u8{0x00, 0x41, 77, 0x0B}
+	append(&m.codes, b0_dyn[:], b1)
+	append(&m.exports, wasm.Export{name = "dispatch", kind = .Func, index = 0})
+
+	// Instrument with --trace-blocks --min-block-func=16 --min-block-arm=24
+	inst_bytes, irep, ierr := wasm.instrument_module(&m, wasm.Instrument_Options{
+		trace_blocks   = true,
+		min_block_func = 16,
+		min_block_arm  = 24,
+	})
+	testing.expect_value(t, ierr, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect_value(t, irep.block_sites, 2) // then-arm + else-arm
+
+	mi, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mi)
+	for body in mi.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	// Shake with site 0 (then) hot, site 1 (else) cold -> else-arm becomes 1B `unreachable`,
+	// AND `f1` becomes completely unreachable (cascading DCE!) AND all 28 `nop`s in then-arm vanish!
+	hot_defs := []bool{true, true}
+	hot_blks := []bool{true, false}
+	shaken, srep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		has_profile          = true,
+		profile_hot_defs     = hot_defs,
+		cold_policy          = .Trap,
+		prune_cold_blocks    = true,
+		profile_min_blk_func = 16,
+		profile_min_blk_arm  = 24,
+		profile_hot_blocks   = hot_blks,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect_value(t, srep.profile_pruned_blocks, 1)
+	testing.expect_value(t, srep.kept_funcs, 1) // f1 vanished via cascading DCE!
+	testing.expect_value(t, srep.compact_nops_stripped, 28)
+}
+
+@(test)
+test_v04_cold_call_fold_and_dead_local_compaction :: proc(t: ^testing.T) {
+	// f0 (hot) has 3 declared i32 locals (local 1 dead, local 2 used, local 3 dead),
+	// calls f1 (cold) inside an `if` followed by dead tail calling f2 (hot-marked but only reachable after f1!).
+	// Expect: `call f1` folds to `unreachable`, dead tail `call f2` truncated -> BOTH f1 and f2 vanish,
+	// and dead locals 1 & 3 are compacted so local 2 remaps to local 1!
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.func_types, 0, 1, 1)
+
+	b0 := []u8{
+		0x01, 0x03, 0x7F, // 3 declared i32 locals (indices 1, 2, 3; param is 0)
+		0x20, 0x00,       // local.get 0
+		0x21, 0x02,       // local.set 2 (ONLY local 2 is used!)
+		0x20, 0x00,       // local.get 0
+		0x04, 0x40,       // if void
+		0x10, 0x01,       // call f1 (cold!) -> folds to unreachable
+		0x10, 0x02,       // dead tail calling f2 -> truncated!
+		0x0B,             // end if
+		0x01,             // nop -> stripped!
+		0x20, 0x02,       // local.get 2 -> remapped to local 1!
+		0x0B,             // end func
+	}
+	b1 := []u8{0x00, 0x0B}
+	b2 := []u8{0x00, 0x0B}
+	append(&m.codes, b0, b1, b2)
+	append(&m.exports, wasm.Export{name = "main", kind = .Func, index = 0})
+
+	hot_defs := []bool{true, false, true}
+	shaken, rep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		has_profile      = true,
+		profile_hot_defs = hot_defs,
+		cold_policy      = .Trap,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect_value(t, rep.profile_folded_cold_calls, 1)
+	testing.expect_value(t, rep.profile_truncated_tails, 1)
+	testing.expect_value(t, rep.compact_nops_stripped, 1)
+	testing.expect_value(t, rep.compact_locals_removed, 2)
+	testing.expect_value(t, rep.kept_funcs, 1) // both f1 AND f2 vanished completely!
+
+	mo, perr := wasm.parse_module(shaken)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mo)
+	refs: wasm.Expr_Refs
+	defer wasm.expr_refs_destroy(&refs)
+	testing.expect_value(t, wasm.scan_code_body(mo.codes[0], &refs), wasm.Error.None)
+}
+
+@(test)
+test_v04_profile_json_data_and_blocks :: proc(t: ^testing.T) {
+	json := `{"definedFuncs":10,"executed_funcs":[0,3,9],"data_trace":{"min":1024,"max":2048,"block_size":256,"num_blocks":4,"touched_blocks":[0,2]},"block_trace":{"min_func":256,"min_arm":128,"num_sites":5,"executed_sites":[1,4]}}`
+	prof, err := wasm.parse_profile_data(transmute([]u8)string(json), 10)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.profile_data_destroy(&prof)
+
+	testing.expect_value(t, prof.hot_count, 3)
+	testing.expect(t, prof.has_data, "expected has_data")
+	testing.expect_value(t, prof.data_min, u32(1024))
+	testing.expect_value(t, prof.data_block_size, u32(256))
+	testing.expect_value(t, prof.data_hot_count, 2)
+	testing.expect(t, prof.data_hot_blocks[0] && !prof.data_hot_blocks[1] && prof.data_hot_blocks[2], "data mask mismatch")
+
+	testing.expect(t, prof.has_blocks, "expected has_blocks")
+	testing.expect_value(t, prof.min_block_func, 256)
+	testing.expect_value(t, prof.min_block_arm, 128)
+	testing.expect_value(t, prof.block_hot_count, 2)
+	testing.expect(t, !prof.block_hot_sites[0] && prof.block_hot_sites[1] && prof.block_hot_sites[4], "block mask mismatch")
+}

@@ -1,12 +1,27 @@
 // Runtime helpers for WasmShake v0.3 profile-guided tracing & lazy module splitting.
 // Zero dependencies — works in Node.js and browsers.
 
+function extractBitmaskIndices(count, getMaskFn) {
+  const numWords = Math.ceil(count / 64);
+  const hit = [];
+  for (let w = 0; w < numWords; w++) {
+    const mask = BigInt.asUintN(64, BigInt(getMaskFn(w)));
+    if (mask === 0n) continue;
+    const base = w * 64;
+    for (let b = 0; b < 64 && base + b < count; b++) {
+      if ((mask & (1n << BigInt(b))) !== 0n) {
+        hit.push(base + b);
+      }
+    }
+  }
+  return hit;
+}
+
 /**
- * Extract executed defined-function indices from an instance of a Wasm module
- * instrumented with `wasmshake instrument <in.wasm> -o <inst.wasm>`.
+ * Extract executed defined-function indices (plus optional v0.4 `data_trace` and `block_trace`)
+ * from an instance of a Wasm module instrumented with `wasmshake instrument`.
  *
  * @param {WebAssembly.Instance} instance
- * @returns {{ definedFuncs: number, executed_funcs: number[] }}
  */
 export function extractTraceFromInstance(instance) {
   const exp = instance && instance.exports;
@@ -14,19 +29,38 @@ export function extractTraceFromInstance(instance) {
     throw new Error('wasmshake: instance does not export __wasmshake_num_funcs / __wasmshake_get_mask (was it built with `wasmshake instrument`?)');
   }
   const numFuncs = Number(exp.__wasmshake_num_funcs());
-  const numWords = Math.ceil(numFuncs / 64);
-  const executed = [];
-  for (let w = 0; w < numWords; w++) {
-    let mask = BigInt.asUintN(64, BigInt(exp.__wasmshake_get_mask(w)));
-    if (mask === 0n) continue;
-    const base = w * 64;
-    for (let b = 0; b < 64 && base + b < numFuncs; b++) {
-      if ((mask & (1n << BigInt(b))) !== 0n) {
-        executed.push(base + b);
-      }
-    }
+  const executed = extractBitmaskIndices(numFuncs, (w) => exp.__wasmshake_get_mask(w));
+  const trace = { definedFuncs: numFuncs, executed_funcs: executed };
+
+  if (typeof exp.__wasmshake_data_num_blocks === 'function' && typeof exp.__wasmshake_get_data_mask === 'function') {
+    const numBlocks = Number(exp.__wasmshake_data_num_blocks());
+    const minAddr = Number(exp.__wasmshake_data_min()) >>> 0;
+    const maxAddr = Number(exp.__wasmshake_data_max()) >>> 0;
+    const blockSize = Number(exp.__wasmshake_data_block_size()) >>> 0;
+    const touched = extractBitmaskIndices(numBlocks, (w) => exp.__wasmshake_get_data_mask(w));
+    trace.data_trace = {
+      min: minAddr,
+      max: maxAddr,
+      block_size: blockSize,
+      num_blocks: numBlocks,
+      touched_blocks: touched,
+    };
   }
-  return { definedFuncs: numFuncs, executed_funcs: executed };
+
+  if (typeof exp.__wasmshake_num_blocks === 'function' && typeof exp.__wasmshake_get_block_mask === 'function') {
+    const numSites = Number(exp.__wasmshake_num_blocks());
+    const minFunc = Number(exp.__wasmshake_block_min_func());
+    const minArm = Number(exp.__wasmshake_block_min_arm());
+    const executedSites = extractBitmaskIndices(numSites, (w) => exp.__wasmshake_get_block_mask(w));
+    trace.block_trace = {
+      min_func: minFunc,
+      min_arm: minArm,
+      num_sites: numSites,
+      executed_sites: executedSites,
+    };
+  }
+
+  return trace;
 }
 
 /**

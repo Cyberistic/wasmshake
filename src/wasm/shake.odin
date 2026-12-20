@@ -26,49 +26,64 @@ Shake_Options :: struct {
 	has_profile:           bool,     // profile-guided tree-shaking enabled
 	profile_hot_defs:      []bool,   // len == len(m.codes); true iff defined func executed in trace
 	cold_policy:           Cold_Policy,
+	// v0.4.0 Extreme shrinking passes:
+	gc_data_profile:       bool,     // Pass A: zero untouched .data blocks from profile (implies trim_data_zeros)
+	profile_data_min:      u32,
+	profile_data_block:    u32,
+	profile_hot_data:      []bool,   // len == num_blocks
+	prune_cold_blocks:     bool,     // Pass B: replace cold if/else/switch arms with 1-byte `unreachable`
+	profile_min_blk_func:  int,
+	profile_min_blk_arm:   int,
+	profile_hot_blocks:    []bool,   // len == total block sites across module
 }
 
 Shake_Report :: struct {
-	orig_bytes:              int,
-	out_bytes:               int,
-	orig_funcs:              int,
-	kept_funcs:              int,
-	orig_func_imports:       int,
-	kept_func_imports:       int,
-	orig_tags:               int,
-	kept_tags:               int,
-	orig_tag_imports:        int,
-	kept_tag_imports:        int,
-	orig_types:              int,
-	kept_types:              int,
-	orig_globals:            int,
-	kept_globals:            int,
-	orig_exports:            int,
-	kept_exports:            int,
-	orig_table_slots:        int,
-	live_table_slots:        int,
-	pruned_table_slots:      int,
-	sparse_elem_segments:    int,
-	used_trap_stub:          bool,
-	orig_code_bytes:         int,
-	kept_code_bytes:         int,
-	orig_datas:              int,
-	kept_datas:              int,
-	orig_data_bytes:         int,
-	kept_data_bytes:         int,
-	data_zero_bytes_trimmed: int,
-	data_segments_split:     int,
-	reloc_dead_data_syms:    int,
-	reloc_zeroed_data_bytes: int,
-	reloc_table_applied:     bool,
-	icf_folded_funcs:        int,
-	icf_saved_code_bytes:    int,
-	devirt_sigs:             int,
-	devirt_sites:            int,
-	profile_applied:         bool,
-	profile_hot_funcs:       int,
-	profile_cold_funcs:      int,
-	profile_cold_stubs:      int,
+	orig_bytes:                int,
+	out_bytes:                 int,
+	orig_funcs:                int,
+	kept_funcs:                int,
+	orig_func_imports:         int,
+	kept_func_imports:         int,
+	orig_tags:                 int,
+	kept_tags:                 int,
+	orig_tag_imports:          int,
+	kept_tag_imports:          int,
+	orig_types:                int,
+	kept_types:                int,
+	orig_globals:              int,
+	kept_globals:              int,
+	orig_exports:              int,
+	kept_exports:              int,
+	orig_table_slots:          int,
+	live_table_slots:          int,
+	pruned_table_slots:        int,
+	sparse_elem_segments:      int,
+	used_trap_stub:            bool,
+	orig_code_bytes:           int,
+	kept_code_bytes:           int,
+	orig_datas:                int,
+	kept_datas:                int,
+	orig_data_bytes:           int,
+	kept_data_bytes:           int,
+	data_zero_bytes_trimmed:   int,
+	data_segments_split:       int,
+	reloc_dead_data_syms:      int,
+	reloc_zeroed_data_bytes:   int,
+	reloc_table_applied:       bool,
+	icf_folded_funcs:          int,
+	icf_saved_code_bytes:      int,
+	devirt_sigs:               int,
+	devirt_sites:              int,
+	profile_applied:           bool,
+	profile_hot_funcs:         int,
+	profile_cold_funcs:        int,
+	profile_cold_stubs:        int,
+	profile_data_zeroed_bytes: int,
+	profile_pruned_blocks:     int,
+	profile_folded_cold_calls: int,
+	profile_truncated_tails:   int,
+	compact_nops_stripped:     int,
+	compact_locals_removed:    int,
 }
 
 Table_Open_Flag :: enum {
@@ -97,7 +112,7 @@ make_i32_const_expr :: proc(val: i32, allocator := context.allocator) -> []u8 {
 }
 
 @(private="file")
-rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, allocator := context.allocator) -> []u8 {
+rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, drop_local_names := false, allocator := context.allocator) -> []u8 {
 	r := reader_init(payload)
 	out := make([dynamic]u8, 0, len(payload), allocator)
 	write_name(&out, "name")
@@ -146,6 +161,7 @@ rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, 
 			write_bytes(&out, sub_buf[:])
 
 		case 2: // local names: filter & remap outer funcidx
+			if drop_local_names { continue }
 			sr := reader_init(sub_bytes)
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { continue }
@@ -745,29 +761,115 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		if e.flags <= 3 { report.orig_table_slots += len(e.func_indices) } else { report.orig_table_slots += len(e.exprs) }
 	}
 
-	rc, err := analyze_reachability(m, opts)
+	// Analyze data layout once if profile-guided data GC or block pruning is requested.
+	dl := Data_Layout{start_def_idx = -1}
+	defer data_layout_destroy(&dl)
+	has_dl := (opts.gc_data_profile && len(opts.profile_hot_data) > 0) || (opts.prune_cold_blocks && len(opts.profile_hot_blocks) > 0)
+	if has_dl {
+		dl = analyze_data_layout(m)
+	}
+
+	// --- Pre-Pass B: Cold-block pruning + cold-call folding + unreachable-tail truncation ---
+	// Runs BEFORE reachability so newly unreachable callees, stubs, globals, types, and imports vanish!
+	work_mod := m^
+	work_codes := make([dynamic][]u8, len(m.codes))
+	owned_work_codes := make([dynamic][]u8)
+	defer {
+		delete(work_codes)
+		for b in owned_work_codes { delete(b) }
+		delete(owned_work_codes)
+	}
+	copy(work_codes[:], m.codes[:])
+	work_mod.codes = work_codes
+
+	if opts.has_profile && opts.cold_policy == .Trap {
+		prune_stats: Prune_Body_Stats
+		do_blocks := opts.prune_cold_blocks && len(opts.profile_hot_blocks) > 0
+		min_bf := opts.profile_min_blk_func if opts.profile_min_blk_func > 0 else DEFAULT_MIN_BLOCK_FUNC
+		min_ba := opts.profile_min_blk_arm if opts.profile_min_blk_arm > 0 else DEFAULT_MIN_BLOCK_ARM
+
+		// First enumerate block sites in EXACT instrument_module order to verify 100% alignment.
+		all_sites: [][dynamic]Block_Site
+		base_sites: []int
+		defer {
+			for &s in all_sites { delete(s) }
+			delete(all_sites)
+			delete(base_sites)
+		}
+		if do_blocks {
+			all_sites = make([][dynamic]Block_Site, len(m.codes))
+			base_sites = make([]int, len(m.codes))
+			total_s := 0
+			for di in 0 ..< len(m.codes) {
+				if di == dl.start_def_idx { continue }
+				if len(m.codes[di]) < min_bf { continue }
+				eoff, eerr := skip_locals(m.codes[di])
+				if eerr != .None { return nil, report, eerr }
+				sites, serr := find_block_sites(m.codes[di][eoff:], min_ba)
+				if serr != .None { return nil, report, serr }
+				base_sites[di] = total_s
+				all_sites[di] = sites
+				total_s += len(sites)
+			}
+			if total_s != len(opts.profile_hot_blocks) {
+				// Mismatched block profile: fail safely by skipping block pruning.
+				do_blocks = false
+			}
+		}
+
+		for di in 0 ..< len(m.codes) {
+			is_hot := di < len(opts.profile_hot_defs) && opts.profile_hot_defs[di]
+			if !is_hot { continue }
+			if di == dl.start_def_idx { continue } // keep start_func passive-init offsets intact
+
+			sites_slice: []Block_Site = nil
+			bsid := 0
+			if do_blocks && len(all_sites[di]) > 0 {
+				sites_slice = all_sites[di][:]
+				bsid = base_sites[di]
+			}
+			pruned, did_change, perr := prune_code_body(
+				m.codes[di],
+				m.n_func_imports,
+				opts.profile_hot_defs,
+				true,
+				sites_slice,
+				bsid,
+				opts.profile_hot_blocks if do_blocks else nil,
+				&prune_stats,
+			)
+			if perr != .None { return nil, report, perr }
+			if did_change {
+				work_codes[di] = pruned
+				append(&owned_work_codes, pruned)
+			}
+		}
+		report.profile_pruned_blocks = prune_stats.pruned_blocks
+		report.profile_folded_cold_calls = prune_stats.folded_cold_calls
+		report.profile_truncated_tails = prune_stats.truncated_tail_ops
+	}
+
+	rc, err := analyze_reachability(&work_mod, opts)
 	if err != .None { return nil, report, err }
 	defer reachability_destroy(&rc)
 	report.reloc_table_applied = rc.reloc_table_applied
 
 	// Optional Identical Code Folding (`--icf` / `--icf=safe` / `--icf=all`).
-	icf_res, icf_err := compute_icf(m, &rc, opts.icf_mode)
+	icf_res, icf_err := compute_icf(&work_mod, &rc, opts.icf_mode)
 	if icf_err != .None { return nil, report, icf_err }
 	defer icf_result_destroy(&icf_res)
 	report.icf_folded_funcs = icf_res.folded_funcs
 	report.icf_saved_code_bytes = icf_res.saved_code_bytes
 
-	// Check whether any live bytecode references elem/data indices or initializes tables dynamically.
+	// Check whether any live bytecode references elem indices or initializes tables dynamically.
 	n_tables := int(m.n_table_imports) + len(m.tables)
 	any_elem_idx_ref := false
-	any_data_idx_ref := false
 	table_has_init := make([]bool, n_tables)
 	defer delete(table_has_init)
 	for i in 0 ..< len(m.codes) {
 		fidx := m.n_func_imports + u32(i)
 		if !rc.live_func[fidx] { continue }
 		if len(rc.body_refs[i].elem_refs) > 0 { any_elem_idx_ref = true }
-		if len(rc.body_refs[i].data_refs) > 0 { any_data_idx_ref = true }
 		for ti in rc.body_refs[i].table_inits {
 			if int(ti.table_idx) < n_tables { table_has_init[ti.table_idx] = true }
 		}
@@ -1186,7 +1288,184 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	}
 	out_mod.tags = new_tags
 
-	// Function types + rewritten Code bodies.
+	// Scratch allocations shared by Data, Code, Elem, and Custom emission.
+	alloc_exprs := make([dynamic][]u8)
+	defer {
+		for b in alloc_exprs { delete(b) }
+		delete(alloc_exprs)
+	}
+
+	// --- Build Data segments & final `data_map` BEFORE rewriting Code bodies ---
+	// This allows both active segments AND passive start-init segments (e.g., Emscripten -pthread)
+	// to split zero runs >= 16 B cleanly while keeping every `memory.init`/`data.drop` index exact!
+	reloc_gc: Reloc_GC_Result
+	defer reloc_gc_result_destroy(&reloc_gc)
+	if opts.gc_data_relocs && rc.reloc_applied {
+		reloc_gc = apply_reloc_data_gc(m, &rc.reloc_graph, rc.reloc_live_data_sym)
+		if reloc_gc.applied {
+			report.reloc_dead_data_syms = reloc_gc.dead_syms
+			report.reloc_zeroed_data_bytes = reloc_gc.zeroed_bytes
+		}
+	}
+	do_profile_data_gc := opts.gc_data_profile && len(opts.profile_hot_data) > 0 && dl.has_data && opts.profile_data_block > 0
+	do_trim_zeros := opts.trim_data_zeros || (opts.gc_data_relocs && reloc_gc.applied) || do_profile_data_gc
+
+	ZERO_SPLIT_THRESHOLD :: 16
+	new_datas := make([dynamic]Data_Segment, 0, len(kept_data_indices))
+	defer delete(new_datas)
+	passive_split_plans := make(map[int]Passive_Chunk_Plan)
+	defer {
+		for _, &pl in passive_split_plans {
+			delete(pl.new_seg_ids)
+			delete(pl.chunk_offs)
+			delete(pl.chunk_lens)
+		}
+		delete(passive_split_plans)
+	}
+	orig_kept_data_bytes := 0
+
+	for di in kept_data_indices {
+		d := m.datas[di]
+		if reloc_gc.applied && di < len(reloc_gc.data_slices) {
+			d.bytes = reloc_gc.data_slices[di]
+		}
+		orig_kept_data_bytes += len(d.bytes)
+
+		// Active memory-0 segment: optional Pass A profile-guided block zeroing + zero-run splitting.
+		if d.flags == 0 || (d.flags == 2 && d.mem_idx == 0) {
+			base_off, ok := eval_const_i32_expr(d.offset_expr)
+			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
+				if do_profile_data_gc {
+					zeroed_slice, zcnt := zero_untouched_segment(
+						d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+					)
+					append(&alloc_exprs, zeroed_slice)
+					d.bytes = zeroed_slice
+					report.profile_data_zeroed_bytes += zcnt
+				}
+				if do_trim_zeros {
+					data_map[di] = u32(len(new_datas))
+					n := len(d.bytes)
+					p := 0
+					emitted := 0
+					for p < n {
+						for p < n && d.bytes[p] == 0 { p += 1 }
+						if p >= n { break }
+						run_start := p
+						for p < n {
+							if d.bytes[p] == 0 {
+								zstart := p
+								for p < n && d.bytes[p] == 0 { p += 1 }
+								if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
+									chunk := d.bytes[run_start:zstart]
+									off_expr := make_i32_const_expr(base_off + i32(run_start))
+									append(&alloc_exprs, off_expr)
+									append(&new_datas, Data_Segment{
+										flags       = d.flags,
+										mem_idx     = d.mem_idx,
+										offset_expr = off_expr,
+										bytes       = chunk,
+									})
+									report.kept_data_bytes += len(chunk)
+									emitted += 1
+									run_start = -1
+									break
+								}
+							} else {
+								p += 1
+							}
+						}
+						if run_start >= 0 && run_start < n {
+							chunk := d.bytes[run_start:n]
+							off_expr := make_i32_const_expr(base_off + i32(run_start))
+							append(&alloc_exprs, off_expr)
+							append(&new_datas, Data_Segment{
+								flags       = d.flags,
+								mem_idx     = d.mem_idx,
+								offset_expr = off_expr,
+								bytes       = chunk,
+							})
+							report.kept_data_bytes += len(chunk)
+							emitted += 1
+						}
+					}
+					if emitted > 1 {
+						report.data_segments_split += emitted - 1
+					}
+					continue
+				}
+			}
+		} else if do_profile_data_gc && d.flags == 1 && di < len(dl.passive_dst) && dl.passive_dst[di] >= 0 {
+			// Passive start-init segment: zero untouched blocks & split on zero runs >= 16 B!
+			dst := u32(dl.passive_dst[di])
+			zeroed_slice, zcnt := zero_untouched_segment(
+				d.bytes, dst, opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+			)
+			append(&alloc_exprs, zeroed_slice)
+			report.profile_data_zeroed_bytes += zcnt
+
+			plan := Passive_Chunk_Plan{orig_seg = di, dst = dst}
+			n := len(zeroed_slice)
+			p := 0
+			for p < n {
+				for p < n && zeroed_slice[p] == 0 { p += 1 }
+				if p >= n { break }
+				run_start := p
+				for p < n {
+					if zeroed_slice[p] == 0 {
+						zstart := p
+						for p < n && zeroed_slice[p] == 0 { p += 1 }
+						if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
+							chunk := zeroed_slice[run_start:zstart]
+							nid := u32(len(new_datas))
+							append(&new_datas, Data_Segment{flags = 1, bytes = chunk})
+							append(&plan.new_seg_ids, nid)
+							append(&plan.chunk_offs, u32(run_start))
+							append(&plan.chunk_lens, u32(len(chunk)))
+							report.kept_data_bytes += len(chunk)
+							run_start = -1
+							break
+						}
+					} else {
+						p += 1
+					}
+				}
+				if run_start >= 0 && run_start < n {
+					chunk := zeroed_slice[run_start:n]
+					nid := u32(len(new_datas))
+					append(&new_datas, Data_Segment{flags = 1, bytes = chunk})
+					append(&plan.new_seg_ids, nid)
+					append(&plan.chunk_offs, u32(run_start))
+					append(&plan.chunk_lens, u32(len(chunk)))
+					report.kept_data_bytes += len(chunk)
+				}
+			}
+			if len(plan.new_seg_ids) > 1 {
+				report.data_segments_split += len(plan.new_seg_ids) - 1
+			}
+			passive_split_plans[di] = plan
+			continue
+		}
+
+		// Default: keep data segment intact, recording exact final index in `data_map`.
+		data_map[di] = u32(len(new_datas))
+		nd := d
+		if d.flags == 0 || d.flags == 2 {
+			ne, derr := rewrite_const_expr(d.offset_expr, &remap)
+			if derr != .None { return nil, report, derr }
+			append(&alloc_exprs, ne)
+			nd.offset_expr = ne
+		}
+		report.kept_data_bytes += len(nd.bytes)
+		append(&new_datas, nd)
+	}
+	report.kept_datas = len(new_datas)
+	report.data_zero_bytes_trimmed = orig_kept_data_bytes - report.kept_data_bytes
+	out_mod.datas = new_datas
+	out_mod.has_data_count = m.has_data_count || len(passive_split_plans) > 0
+	out_mod.data_count = u32(len(new_datas))
+
+	// Function types + rewritten & compacted Code bodies.
 	new_func_types := make([dynamic]u32, 0, report.kept_funcs)
 	defer delete(new_func_types)
 	new_codes := make([dynamic][]u8, 0, report.kept_funcs)
@@ -1195,13 +1474,39 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		delete(new_codes)
 	}
 
+	compact_stats: Compact_Stats
 	for di in kept_def_indices {
 		append(&new_func_types, type_map[m.func_types[di]])
-		rewritten, rerr := rewrite_code_body(m.codes[di], &remap)
+		src_body := work_mod.codes[di]
+		rewritten: []u8
+		rerr: Error
+		if len(passive_split_plans) > 0 && di == dl.start_def_idx {
+			split_body, sperr := rewrite_start_passive_splits(src_body, dl.start_init_sites[:], passive_split_plans, data_map)
+			if sperr != .None { return nil, report, sperr }
+			defer delete(split_body)
+			remap_no_data := remap
+			remap_no_data.data_map = nil
+			rewritten, rerr = rewrite_code_body(split_body, &remap_no_data)
+		} else {
+			rewritten, rerr = rewrite_code_body(src_body, &remap)
+		}
 		if rerr != .None { return nil, report, rerr }
+
+		// Pass C: strip `nop` and compact dead locals.
+		n_params, perr := func_param_count(m.types[m.func_types[di]])
+		if perr == .None {
+			compacted, did_compact, cerr := compact_code_body(rewritten, n_params, &compact_stats)
+			if cerr == .None && did_compact {
+				delete(rewritten)
+				rewritten = compacted
+			}
+		}
+
 		report.kept_code_bytes += len(rewritten)
 		append(&new_codes, rewritten)
 	}
+	report.compact_nops_stripped = compact_stats.nops_stripped
+	report.compact_locals_removed = compact_stats.locals_removed
 	for cs in 0 ..< rc.n_canon_types {
 		if !need_cold_trap_sig[cs] { continue }
 		append(&new_func_types, canon_to_new[cs])
@@ -1267,15 +1572,12 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 
 	// Elements (sparse active splitting or shared trap stubbing, ZERO table index shift!).
 	new_elems := make([dynamic]Elem_Segment)
-	alloc_exprs := make([dynamic][]u8)
 	defer {
 		for &e in new_elems {
 			delete(e.func_indices)
 			delete(e.exprs)
 		}
 		delete(new_elems)
-		for b in alloc_exprs { delete(b) }
-		delete(alloc_exprs)
 	}
 
 	slot_is_live_in_t0 :: proc(m: ^Module, rc: ^Reachability, devirt_pruned_sig: [][]bool, fi: u32) -> bool {
@@ -1456,122 +1758,6 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	}
 	out_mod.elems = new_elems
 
-	// Optional relocation-guided active `.data` GC (`--gc-data-relocs` / `--gc-relocs`).
-	reloc_gc: Reloc_GC_Result
-	defer reloc_gc_result_destroy(&reloc_gc)
-	if opts.gc_data_relocs && rc.reloc_applied {
-		reloc_gc = apply_reloc_data_gc(m, &rc.reloc_graph, rc.reloc_live_data_sym)
-		if reloc_gc.applied {
-			report.reloc_dead_data_syms = reloc_gc.dead_syms
-			report.reloc_zeroed_data_bytes = reloc_gc.zeroed_bytes
-		}
-	}
-	do_trim_zeros := opts.trim_data_zeros || (opts.gc_data_relocs && reloc_gc.applied)
-
-	// Data segments & DataCount (section 12), with optional lossless zero-run splitting & trimming.
-	ZERO_SPLIT_THRESHOLD :: 16
-	new_datas := make([dynamic]Data_Segment, 0, len(kept_data_indices))
-	defer delete(new_datas)
-	orig_kept_data_bytes := 0
-
-	for di in kept_data_indices {
-		d := m.datas[di]
-		if reloc_gc.applied && di < len(reloc_gc.data_slices) {
-			d.bytes = reloc_gc.data_slices[di]
-		}
-		orig_kept_data_bytes += len(d.bytes)
-
-		if do_trim_zeros && (d.flags == 0 || d.flags == 2) {
-			base_off, ok := eval_const_i32_expr(d.offset_expr)
-			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
-				if !any_data_idx_ref {
-					// Split on leading zeros, trailing zeros, and interior zero runs >= 16 bytes.
-					n := len(d.bytes)
-					p := 0
-					emitted := 0
-					for p < n {
-						for p < n && d.bytes[p] == 0 { p += 1 }
-						if p >= n { break }
-						run_start := p
-						for p < n {
-							if d.bytes[p] == 0 {
-								zstart := p
-								for p < n && d.bytes[p] == 0 { p += 1 }
-								if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
-									chunk := d.bytes[run_start:zstart]
-									off_expr := make_i32_const_expr(base_off + i32(run_start))
-									append(&alloc_exprs, off_expr)
-									append(&new_datas, Data_Segment{
-										flags       = d.flags,
-										mem_idx     = d.mem_idx,
-										offset_expr = off_expr,
-										bytes       = chunk,
-									})
-									report.kept_data_bytes += len(chunk)
-									emitted += 1
-									run_start = -1
-									break
-								}
-							} else {
-								p += 1
-							}
-						}
-						if run_start >= 0 && run_start < n {
-							chunk := d.bytes[run_start:n]
-							off_expr := make_i32_const_expr(base_off + i32(run_start))
-							append(&alloc_exprs, off_expr)
-							append(&new_datas, Data_Segment{
-								flags       = d.flags,
-								mem_idx     = d.mem_idx,
-								offset_expr = off_expr,
-								bytes       = chunk,
-							})
-							report.kept_data_bytes += len(chunk)
-							emitted += 1
-						}
-					}
-					if emitted > 1 {
-						report.data_segments_split += emitted - 1
-					}
-					continue
-				} else {
-					// Data indices referenced by memory.init/data.drop: trim leading/trailing zeros in-place.
-					start := 0
-					end := len(d.bytes)
-					for start < end && d.bytes[start] == 0 { start += 1 }
-					for end > start && d.bytes[end - 1] == 0 { end -= 1 }
-					chunk := d.bytes[start:end]
-					off := base_off if start == end else base_off + i32(start)
-					off_expr := make_i32_const_expr(off)
-					append(&alloc_exprs, off_expr)
-					append(&new_datas, Data_Segment{
-						flags       = d.flags,
-						mem_idx     = d.mem_idx,
-						offset_expr = off_expr,
-						bytes       = chunk,
-					})
-					report.kept_data_bytes += len(chunk)
-					continue
-				}
-			}
-		}
-
-		nd := d
-		if d.flags == 0 || d.flags == 2 {
-			ne, derr := rewrite_const_expr(d.offset_expr, &remap)
-			if derr != .None { return nil, report, derr }
-			append(&alloc_exprs, ne)
-			nd.offset_expr = ne
-		}
-		report.kept_data_bytes += len(nd.bytes)
-		append(&new_datas, nd)
-	}
-	report.kept_datas = len(new_datas)
-	report.data_zero_bytes_trimmed = orig_kept_data_bytes - report.kept_data_bytes
-	out_mod.datas = new_datas
-	out_mod.has_data_count = m.has_data_count
-	out_mod.data_count = u32(len(new_datas))
-
 	// Custom sections.
 	new_customs := make([dynamic]Custom_Section)
 	defer delete(new_customs)
@@ -1590,7 +1776,7 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 				for di in kept_def_indices {
 					kept_rep_mask[m.n_func_imports + u32(di)] = true
 				}
-				rewritten_name := rewrite_name_section(c.payload, kept_rep_mask, func_map)
+				rewritten_name := rewrite_name_section(c.payload, kept_rep_mask, func_map, report.compact_locals_removed > 0)
 				append(&alloc_exprs, rewritten_name)
 				append(&new_customs, Custom_Section{
 					name     = "name",

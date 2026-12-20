@@ -15,15 +15,16 @@ import "core:bytes"
 //      `__ws_loaded = 1` via its `start` function — 100% synchronously, zero async viral viralness!
 
 Split_Report :: struct {
-	orig_bytes:       int,
-	primary_bytes:    int,
-	secondary_bytes:  int,
-	orig_funcs:       int,
-	hot_funcs:        int,
-	entry_cold_funcs: int,
-	sec_cold_funcs:   int,
-	dead_funcs:       int,
-	hot_exports_sec:  int,
+	orig_bytes:            int,
+	primary_bytes:         int,
+	secondary_bytes:       int,
+	orig_funcs:            int,
+	hot_funcs:             int,
+	entry_cold_funcs:      int,
+	sec_cold_funcs:        int,
+	dead_funcs:            int,
+	hot_exports_sec:       int,
+	cold_data_moved_bytes: int,
 }
 
 Split_Output :: struct {
@@ -149,6 +150,60 @@ make_i32_const_expr_split :: proc(val: i32, allocator := context.allocator) -> [
 	write_sleb32(&buf, val)
 	write_byte(&buf, 0x0B)
 	return buf[:]
+}
+
+@(private="file")
+append_active_nonzero_chunks :: proc(
+	dst_list: ^[dynamic]Data_Segment,
+	alloc_bufs: ^[dynamic][]u8,
+	flags: u32,
+	mem_idx: u32,
+	base_off: i32,
+	raw: []u8,
+) -> (bytes_emitted: int) {
+	ZERO_SPLIT_THRESHOLD :: 16
+	n := len(raw)
+	p := 0
+	for p < n {
+		for p < n && raw[p] == 0 { p += 1 }
+		if p >= n { break }
+		run_start := p
+		for p < n {
+			if raw[p] == 0 {
+				zstart := p
+				for p < n && raw[p] == 0 { p += 1 }
+				if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
+					chunk := raw[run_start:zstart]
+					off_expr := make_i32_const_expr_split(base_off + i32(run_start))
+					append(alloc_bufs, off_expr)
+					append(dst_list, Data_Segment{
+						flags       = flags,
+						mem_idx     = mem_idx,
+						offset_expr = off_expr,
+						bytes       = chunk,
+					})
+					bytes_emitted += len(chunk)
+					run_start = -1
+					break
+				}
+			} else {
+				p += 1
+			}
+		}
+		if run_start >= 0 && run_start < n {
+			chunk := raw[run_start:n]
+			off_expr := make_i32_const_expr_split(base_off + i32(run_start))
+			append(alloc_bufs, off_expr)
+			append(dst_list, Data_Segment{
+				flags       = flags,
+				mem_idx     = mem_idx,
+				offset_expr = off_expr,
+				bytes       = chunk,
+			})
+			bytes_emitted += len(chunk)
+		}
+	}
+	return bytes_emitted
 }
 
 split_module :: proc(
@@ -406,6 +461,19 @@ split_module :: proc(
 		delete(alloc_strs)
 	}
 
+	// Optional Pass A (`--gc-data-profile`) for split mode:
+	// Move untouched `.data` blocks out of primary.wasm into active data segments of secondary.wasm,
+	// so secondary.wasm restores cold `.data` into primary's live memory automatically on lazy load!
+	dl := Data_Layout{start_def_idx = -1}
+	defer data_layout_destroy(&dl)
+	do_profile_data_gc := opts.gc_data_profile && len(opts.profile_hot_data) > 0 && opts.profile_data_block > 0
+	if do_profile_data_gc {
+		dl = analyze_data_layout(m)
+		if !dl.has_data { do_profile_data_gc = false }
+	}
+	sec_cold_active_datas := make([dynamic]Data_Segment)
+	defer delete(sec_cold_active_datas)
+
 	def_mem_descs, mderr := parse_defined_memory_descs(m, &alloc_bufs)
 	if mderr != .None { return out, mderr }
 	defer delete(def_mem_descs)
@@ -649,6 +717,117 @@ split_module :: proc(
 			init_expr = []u8{0x41, 0x00, 0x0B},
 		})
 
+		// Assemble primary data segments BEFORE primary code bodies so `prim_data_map` and
+		// passive start-init splits are exact before rewriting hot bodies & start_func!
+		prim_datas := make([dynamic]Data_Segment, 0, len(prim_kept_datas))
+		defer delete(prim_datas)
+		prim_passive_plans := make(map[int]Passive_Chunk_Plan)
+		defer {
+			for _, &pl in prim_passive_plans {
+				delete(pl.new_seg_ids)
+				delete(pl.chunk_offs)
+				delete(pl.chunk_lens)
+			}
+			delete(prim_passive_plans)
+		}
+		do_trim := opts.trim_data_zeros || do_profile_data_gc
+		_ = prim_any_data_idx_ref
+
+		for di in prim_kept_datas {
+			d := m.datas[di]
+			if d.flags == 0 || (d.flags == 2 && d.mem_idx == 0) {
+				base_off, ok := eval_const_i32_expr(d.offset_expr)
+				if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
+					if do_profile_data_gc {
+						hot_slice, _ := zero_untouched_segment(
+							d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+						)
+						append(&alloc_bufs, hot_slice)
+						cold_slice, has_cold := extract_cold_segment_bytes(
+							d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+						)
+						if has_cold {
+							append(&alloc_bufs, cold_slice)
+							moved := append_active_nonzero_chunks(&sec_cold_active_datas, &alloc_bufs, 0, 0, base_off, cold_slice)
+							out.report.cold_data_moved_bytes += moved
+						} else {
+							delete(cold_slice)
+						}
+						d.bytes = hot_slice
+					}
+					if do_trim {
+						prim_data_map[di] = u32(len(prim_datas))
+						append_active_nonzero_chunks(&prim_datas, &alloc_bufs, d.flags, d.mem_idx, base_off, d.bytes)
+						continue
+					}
+				}
+			} else if do_profile_data_gc && d.flags == 1 && di < len(dl.passive_dst) && dl.passive_dst[di] >= 0 {
+				dst := u32(dl.passive_dst[di])
+				hot_slice, _ := zero_untouched_segment(
+					d.bytes, dst, opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+				)
+				append(&alloc_bufs, hot_slice)
+				cold_slice, has_cold := extract_cold_segment_bytes(
+					d.bytes, dst, opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+				)
+				if has_cold {
+					append(&alloc_bufs, cold_slice)
+					moved := append_active_nonzero_chunks(&sec_cold_active_datas, &alloc_bufs, 0, 0, i32(dst), cold_slice)
+					out.report.cold_data_moved_bytes += moved
+				} else {
+					delete(cold_slice)
+				}
+
+				ZERO_SPLIT_THRESHOLD :: 16
+				plan := Passive_Chunk_Plan{orig_seg = di, dst = dst}
+				n := len(hot_slice)
+				p := 0
+				for p < n {
+					for p < n && hot_slice[p] == 0 { p += 1 }
+					if p >= n { break }
+					run_start := p
+					for p < n {
+						if hot_slice[p] == 0 {
+							zstart := p
+							for p < n && hot_slice[p] == 0 { p += 1 }
+							if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
+								chunk := hot_slice[run_start:zstart]
+								nid := u32(len(prim_datas))
+								append(&prim_datas, Data_Segment{flags = 1, bytes = chunk})
+								append(&plan.new_seg_ids, nid)
+								append(&plan.chunk_offs, u32(run_start))
+								append(&plan.chunk_lens, u32(len(chunk)))
+								run_start = -1
+								break
+							}
+						} else {
+							p += 1
+						}
+					}
+					if run_start >= 0 && run_start < n {
+						chunk := hot_slice[run_start:n]
+						nid := u32(len(prim_datas))
+						append(&prim_datas, Data_Segment{flags = 1, bytes = chunk})
+						append(&plan.new_seg_ids, nid)
+						append(&plan.chunk_offs, u32(run_start))
+						append(&plan.chunk_lens, u32(len(chunk)))
+					}
+				}
+				prim_passive_plans[di] = plan
+				continue
+			}
+
+			prim_data_map[di] = u32(len(prim_datas))
+			nd := d
+			if d.flags == 0 || d.flags == 2 {
+				ne, derr := rewrite_const_expr(d.offset_expr, &prim_remap)
+				if derr != .None { return out, derr }
+				append(&alloc_bufs, ne)
+				nd.offset_expr = ne
+			}
+			append(&prim_datas, nd)
+		}
+
 		// Assemble primary function types & code bodies.
 		n_prim_defs := len(hot_def_list) + 1 + len(entry_cold_list) + (1 if need_dead_trap else 0)
 		prim_func_types := make([dynamic]u32, 0, n_prim_defs)
@@ -659,7 +838,18 @@ split_module :: proc(
 		// 1) Hot function bodies.
 		for di in hot_def_list {
 			append(&prim_func_types, prim_type_map[m.func_types[di]])
-			rw, rerr := rewrite_code_body(m.codes[di], &prim_remap)
+			rw: []u8
+			rerr: Error
+			if len(prim_passive_plans) > 0 && di == dl.start_def_idx {
+				split_body, sperr := rewrite_start_passive_splits(m.codes[di], dl.start_init_sites[:], prim_passive_plans, prim_data_map)
+				if sperr != .None { return out, sperr }
+				defer delete(split_body)
+				remap_no_data := prim_remap
+				remap_no_data.data_map = nil
+				rw, rerr = rewrite_code_body(split_body, &remap_no_data)
+			} else {
+				rw, rerr = rewrite_code_body(m.codes[di], &prim_remap)
+			}
 			if rerr != .None { return out, rerr }
 			append(&alloc_bufs, rw)
 			append(&prim_codes, rw)
@@ -816,82 +1006,6 @@ split_module :: proc(
 			append(&prim_elems, nseg)
 		}
 
-		// Assemble primary data segments (with optional --trim-data-zeros on active segments).
-		ZERO_SPLIT_THRESHOLD :: 16
-		prim_datas := make([dynamic]Data_Segment, 0, len(prim_kept_datas))
-		defer delete(prim_datas)
-		for di in prim_kept_datas {
-			d := m.datas[di]
-			if opts.trim_data_zeros && (d.flags == 0 || d.flags == 2) {
-				base_off, ok := eval_const_i32_expr(d.offset_expr)
-				if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
-					if !prim_any_data_idx_ref {
-						n := len(d.bytes)
-						p := 0
-						for p < n {
-							for p < n && d.bytes[p] == 0 { p += 1 }
-							if p >= n { break }
-							run_start := p
-							for p < n {
-								if d.bytes[p] == 0 {
-									zstart := p
-									for p < n && d.bytes[p] == 0 { p += 1 }
-									if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
-										off_expr := make_i32_const_expr_split(base_off + i32(run_start))
-										append(&alloc_bufs, off_expr)
-										append(&prim_datas, Data_Segment{
-											flags       = d.flags,
-											mem_idx     = d.mem_idx,
-											offset_expr = off_expr,
-											bytes       = d.bytes[run_start:zstart],
-										})
-										run_start = -1
-										break
-									}
-								} else {
-									p += 1
-								}
-							}
-							if run_start >= 0 && run_start < n {
-								off_expr := make_i32_const_expr_split(base_off + i32(run_start))
-								append(&alloc_bufs, off_expr)
-								append(&prim_datas, Data_Segment{
-									flags       = d.flags,
-									mem_idx     = d.mem_idx,
-									offset_expr = off_expr,
-									bytes       = d.bytes[run_start:n],
-								})
-							}
-						}
-						continue
-					} else {
-						start := 0
-						end := len(d.bytes)
-						for start < end && d.bytes[start] == 0 { start += 1 }
-						for end > start && d.bytes[end - 1] == 0 { end -= 1 }
-						off := base_off if start == end else base_off + i32(start)
-						off_expr := make_i32_const_expr_split(off)
-						append(&alloc_bufs, off_expr)
-						append(&prim_datas, Data_Segment{
-							flags       = d.flags,
-							mem_idx     = d.mem_idx,
-							offset_expr = off_expr,
-							bytes       = d.bytes[start:end],
-						})
-						continue
-					}
-				}
-			}
-			nd := d
-			if d.flags == 0 || d.flags == 2 {
-				ne, derr := rewrite_const_expr(d.offset_expr, &prim_remap)
-				if derr != .None { return out, derr }
-				append(&alloc_bufs, ne)
-				nd.offset_expr = ne
-			}
-			append(&prim_datas, nd)
-		}
-
 		prim_mod: Module
 		prim_mod.types = prim_types
 		prim_mod.imports = prim_imports
@@ -912,7 +1026,7 @@ split_module :: proc(
 			prim_mod.start_func = prim_func_map[m.start_func]
 		}
 		prim_mod.elems = prim_elems
-		prim_mod.has_data_count = m.has_data_count
+		prim_mod.has_data_count = m.has_data_count || len(prim_passive_plans) > 0
 		prim_mod.data_count = u32(len(prim_datas))
 		prim_mod.codes = prim_codes
 		prim_mod.datas = prim_datas
@@ -1202,6 +1316,12 @@ split_module :: proc(
 					append(&sec_datas, Data_Segment{flags = 1})
 				}
 			}
+		}
+		// Append cold active data segments AFTER passive segments so `sec_data_map` indices stay exact!
+		// When secondary.wasm instantiates on the first cold call, WebAssembly automatically writes
+		// these cold bytes into primary's live imported memory 0 BEFORE any cold function executes.
+		for cd in sec_cold_active_datas {
+			append(&sec_datas, cd)
 		}
 
 		sec_elem_map := make([]u32, len(m.elems))

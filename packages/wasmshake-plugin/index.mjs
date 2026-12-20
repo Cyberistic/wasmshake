@@ -41,6 +41,11 @@ const FLAG_KEEP_IMPORTS = 1 << 8;
 const FLAG_ICF_SAFE = 1 << 9;
 const FLAG_ICF_ALL = 1 << 10;
 const FLAG_STRICT_EXPORTS = 1 << 11;
+const FLAG_GC_DATA_PROFILE = 1 << 12;
+const FLAG_PRUNE_COLD_BLOCKS = 1 << 13;
+
+const INST_FLAG_TRACE_DATA = 1 << 0;
+const INST_FLAG_TRACE_BLOCKS = 1 << 1;
 
 let cachedWasmEngine = null;
 
@@ -121,6 +126,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
     stripCustom = true,
     keepImports = false,
     strictExports = false,
+    gcDataProfile = false,
+    pruneColdBlocks = false,
   } = options;
 
   const ex = getWasmEngine();
@@ -150,6 +157,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
   if (stripCustom) flags |= FLAG_STRIP_CUSTOM;
   if (keepImports) flags |= FLAG_KEEP_IMPORTS;
   if (strictExports) flags |= FLAG_STRICT_EXPORTS;
+  if (gcDataProfile) flags |= FLAG_GC_DATA_PROFILE;
+  if (pruneColdBlocks) flags |= FLAG_PRUNE_COLD_BLOCKS;
   const icfMode = normalizeIcf(icf);
   if (icfMode === 'safe') flags |= FLAG_ICF_SAFE;
   else if (icfMode === 'all') flags |= FLAG_ICF_ALL;
@@ -189,7 +198,14 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
 /**
  * Instrument any `.wasm` binary in-process via bundled `wasmshake.wasm` for profile-guided tree-shaking.
  */
-export function instrumentWasmInProcess(wasmBytes) {
+export function instrumentWasmInProcess(wasmBytes, options = {}) {
+  const {
+    traceData = false,
+    dataBlockSize = 256,
+    traceBlocks = false,
+    minBlockFunc = 256,
+    minBlockArm = 128,
+  } = options;
   const ex = getWasmEngine();
   const t0 = performance.now();
   const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
@@ -197,7 +213,13 @@ export function instrumentWasmInProcess(wasmBytes) {
   if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
   new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
 
-  const rc = ex.ws_instrument(inBytes.length);
+  let instFlags = 0;
+  if (traceData) instFlags |= INST_FLAG_TRACE_DATA;
+  if (traceBlocks) instFlags |= INST_FLAG_TRACE_BLOCKS;
+
+  const rc = typeof ex.ws_instrument_ex === 'function'
+    ? ex.ws_instrument_ex(inBytes.length, instFlags >>> 0, dataBlockSize | 0, minBlockFunc | 0, minBlockArm | 0)
+    : ex.ws_instrument(inBytes.length);
   if (rc !== 0) throw new Error(`wasmshake.wasm instrument failed with error code ${rc}`);
 
   const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
@@ -217,6 +239,7 @@ export function splitWasmInProcess(wasmBytes, profile, options = {}) {
     closedTables = false,
     trimDataZeros = true,
     gcDataRelocs = false,
+    gcDataProfile = false,
     stripCustom = true,
     keepImports = false,
     strictExports = false,
@@ -248,6 +271,7 @@ export function splitWasmInProcess(wasmBytes, profile, options = {}) {
   if (closedTables) flags |= FLAG_CLOSED_TABLES;
   if (trimDataZeros) flags |= FLAG_TRIM_DATA_ZEROS;
   if (gcDataRelocs) flags |= FLAG_GC_DATA_RELOCS;
+  if (gcDataProfile) flags |= FLAG_GC_DATA_PROFILE;
   if (stripCustom) flags |= FLAG_STRIP_CUSTOM;
   if (keepImports) flags |= FLAG_KEEP_IMPORTS;
   if (strictExports) flags |= FLAG_STRICT_EXPORTS;

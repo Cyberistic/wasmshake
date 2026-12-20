@@ -36,15 +36,17 @@ make test    # odin test tests -vet
   --exports=run_filter_01 \
   --prune-indirect-by-sig --gc-relocs --icf --strip-custom
 
-# Zero-source binary instrumentation + profile-guided tree-shaking (for 10-25 MB ML / monolithic C++ & Rust Wasm!)
-./wasmshake instrument ort-wasm-simd-threaded.wasm -o ort.inst.wasm
-# (run your app/model against ort.inst.wasm and dump __wasmshake_get_mask() -> trace.json)
-./wasmshake shake ort-wasm-simd-threaded.wasm -o ort.shaken.wasm \
-  --profile=trace.json --on-cold=trap --icf=safe --trim-data-zeros --strip-custom
+# Zero-source binary instrumentation + v0.4.0 Extreme shrinking (functions + linear-memory .data + cold branches!)
+./wasmshake instrument magick.wasm -o magick.inst.wasm --trace-data --data-block=64 --trace-blocks
+# (run 2-3 diverse sample inputs against magick.inst.wasm and dump extractTraceFromInstance() -> trace.json)
+./wasmshake shake magick.wasm -o magick.tiny.wasm \
+  --profile=trace.json --on-cold=trap --gc-data-profile --prune-cold-blocks \
+  --icf=safe --trim-data-zeros --strip-custom
 
-# Zero-risk on-demand lazy module splitting (primary.wasm loads instantly; secondary.wasm loads ONLY on first cold call!)
-./wasmshake shake ort-wasm-simd-threaded.wasm -o ort.primary.wasm \
-  --profile=trace.json --on-cold=split --split-out=ort.secondary.wasm --trim-data-zeros --strip-custom
+# Zero-risk on-demand lazy module splitting + cold .data restoration (primary loads instantly; secondary restores cold code AND cold .data on first cold call!)
+./wasmshake shake magick.wasm -o magick.primary.wasm \
+  --profile=trace.json --on-cold=split --split-out=magick.secondary.wasm \
+  --gc-data-profile --trim-data-zeros --strip-custom
 
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
@@ -59,6 +61,8 @@ make test    # odin test tests -vet
 | `--profile=<trace.json>` | Profile-guided tree-shaking from an execution trace produced by `wasmshake instrument` |
 | `--on-cold=trap\|split` | Cold-function policy for `--profile` (`trap` folds cold refs into 1 shared 3B `unreachable` stub/sig; `split` emits `primary.wasm` + lazy `secondary.wasm`) |
 | `--split-out=<sec.wasm>` | Output path for the lazy-loaded secondary module when `--on-cold=split` |
+| `--gc-data-profile` | **v0.4 Extreme:** zero untouched linear-memory `.data` blocks (active + passive `start`-init) using `data_trace` & split out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` to `secondary.wasm` for automatic lazy restoration!) |
+| `--prune-cold-blocks` | **v0.4 Extreme:** replace never-executed `if`/`else`/`br_table` switch arms with 1-byte `unreachable` using `block_trace` + cascade DCE to newly unreachable callees |
 | `--prune-indirect-by-sig` | Signature-filtered `call_indirect` table pruning on closed tables |
 | `--closed-tables` | Treat imported/exported tables as closed (opt-in for Emscripten/`wasm-bindgen`) |
 | `--closed-table=<idx>` | Treat a specific table index as closed (repeatable) |
@@ -73,6 +77,31 @@ make test    # odin test tests -vet
 | `--strict-exports` | Error if any requested export name is not found in the module |
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
+
+### v0.4.0 Extreme Benchmarks & 8 Real-World TypeScript Showcases (`examples/real-world-ts/`)
+
+v0.4.0 cracks the remaining **`.data` wall** (`2–3 MiB` of stripped `.rodata`/strings/codec tables) and **giant-function wall** (dead `if`/`else`/`br_table` switch arms inside hot functions) **without `--emit-relocs` and without shifting a single linear-memory address**, via 3 pure-Odin passes:
+
+1. **Pass A — Dynamic Linear-Memory `.data` Tracing & Pruning (`--trace-data` + `--gc-data-profile`)**: Probes every memory load/store/SIMD/atomic/`memory.copy` + JS-import `.rodata` pointer (Embind / `wasm-bindgen`) across both active memory-0 segments AND Emscripten `-pthread` passive `start`-init segments (`memory.init`). Zeroes untouched blocks and splits out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` into `secondary.wasm` active segments so cold workloads like Transformer / Blur+Rotate / `minifySync` restore cold `.data` automatically on lazy load!).
+2. **Pass B — Branch / Switch-Arm Pruning (`--trace-blocks` + `--prune-cold-blocks`) + Cold-Call Folding & Unreachable-Tail Truncation**: Replaces never-executed `if`/`else`/post-`end` (`br_table` switch) arms with 1-byte `unreachable`, folds direct calls to cold functions to `unreachable`, truncates unreachable tails, and runs reachability + `--icf=safe` afterwards so newly orphaned callees, stubs, globals, types, and imports vanish too.
+3. **Pass C — Dead-Local & `nop` Compaction**: Strips `nop` instructions and compacts unreferenced declared locals (remapping `local.get`/`set`/`tee`).
+
+Every reduction below is verified by `examples/real-world-ts/run_all.mjs`: `tsc --noEmit` (`0` errors across all 8 crisp 15–30 line `.ts` scripts), `wasmshake check`, `WebAssembly.validate(buf) === true`, AND **100% live output parity on unseen inputs**:
+
+| TypeScript Showcase (`examples/real-world-ts/`) | Real-World Library | Original | v0.3.0 | **v0.4.0 Extreme** | **Total Saved** | **v0.4 Brotli** |
+|---|---|---:|---:|---:|---:|---:|
+| [`01-tinyquery-transpile.ts`](examples/real-world-ts/01-tinyquery-transpile.ts) | TinyQuery SQL Transpiler (Odin) | `2.11 MiB` | `476.9 KiB` | **`57.5 KiB`** | **`-97.34%`** | **`24.0 KiB`** |
+| [`02-photon-resize-gray.ts`](examples/real-world-ts/02-photon-resize-gray.ts) | `@silvia-odwyer/photon-node` (Rust) | `1.79 MiB` | `358.1 KiB` | **`16.2 KiB`** | **`-99.12%`** | **`6.0 KiB`** |
+| [`03-heic-decode.ts`](examples/real-world-ts/03-heic-decode.ts) | `libheif-js` HEIC → RGBA (C++) | `1.39 MiB` | `468.9 KiB` | **`271.8 KiB`** | **`-80.90%`** | **`87.1 KiB`** |
+| [`04-onnx-cnn-infer.ts`](examples/real-world-ts/04-onnx-cnn-infer.ts) | `onnxruntime-web` Vision CNN (C++ SIMD+Threads) | `14.16 MiB` | `4.09 MiB` | **`2.95 MiB`** | **`-79.19%`** | **`374.9 KiB`** |
+| [`05-tfjs-conv2d.ts`](examples/real-world-ts/05-tfjs-conv2d.ts) | `@tensorflow/tfjs-backend-wasm` Conv2D+ReLU (C++) | `414.6 KiB` | `68.6 KiB` | **`26.6 KiB`** | **`-93.58%`** | **`11.5 KiB`** |
+| [`06-magick-resize.ts`](examples/real-world-ts/06-magick-resize.ts) | `@imagemagick/magick-wasm` Resize+Gray (C++) | `14.92 MiB` | `3.01 MiB` | **`224.4 KiB`** | **`-98.53%`** | **`76.5 KiB`** |
+| [`07-swc-strip-types.ts`](examples/real-world-ts/07-swc-strip-types.ts) | `@swc/wasm-web` TS → JS (Rust) | `17.73 MiB` | `2.76 MiB` | **`777.8 KiB`** | **`-95.72%`** | **`203.7 KiB`** |
+| [`08-highlighter-2langs.ts`](examples/real-world-ts/08-highlighter-2langs.ts) | 120-lang Highlighter → TS+SQL (Odin `--gc-relocs`) | `442.0 KiB` | `423.9 KiB` | **`11.6 KiB`** | **`-97.37%`** | **`3.6 KiB`** |
+
+**Lazy Split (`--on-cold=split --gc-data-profile`) Cold `.data` Restoration (100% live hot + lazy cold parity):**
+- **`@imagemagick/magick-wasm`**: `14.92 MiB → 704.8 KiB` primary (**`-95.39%`** initial payload!), moving **`2.42 MiB`** of cold `.data` to `secondary.wasm` (restored automatically on first lazy `blur` + `rotate` call!)
+- **`onnxruntime-web`**: `14.16 MiB → 4.20 MiB` primary (**`-70.35%`** initial payload!), moving **`663.0 KiB`** of passive `.data` to `secondary.wasm` active segments (restored automatically on first lazy Transformer Block inference!)
 
 ### Bundler Plugin (`wasmshake-plugin`)
 

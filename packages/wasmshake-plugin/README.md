@@ -10,7 +10,7 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 npm install -D wasmshake-plugin
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`227,701 B` raw / `72.9 KiB` gzip-9, byte-for-byte identical output to the native Odin CLI — including v0.3 `instrument`, `--profile`, and `--on-cold=split`!).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`308,290 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.4 `--trace-data`, `--trace-blocks`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split` cold `.data` restoration!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -97,6 +97,51 @@ const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
   pruneIndirectBySig: true,
   trimDataZeros: true,
   icf: 'safe',
+  stripCustom: true,
+});
+```
+
+## v0.4.0 Highlights: Extreme `.data` Tracing, Cold-Block Pruning & Dead-Local Compaction
+
+Push stripped monolithic C++/Rust/Odin Wasm binaries past the `.data` and giant-function wall **without `--emit-relocs` and without shifting a single linear-memory address**:
+
+- **Dynamic Linear-Memory `.data` Tracing & Pruning (`traceData: true` + `gcDataProfile: true`)**: Traces every memory load/store/SIMD/atomic/`memory.copy`/JS-import `.rodata` pointer across both active segments AND Emscripten `-pthread` passive start-init segments, zeroes untouched blocks, and splits out zero runs `>= 16 B`. In `splitWasmInProcess(..., { gcDataProfile: true })`, cold `.data` moves into `secondary.wasm` active segments and restores automatically on lazy load!
+- **Branch/Switch-Arm Pruning (`traceBlocks: true` + `pruneColdBlocks: true`) + Cold-Call Folding + Pass C Compaction**: Prunes cold `if`/`else`/`br_table` arms to 1-byte `unreachable`, folds direct calls to cold functions, truncates unreachable tails, strips `nop`s, and compacts dead locals.
+- **Verified v0.4.0 Extreme Reductions (100% live output parity on unseen inputs)**:
+  - `@silvia-odwyer/photon-node`: `1.79 MiB → 16.2 KiB` (**-99.12%**, `6.0 KiB` br)
+  - `@imagemagick/magick-wasm`: `14.92 MiB → 224.4 KiB` (**-98.53%**, `76.5 KiB` br; split primary `704.8 KiB` **-95.39%**)
+  - `120-lang Highlighter`: `442.0 KiB → 11.6 KiB` (**-97.37%**, `3.6 KiB` br)
+  - `TinyQuery`: `2.11 MiB → 57.5 KiB` (**-97.34%**, `24.0 KiB` br)
+  - `@swc/wasm-web`: `17.73 MiB → 777.8 KiB` (**-95.72%**, `203.7 KiB` br)
+  - `@tensorflow/tfjs-backend-wasm`: `414.6 KiB → 26.6 KiB` (**-93.58%**, `11.5 KiB` br)
+  - `libheif-js` (real `.heic` → RGBA): `1.39 MiB → 271.8 KiB` (**-80.90%**, `87.1 KiB` br)
+  - `onnxruntime-web`: `14.16 MiB → 2.95 MiB` (**-79.19%**, `374.9 KiB` br; split primary `4.20 MiB` moving `663 KiB` cold `.data`)
+
+```ts
+import { readFileSync } from 'node:fs';
+import {
+  instrumentWasmInProcess,
+  extractTraceFromInstance,
+  shakeWasmInProcess,
+} from 'wasmshake-plugin';
+
+// 1. Instrument with function + .data + block tracing
+const { bytes: instBytes } = instrumentWasmInProcess(readFileSync('./magick.wasm'), {
+  traceData: true,
+  dataBlockSize: 64,
+  traceBlocks: true,
+  minBlockArm: 128,
+});
+// ... run 2-3 diverse sample inputs on instBytes ...
+const trace = extractTraceFromInstance(instInstance);
+
+// 2. Shake with v0.4.0 Extreme passes
+const { bytes: tinyWasm } = shakeWasmInProcess(readFileSync('./magick.wasm'), {
+  profile: trace,
+  gcDataProfile: true,
+  pruneColdBlocks: true,
+  icf: 'safe',
+  trimDataZeros: true,
   stripCustom: true,
 });
 ```

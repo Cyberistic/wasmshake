@@ -64,21 +64,35 @@ map_idx :: proc(m: []u32, idx: u32) -> u32 {
 	return m[idx]
 }
 
-@(private="file")
-skip_memarg :: proc(r: ^Reader) -> Error {
+Memarg :: struct {
+	align:   u32,
+	mem_idx: u32,
+	offset:  u64,
+}
+
+read_memarg :: proc(r: ^Reader) -> (Memarg, Error) {
+	ma: Memarg
 	align, err := read_uleb32(r)
-	if err != .None { return err }
+	if err != .None { return ma, err }
+	ma.align = align
 	if (align & 0x40) != 0 {
 		// Multi-memory proposal: explicit memidx precedes offset.
-		_, err = read_uleb32(r)
-		if err != .None { return err }
+		mi, merr := read_uleb32(r)
+		if merr != .None { return ma, merr }
+		ma.mem_idx = mi
 	}
-	// Use uleb64 so both memory32 and memory64 offsets are accepted cleanly.
-	_, err = read_uleb64(r) // offset
-	return err
+	off, oerr := read_uleb64(r)
+	if oerr != .None { return ma, oerr }
+	ma.offset = off
+	return ma, .None
 }
 
 @(private="file")
+skip_memarg :: proc(r: ^Reader) -> Error {
+	_, err := read_memarg(r)
+	return err
+}
+
 skip_valtype :: proc(r: ^Reader) -> Error {
 	b, err := read_byte(r)
 	if err != .None { return err }
@@ -88,6 +102,116 @@ skip_valtype :: proc(r: ^Reader) -> Error {
 		return err
 	}
 	return .None
+}
+
+// Step a single WebAssembly instruction (opcode + all immediates), returning the opcode.
+step_instruction :: proc(r: ^Reader) -> (u8, Error) {
+	op, err := read_byte(r)
+	if err != .None { return 0, err }
+	switch op {
+	case 0x00, 0x01, 0x05, 0x0A, 0x0B, 0x0F, 0x19, 0x1A, 0x1B, 0xD1, 0xD3, 0xD4:
+	case 0x02, 0x03, 0x04, 0x06, 0xD0:
+		_, err = read_sleb33(r)
+	case 0x07, 0x08, 0x09, 0x0C, 0x0D, 0x10, 0x12, 0x14, 0x15, 0x18,
+	     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x3F, 0x40, 0xD2, 0xD5, 0xD6:
+		_, err = read_uleb32(r)
+	case 0x0E:
+		cnt, cerr := read_uleb32(r)
+		if cerr != .None { return op, cerr }
+		for _ in 0 ..= cnt {
+			_, err = read_uleb32(r)
+			if err != .None { return op, err }
+		}
+	case 0x11, 0x13:
+		_, err = read_uleb32(r)
+		if err != .None { return op, err }
+		_, err = read_uleb32(r)
+	case 0x1C:
+		cnt, cerr := read_uleb32(r)
+		if cerr != .None { return op, cerr }
+		for _ in 0 ..< cnt {
+			err = skip_valtype(r)
+			if err != .None { return op, err }
+		}
+	case 0x1F:
+		_, err = read_sleb33(r)
+		if err != .None { return op, err }
+		n_clauses, cerr := read_uleb32(r)
+		if cerr != .None { return op, cerr }
+		for _ in 0 ..< n_clauses {
+			kind, kerr := read_byte(r)
+			if kerr != .None { return op, kerr }
+			switch kind {
+			case 0x00, 0x01:
+				_, err = read_uleb32(r)
+				if err != .None { return op, err }
+				_, err = read_uleb32(r)
+				if err != .None { return op, err }
+			case 0x02, 0x03:
+				_, err = read_uleb32(r)
+				if err != .None { return op, err }
+			case:
+				return op, .Unsupported_Opcode
+			}
+		}
+	case 0x28 ..= 0x3E:
+		err = skip_memarg(r)
+	case 0x41:
+		_, err = read_sleb32(r)
+	case 0x42:
+		_, err = read_sleb64(r)
+	case 0x43:
+		_, err = read_bytes(r, 4)
+	case 0x44:
+		_, err = read_bytes(r, 8)
+	case 0x45 ..= 0xC4:
+	case 0xFC:
+		sub, serr := read_uleb32(r)
+		if serr != .None { return op, serr }
+		switch sub {
+		case 0 ..= 7:
+		case 8, 10, 12, 14:
+			_, err = read_uleb32(r)
+			if err != .None { return op, err }
+			_, err = read_uleb32(r)
+		case 9, 11, 13, 15, 16, 17:
+			_, err = read_uleb32(r)
+		case:
+			return op, .Unsupported_Opcode
+		}
+	case 0xFD:
+		sub, serr := read_uleb32(r)
+		if serr != .None { return op, serr }
+		switch sub {
+		case 0x00 ..= 0x0B, 0x5C, 0x5D:
+			err = skip_memarg(r)
+		case 0x0C, 0x0D:
+			_, err = read_bytes(r, 16)
+		case 0x15 ..= 0x22:
+			_, err = read_byte(r)
+		case 0x54 ..= 0x5B:
+			err = skip_memarg(r)
+			if err != .None { return op, err }
+			_, err = read_byte(r)
+		case 0x0E ..= 0x14, 0x23 ..= 0x53, 0x5E ..= 0x114:
+		case:
+			return op, .Unsupported_Opcode
+		}
+	case 0xFE:
+		sub, serr := read_uleb32(r)
+		if serr != .None { return op, serr }
+		switch sub {
+		case 0x03:
+			_, err = read_byte(r)
+		case 0x00 ..= 0x02, 0x10 ..= 0x4E:
+			err = skip_memarg(r)
+		case:
+			return op, .Unsupported_Opcode
+		}
+	case:
+		return op, .Unsupported_Opcode
+	}
+	return op, err
 }
 
 // Walk a WebAssembly expression starting at `r.pos` until the matching `end` (0x0B)

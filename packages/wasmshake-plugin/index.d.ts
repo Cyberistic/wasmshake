@@ -38,14 +38,45 @@ export interface WasmshakeReport {
   profileHotFuncs?: number;
   profileColdFuncs?: number;
   profileColdStubs?: number;
+  profileDataZeroedBytes?: number;
+  profilePrunedBlocks?: number;
+  profileFoldedColdCalls?: number;
+  profileTruncatedTails?: number;
+  compactNopsStripped?: number;
+  compactLocalsRemoved?: number;
   elapsedMs: number;
   engine?: 'native' | 'wasm';
   prunedImports: PrunedImport[];
 }
 
+export interface WasmshakeDataTrace {
+  min: number;
+  max: number;
+  block_size: number;
+  num_blocks: number;
+  touched_blocks: number[];
+}
+
+export interface WasmshakeBlockTrace {
+  min_func: number;
+  min_arm: number;
+  num_sites: number;
+  executed_sites: number[];
+}
+
 export interface WasmshakeTrace {
   definedFuncs: number;
   executed_funcs: number[];
+  data_trace?: WasmshakeDataTrace;
+  block_trace?: WasmshakeBlockTrace;
+}
+
+export interface InstrumentWasmOptions {
+  traceData?: boolean;
+  dataBlockSize?: number;
+  traceBlocks?: boolean;
+  minBlockFunc?: number;
+  minBlockArm?: number;
 }
 
 export interface InstrumentReport {
@@ -53,6 +84,13 @@ export interface InstrumentReport {
   outBytes: number;
   numFuncs: number;
   maskWords: number;
+  dataMin?: number;
+  dataMax?: number;
+  dataBlockSize?: number;
+  dataNumBlocks?: number;
+  dataMaskWords?: number;
+  blockSites?: number;
+  blockMaskWords?: number;
   elapsedMs: number;
   engine: 'wasm';
 }
@@ -67,6 +105,7 @@ export interface SplitReport {
   secColdFuncs: number;
   deadFuncs: number;
   hotExportsForSecondary: number;
+  coldDataMovedBytes?: number;
   elapsedMs: number;
   engine: 'wasm';
 }
@@ -113,6 +152,8 @@ export interface ShakeWasmInProcessOptions {
   keepImports?: boolean;
   strictExports?: boolean;
   profile?: WasmshakeTrace | number[] | string;
+  gcDataProfile?: boolean;
+  pruneColdBlocks?: boolean;
 }
 
 export interface ShakeWasmInProcessResult {
@@ -163,11 +204,14 @@ export function extractWasmExportsFromAst(code: string, options?: AstExtractOpti
 export function getWasmModuleExports(wasmBytes: Uint8Array): string[];
 export function computeCacheKey(wasmBytes: Uint8Array, exportsList?: string[], flags?: Record<string, unknown>): string;
 export function shakeWasmInProcess(wasmBytes: Uint8Array, options?: ShakeWasmInProcessOptions): ShakeWasmInProcessResult;
-export function instrumentWasmInProcess(wasmBytes: Uint8Array): { bytes: Uint8Array; report: InstrumentReport; engine: 'wasm' };
+export function instrumentWasmInProcess(
+  wasmBytes: Uint8Array,
+  options?: InstrumentWasmOptions,
+): { bytes: Uint8Array; report: InstrumentReport; engine: 'wasm' };
 export function splitWasmInProcess(
   wasmBytes: Uint8Array,
   profile: WasmshakeTrace | number[] | string,
-  options?: Omit<ShakeWasmInProcessOptions, 'profile' | 'icf' | 'devirt' | 'devirtUnchecked' | 'trapStub'>,
+  options?: Omit<ShakeWasmInProcessOptions, 'profile' | 'icf' | 'devirt' | 'devirtUnchecked' | 'trapStub' | 'pruneColdBlocks'>,
 ): { primaryBytes: Uint8Array; secondaryBytes: Uint8Array; report: SplitReport; engine: 'wasm' };
 export function extractTraceFromInstance(instance: WebAssembly.Instance): WasmshakeTrace;
 export function resetTraceOnInstance(instance: WebAssembly.Instance): void;

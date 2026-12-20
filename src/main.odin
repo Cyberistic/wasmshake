@@ -13,7 +13,7 @@ print_usage :: proc() {
 Usage:
   wasmshake inspect    <in.wasm> [--top=N] [--per-export]
   wasmshake bloat      <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
-  wasmshake instrument <in.wasm> -o <inst.wasm> [--quiet] [--report-json]
+  wasmshake instrument <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--quiet] [--report-json]
   wasmshake shake      <in.wasm> -o <out.wasm> [options]
   wasmshake check      <in.wasm>
 
@@ -23,6 +23,8 @@ Shake options:
   --profile=<trace.json>    Profile-guided tree-shaking from an execution trace (from 'wasmshake instrument')
   --on-cold=trap|split      Cold-function policy for --profile (default: trap; split emits primary + secondary)
   --split-out=<sec.wasm>    Output path for lazy-loaded secondary module when --on-cold=split
+  --gc-data-profile         Prune untouched linear-memory .data blocks using data_trace from --profile
+  --prune-cold-blocks       Replace cold if/else/switch arms with 1B unreachable using block_trace from --profile
   --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
   --closed-table=<idx>      Treat specific table index as closed (repeatable)
@@ -189,6 +191,11 @@ cmd_instrument :: proc(args: []string) -> int {
 	out_path := ""
 	quiet := false
 	report_json := false
+	inst_opts := wasm.Instrument_Options{
+		data_block_size = wasm.DEFAULT_DATA_BLOCK_SIZE,
+		min_block_func  = wasm.DEFAULT_MIN_BLOCK_FUNC,
+		min_block_arm   = wasm.DEFAULT_MIN_BLOCK_ARM,
+	}
 
 	i := 0
 	for i < len(args) {
@@ -206,6 +213,31 @@ cmd_instrument :: proc(args: []string) -> int {
 			out_path = arg[3:]
 		} else if strings.has_prefix(arg, "--out=") {
 			out_path = arg[6:]
+		} else if arg == "--trace-data" {
+			inst_opts.trace_data = true
+		} else if strings.has_prefix(arg, "--data-block=") {
+			if n, ok := strconv.parse_int(arg[len("--data-block="):]); ok && n > 0 {
+				inst_opts.data_block_size = n
+			} else {
+				fmt.eprintf("error: invalid --data-block value: %s\n", arg)
+				return 2
+			}
+		} else if arg == "--trace-blocks" {
+			inst_opts.trace_blocks = true
+		} else if strings.has_prefix(arg, "--min-block-func=") {
+			if n, ok := strconv.parse_int(arg[len("--min-block-func="):]); ok && n >= 0 {
+				inst_opts.min_block_func = n
+			} else {
+				fmt.eprintf("error: invalid --min-block-func value: %s\n", arg)
+				return 2
+			}
+		} else if strings.has_prefix(arg, "--min-block-arm=") {
+			if n, ok := strconv.parse_int(arg[len("--min-block-arm="):]); ok && n > 0 {
+				inst_opts.min_block_arm = n
+			} else {
+				fmt.eprintf("error: invalid --min-block-arm value: %s\n", arg)
+				return 2
+			}
 		} else if arg == "--quiet" {
 			quiet = true
 		} else if arg == "--report-json" {
@@ -239,7 +271,7 @@ cmd_instrument :: proc(args: []string) -> int {
 	}
 	defer wasm.module_destroy(&m)
 
-	out_bytes, rep, ierr := wasm.instrument_module(&m)
+	out_bytes, rep, ierr := wasm.instrument_module(&m, inst_opts)
 	if ierr != .None {
 		fmt.eprintf("error: instrument failed: %v\n", ierr)
 		return 1
@@ -256,14 +288,24 @@ cmd_instrument :: proc(args: []string) -> int {
 	if report_json {
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"numFuncs":%d,"maskWords":%d,"elapsedMs":%.2f`,
-			rep.orig_bytes, rep.out_bytes, rep.num_funcs, rep.mask_words, elapsed_ms,
+			`"origBytes":%d,"outBytes":%d,"numFuncs":%d,"maskWords":%d,"dataMin":%d,"dataMax":%d,"dataBlockSize":%d,"dataNumBlocks":%d,"dataMaskWords":%d,"blockSites":%d,"blockMaskWords":%d,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_bytes, rep.num_funcs, rep.mask_words,
+			rep.data_min, rep.data_max, rep.data_block_size, rep.data_num_blocks, rep.data_mask_words,
+			rep.block_sites, rep.block_mask_words, elapsed_ms,
 		)
 		fmt.println("}")
 	} else if !quiet {
 		fmt.printf("wasmshake instrument: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
 		fmt.printf("  Size:       %d B -> %d B (+%d B)\n", rep.orig_bytes, rep.out_bytes, rep.out_bytes - rep.orig_bytes)
 		fmt.printf("  Probes:     %d defined functions (%d packed i64 bitmask globals)\n", rep.num_funcs, rep.mask_words)
+		if rep.data_num_blocks > 0 {
+			fmt.printf("  Data-Trace: [%d, %d) @ %d B/block (%d blocks, %d i64 globals)\n",
+				rep.data_min, rep.data_max, rep.data_block_size, rep.data_num_blocks, rep.data_mask_words)
+		}
+		if rep.block_sites > 0 {
+			fmt.printf("  Blk-Trace:  %d branch/switch arms >= %d B in funcs >= %d B (%d i64 globals)\n",
+				rep.block_sites, rep.min_block_arm, rep.min_block_func, rep.block_mask_words)
+		}
 		fmt.println("  Exports:    __wasmshake_num_funcs(), __wasmshake_get_mask(word), __wasmshake_reset()")
 	}
 	return 0
@@ -320,6 +362,10 @@ cmd_shake :: proc(args: []string) -> int {
 			opts.cold_policy = .Split
 		} else if strings.has_prefix(arg, "--split-out=") {
 			split_out_path = arg[len("--split-out="):]
+		} else if arg == "--gc-data-profile" {
+			opts.gc_data_profile = true
+		} else if arg == "--prune-cold-blocks" {
+			opts.prune_cold_blocks = true
 		} else if arg == "--prune-indirect-by-sig" {
 			opts.prune_indirect_by_sig = true
 		} else if arg == "--closed-tables" {
@@ -408,8 +454,8 @@ cmd_shake :: proc(args: []string) -> int {
 	opts.exports = exports_list[:]
 	opts.closed_table_indices = closed_table_list[:]
 
-	profile_hot_mask: []bool
-	defer delete(profile_hot_mask)
+	prof_data: wasm.Profile_Data
+	defer wasm.profile_data_destroy(&prof_data)
 	if profile_path != "" {
 		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
 		if pferr != nil {
@@ -417,16 +463,24 @@ cmd_shake :: proc(args: []string) -> int {
 			return 1
 		}
 		defer delete(pdata)
-		hot_cnt: int
 		pserr: wasm.Error
-		profile_hot_mask, hot_cnt, pserr = wasm.parse_profile_json(pdata, len(m.codes))
+		prof_data, pserr = wasm.parse_profile_data(pdata, len(m.codes))
 		if pserr != .None {
 			fmt.eprintf("error: invalid profile %s: %v\n", profile_path, pserr)
 			return 1
 		}
-		_ = hot_cnt
 		opts.has_profile = true
-		opts.profile_hot_defs = profile_hot_mask
+		opts.profile_hot_defs = prof_data.hot_defs
+		if prof_data.has_data {
+			opts.profile_data_min = prof_data.data_min
+			opts.profile_data_block = prof_data.data_block_size
+			opts.profile_hot_data = prof_data.data_hot_blocks
+		}
+		if prof_data.has_blocks {
+			opts.profile_min_blk_func = prof_data.min_block_func
+			opts.profile_min_blk_arm = prof_data.min_block_arm
+			opts.profile_hot_blocks = prof_data.block_hot_sites
+		}
 	} else if opts.cold_policy == .Split {
 		fmt.eprintln("error: --on-cold=split requires --profile=<trace.json>")
 		return 2
@@ -457,10 +511,10 @@ cmd_shake :: proc(args: []string) -> int {
 		if report_json {
 			fmt.print("{")
 			fmt.printf(
-				`"mode":"split","origBytes":%d,"primaryBytes":%d,"secondaryBytes":%d,"origFuncs":%d,"hotFuncs":%d,"entryColdFuncs":%d,"secColdFuncs":%d,"deadFuncs":%d,"hotExportsForSecondary":%d,"elapsedMs":%.2f`,
+				`"mode":"split","origBytes":%d,"primaryBytes":%d,"secondaryBytes":%d,"origFuncs":%d,"hotFuncs":%d,"entryColdFuncs":%d,"secColdFuncs":%d,"deadFuncs":%d,"hotExportsForSecondary":%d,"coldDataMovedBytes":%d,"elapsedMs":%.2f`,
 				srep.orig_bytes, srep.primary_bytes, srep.secondary_bytes,
 				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs,
-				srep.dead_funcs, srep.hot_exports_sec, elapsed_ms,
+				srep.dead_funcs, srep.hot_exports_sec, srep.cold_data_moved_bytes, elapsed_ms,
 			)
 			fmt.println("}")
 		} else if !quiet {
@@ -469,7 +523,7 @@ cmd_shake :: proc(args: []string) -> int {
 			if srep.orig_bytes > 0 { pct = 100.0 * f64(saved) / f64(srep.orig_bytes) }
 			fmt.printf("wasmshake (profile-split): %s -> %s + %s in %.2f ms\n", in_path, out_path, split_out_path, elapsed_ms)
 			fmt.printf("  Primary:    %d B -> %d B (initial saved %d B, -%.2f%%)\n", srep.orig_bytes, srep.primary_bytes, saved, pct)
-			fmt.printf("  Secondary:  %d B (lazy-loaded on first cold call)\n", srep.secondary_bytes)
+			fmt.printf("  Secondary:  %d B (lazy-loaded on first cold call; cold data moved=%d B)\n", srep.secondary_bytes, srep.cold_data_moved_bytes)
 			fmt.printf("  Funcs:      %d total -> %d hot, %d entry-cold trampolines, %d secondary cold, %d dead\n",
 				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs, srep.dead_funcs)
 		}
@@ -503,7 +557,7 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"elapsedMs":%.2f,"prunedImports":[`,
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"profileDataZeroedBytes":%d,"profilePrunedBlocks":%d,"profileFoldedColdCalls":%d,"profileTruncatedTails":%d,"compactNopsStripped":%d,"compactLocalsRemoved":%d,"elapsedMs":%.2f,"prunedImports":[`,
 			rep.orig_bytes, rep.out_bytes,
 			rep.orig_funcs, rep.kept_funcs,
 			rep.orig_func_imports, rep.kept_func_imports,
@@ -517,6 +571,8 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.icf_folded_funcs, rep.icf_saved_code_bytes,
 			rep.devirt_sigs, rep.devirt_sites,
 			rep.profile_applied, rep.profile_hot_funcs, rep.profile_cold_funcs, rep.profile_cold_stubs,
+			rep.profile_data_zeroed_bytes, rep.profile_pruned_blocks, rep.profile_folded_cold_calls,
+			rep.profile_truncated_tails, rep.compact_nops_stripped, rep.compact_locals_removed,
 			elapsed_ms,
 		)
 		first := true
@@ -561,6 +617,14 @@ cmd_shake :: proc(args: []string) -> int {
 		if rep.profile_applied {
 			fmt.printf("  Profile:    %d hot funcs kept | %d cold refs collapsed into %d per-sig 3B trap stubs\n",
 				rep.profile_hot_funcs, rep.profile_cold_funcs, rep.profile_cold_stubs)
+			if rep.profile_data_zeroed_bytes > 0 || rep.profile_pruned_blocks > 0 || rep.profile_folded_cold_calls > 0 {
+				fmt.printf("  Extreme:    %d B cold .data zeroed | %d cold blocks pruned | %d cold calls folded | %d tails truncated\n",
+					rep.profile_data_zeroed_bytes, rep.profile_pruned_blocks, rep.profile_folded_cold_calls, rep.profile_truncated_tails)
+			}
+		}
+		if rep.compact_nops_stripped > 0 || rep.compact_locals_removed > 0 {
+			fmt.printf("  Compact:    %d nops stripped | %d dead locals removed\n",
+				rep.compact_nops_stripped, rep.compact_locals_removed)
 		}
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",

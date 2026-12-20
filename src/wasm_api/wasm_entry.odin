@@ -24,6 +24,11 @@ FLAG_KEEP_IMPORTS          :: u32(1 << 8)
 FLAG_ICF_SAFE              :: u32(1 << 9)
 FLAG_ICF_ALL               :: u32(1 << 10)
 FLAG_STRICT_EXPORTS        :: u32(1 << 11)
+FLAG_GC_DATA_PROFILE       :: u32(1 << 12)
+FLAG_PRUNE_COLD_BLOCKS     :: u32(1 << 13)
+
+INST_FLAG_TRACE_DATA       :: u32(1 << 0)
+INST_FLAG_TRACE_BLOCKS     :: u32(1 << 1)
 
 g_in_buf:   []u8
 g_exp_buf:  []u8
@@ -312,6 +317,11 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 
 @(export)
 ws_instrument :: proc "c" (in_len: i32) -> i32 {
+	return ws_instrument_ex(in_len, 0, wasm.DEFAULT_DATA_BLOCK_SIZE, wasm.DEFAULT_MIN_BLOCK_FUNC, wasm.DEFAULT_MIN_BLOCK_ARM)
+}
+
+@(export)
+ws_instrument_ex :: proc "c" (in_len: i32, inst_flags: u32, data_block_size: i32, min_block_func: i32, min_block_arm: i32) -> i32 {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 
@@ -323,7 +333,14 @@ ws_instrument :: proc "c" (in_len: i32) -> i32 {
 	if perr != .None { return -i32(perr) - 10 }
 	defer wasm.module_destroy(&m)
 
-	out_bytes, rep, ierr := wasm.instrument_module(&m)
+	iopts := wasm.Instrument_Options{
+		trace_data      = (inst_flags & INST_FLAG_TRACE_DATA) != 0,
+		data_block_size = int(data_block_size),
+		trace_blocks    = (inst_flags & INST_FLAG_TRACE_BLOCKS) != 0,
+		min_block_func  = int(min_block_func),
+		min_block_arm   = int(min_block_arm),
+	}
+	out_bytes, rep, ierr := wasm.instrument_module(&m, iopts)
 	if ierr != .None { return -i32(ierr) - 100 }
 	g_out_buf = out_bytes
 
@@ -332,6 +349,13 @@ ws_instrument :: proc "c" (in_len: i32) -> i32 {
 	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
 	append_kv_int(&g_rep_buf, "numFuncs", rep.num_funcs)
 	append_kv_int(&g_rep_buf, "maskWords", rep.mask_words)
+	append_kv_int(&g_rep_buf, "dataMin", int(rep.data_min))
+	append_kv_int(&g_rep_buf, "dataMax", int(rep.data_max))
+	append_kv_int(&g_rep_buf, "dataBlockSize", int(rep.data_block_size))
+	append_kv_int(&g_rep_buf, "dataNumBlocks", rep.data_num_blocks)
+	append_kv_int(&g_rep_buf, "dataMaskWords", rep.data_mask_words)
+	append_kv_int(&g_rep_buf, "blockSites", rep.block_sites)
+	append_kv_int(&g_rep_buf, "blockMaskWords", rep.block_mask_words)
 	append(&g_rep_buf, '}')
 	return 0
 }
@@ -350,9 +374,9 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 	if perr != .None { return -i32(perr) - 10 }
 	defer wasm.module_destroy(&m)
 
-	hot_mask, _, pserr := wasm.parse_profile_json(g_prof_buf[:int(profile_len)], len(m.codes))
+	prof, pserr := wasm.parse_profile_data(g_prof_buf[:int(profile_len)], len(m.codes))
 	if pserr != .None { return -i32(pserr) - 50 }
-	defer delete(hot_mask)
+	defer wasm.profile_data_destroy(&prof)
 
 	exports_list := make([dynamic]string)
 	defer delete(exports_list)
@@ -386,8 +410,16 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 		keep_memory_export    = true,
 		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
 		has_profile           = true,
-		profile_hot_defs      = hot_mask,
+		profile_hot_defs      = prof.hot_defs,
 		cold_policy           = .Trap,
+		gc_data_profile       = (flags & FLAG_GC_DATA_PROFILE) != 0,
+		profile_data_min      = prof.data_min,
+		profile_data_block    = prof.data_block_size,
+		profile_hot_data      = prof.data_hot_blocks,
+		prune_cold_blocks     = (flags & FLAG_PRUNE_COLD_BLOCKS) != 0,
+		profile_min_blk_func  = prof.min_block_func,
+		profile_min_blk_arm   = prof.min_block_arm,
+		profile_hot_blocks    = prof.block_hot_sites,
 	}
 
 	out_bytes, rep, serr := wasm.shake_module(&m, opts)
@@ -403,6 +435,12 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 	append_kv_int(&g_rep_buf, "profileHotFuncs", rep.profile_hot_funcs)
 	append_kv_int(&g_rep_buf, "profileColdFuncs", rep.profile_cold_funcs)
 	append_kv_int(&g_rep_buf, "profileColdStubs", rep.profile_cold_stubs)
+	append_kv_int(&g_rep_buf, "profileDataZeroedBytes", rep.profile_data_zeroed_bytes)
+	append_kv_int(&g_rep_buf, "profilePrunedBlocks", rep.profile_pruned_blocks)
+	append_kv_int(&g_rep_buf, "profileFoldedColdCalls", rep.profile_folded_cold_calls)
+	append_kv_int(&g_rep_buf, "profileTruncatedTails", rep.profile_truncated_tails)
+	append_kv_int(&g_rep_buf, "compactNopsStripped", rep.compact_nops_stripped)
+	append_kv_int(&g_rep_buf, "compactLocalsRemoved", rep.compact_locals_removed)
 	append(&g_rep_buf, '}')
 	return 0
 }
@@ -422,9 +460,9 @@ ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u3
 	if perr != .None { return -i32(perr) - 10 }
 	defer wasm.module_destroy(&m)
 
-	hot_mask, _, pserr := wasm.parse_profile_json(g_prof_buf[:int(profile_len)], len(m.codes))
+	prof, pserr := wasm.parse_profile_data(g_prof_buf[:int(profile_len)], len(m.codes))
 	if pserr != .None { return -i32(pserr) - 50 }
-	defer delete(hot_mask)
+	defer wasm.profile_data_destroy(&prof)
 
 	exports_list := make([dynamic]string)
 	defer delete(exports_list)
@@ -447,8 +485,12 @@ ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u3
 		keep_memory_export    = true,
 		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
 		has_profile           = true,
-		profile_hot_defs      = hot_mask,
+		profile_hot_defs      = prof.hot_defs,
 		cold_policy           = .Split,
+		gc_data_profile       = (flags & FLAG_GC_DATA_PROFILE) != 0,
+		profile_data_min      = prof.data_min,
+		profile_data_block    = prof.data_block_size,
+		profile_hot_data      = prof.data_hot_blocks,
 	}
 
 	sout, serr := wasm.split_module(&m, opts)
@@ -467,6 +509,7 @@ ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u3
 	append_kv_int(&g_rep_buf, "secColdFuncs", srep.sec_cold_funcs)
 	append_kv_int(&g_rep_buf, "deadFuncs", srep.dead_funcs)
 	append_kv_int(&g_rep_buf, "hotExportsForSecondary", srep.hot_exports_sec)
+	append_kv_int(&g_rep_buf, "coldDataMovedBytes", srep.cold_data_moved_bytes)
 	append(&g_rep_buf, '}')
 	return 0
 }
