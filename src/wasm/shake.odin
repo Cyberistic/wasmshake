@@ -3,6 +3,11 @@ package wasm
 import "core:bytes"
 import "core:strings"
 
+Cold_Policy :: enum u8 {
+	Trap  = 0,
+	Split = 1,
+}
+
 Shake_Options :: struct {
 	exports:               []string, // if empty, retain all exports
 	prune_indirect_by_sig: bool,     // signature-filtered call_indirect reachability on closed tables
@@ -18,6 +23,9 @@ Shake_Options :: struct {
 	keep_memory_export:    bool,     // if true (default in CLI), auto-retain exported memory
 	strip_custom:          bool,     // strip all custom sections (including name/producers)
 	strict_exports:        bool,     // fail with .Unknown_Export if any requested export is missing
+	has_profile:           bool,     // profile-guided tree-shaking enabled
+	profile_hot_defs:      []bool,   // len == len(m.codes); true iff defined func executed in trace
+	cold_policy:           Cold_Policy,
 }
 
 Shake_Report :: struct {
@@ -57,6 +65,10 @@ Shake_Report :: struct {
 	icf_saved_code_bytes:    int,
 	devirt_sigs:             int,
 	devirt_sites:            int,
+	profile_applied:         bool,
+	profile_hot_funcs:       int,
+	profile_cold_funcs:      int,
+	profile_cold_stubs:      int,
 }
 
 Table_Open_Flag :: enum {
@@ -195,6 +207,7 @@ compute_canonical_types :: proc(m: ^Module, allocator := context.allocator) -> (
 // Reachability result used by `shake_module`, `inspect`, and `bloat`.
 Reachability :: struct {
 	live_func:             []bool,
+	cold_stub_func:        []bool, // defined funcs marked cold by --profile yet referenced by hot code/exports/tables
 	live_global:           []bool,
 	live_tag:              []bool,
 	live_data:             []bool,
@@ -219,6 +232,7 @@ Reachability :: struct {
 
 reachability_destroy :: proc(rc: ^Reachability) {
 	delete(rc.live_func)
+	delete(rc.cold_stub_func)
 	delete(rc.live_global)
 	delete(rc.live_tag)
 	delete(rc.live_data)
@@ -250,6 +264,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 	n_tables := int(m.n_table_imports) + len(m.tables)
 
 	rc.live_func = make([]bool, n_funcs)
+	rc.cold_stub_func = make([]bool, n_funcs)
 	rc.live_global = make([]bool, n_globals)
 	rc.live_tag = make([]bool, n_tags)
 	rc.live_data = make([]bool, len(m.datas))
@@ -409,9 +424,19 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 		}
 	}
 
-	mark_func :: proc(rc: ^Reachability, work: ^[dynamic]u32, fidx: u32) -> bool {
+	is_cold_def :: proc(m: ^Module, opts: Shake_Options, fidx: u32) -> bool {
+		if !opts.has_profile || fidx < m.n_func_imports { return false }
+		di := int(fidx - m.n_func_imports)
+		return di >= len(opts.profile_hot_defs) || !opts.profile_hot_defs[di]
+	}
+
+	mark_func :: proc(m: ^Module, opts: Shake_Options, rc: ^Reachability, work: ^[dynamic]u32, fidx: u32) -> bool {
 		if int(fidx) >= len(rc.live_func) || rc.live_func[fidx] { return false }
 		rc.live_func[fidx] = true
+		if is_cold_def(m, opts, fidx) {
+			rc.cold_stub_func[fidx] = true
+			return true
+		}
 		append(work, fidx)
 		return true
 	}
@@ -441,7 +466,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 		if !rc.kept_export[i] { continue }
 		switch ex.kind {
 		case .Func:
-			mark_func(&rc, &func_work, ex.index)
+			mark_func(m, opts, &rc, &func_work, ex.index)
 		case .Global:
 			mark_global(&rc, &global_work, ex.index)
 		case .Table:
@@ -459,7 +484,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 		}
 	}
 	if m.has_start {
-		mark_func(&rc, &func_work, m.start_func)
+		mark_func(m, opts, &rc, &func_work, m.start_func)
 	}
 	// Active data offset global refs.
 	for i in 0 ..< len(m.datas) {
@@ -491,7 +516,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 				if def_g < len(global_refs) {
 					for f in global_refs[def_g].ref_funcs {
 						rc.ref_func_used[f] = true
-						if mark_func(&rc, &func_work, f) { changed = true }
+						if mark_func(m, opts, &rc, &func_work, f) { changed = true }
 					}
 					for g2 in global_refs[def_g].globals {
 						if mark_global(&rc, &global_work, g2) { changed = true }
@@ -508,13 +533,13 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 			refs := &rc.body_refs[def_f]
 
 			for callee in refs.calls {
-				if mark_func(&rc, &func_work, callee) { changed = true }
+				if mark_func(m, opts, &rc, &func_work, callee) { changed = true }
 			}
 			for rf in refs.ref_funcs {
 				if int(rf) < len(rc.ref_func_used) {
 					rc.ref_func_used[rf] = true
 				}
-				if mark_func(&rc, &func_work, rf) { changed = true }
+				if mark_func(m, opts, &rc, &func_work, rf) { changed = true }
 			}
 			for g in refs.globals {
 				if mark_global(&rc, &global_work, g) { changed = true }
@@ -586,7 +611,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 						}
 					}
 					for df in rc.reloc_graph.func_direct_func_refs[def_f] {
-						if mark_func(&rc, &func_work, df) { changed = true }
+						if mark_func(m, opts, &rc, &func_work, df) { changed = true }
 					}
 					for g in rc.reloc_graph.func_global_refs[def_f] {
 						if mark_global(&rc, &global_work, g) { changed = true }
@@ -632,9 +657,11 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 				if !keep_all && !filter_by_sig && !reloc_active { continue }
 
 				if seg.flags <= 3 {
+					skip_closed_cold := opts.has_profile && opts.cold_policy == .Trap && !rc.table_open[t]
 					for fi in seg.func_indices {
+						if skip_closed_cold && is_cold_def(m, opts, fi) { continue }
 						if keep_all {
-							if mark_func(&rc, &func_work, fi) { changed = true }
+							if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 						} else if reloc_active {
 							if int(fi) < len(rc.reloc_live_table_func) && rc.reloc_live_table_func[fi] {
 								sig_ok := true
@@ -643,7 +670,7 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 									sig_ok = ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]]
 								}
 								if sig_ok {
-									if mark_func(&rc, &func_work, fi) { changed = true }
+									if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 								}
 							}
 						} else if filter_by_sig {
@@ -651,16 +678,18 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 							if ok && int(ft) < len(rc.canon_type) {
 								cs := rc.canon_type[ft]
 								if rc.called_sigs[t][cs] {
-									if mark_func(&rc, &func_work, fi) { changed = true }
+									if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 								}
 							}
 						}
 					}
 				} else {
 					// Expr-based elem segments (flags 4..7): inspect ref_funcs in exprs.
+					skip_closed_cold := opts.has_profile && opts.cold_policy == .Trap && !rc.table_open[t]
 					for fi in elem_expr_refs[ei].ref_funcs {
+						if skip_closed_cold && is_cold_def(m, opts, fi) { continue }
 						if keep_all {
-							if mark_func(&rc, &func_work, fi) { changed = true }
+							if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 						} else if reloc_active {
 							if int(fi) < len(rc.reloc_live_table_func) && rc.reloc_live_table_func[fi] {
 								sig_ok := true
@@ -669,13 +698,13 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 									sig_ok = ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]]
 								}
 								if sig_ok {
-									if mark_func(&rc, &func_work, fi) { changed = true }
+									if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 								}
 							}
 						} else if filter_by_sig {
 							ft, ok := func_type_index(m, fi)
 							if ok && int(ft) < len(rc.canon_type) && rc.called_sigs[t][rc.canon_type[ft]] {
-								if mark_func(&rc, &func_work, fi) { changed = true }
+								if mark_func(m, opts, &rc, &func_work, fi) { changed = true }
 							}
 						}
 					}
@@ -848,20 +877,49 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	kept_def_indices := make([dynamic]int)
 	defer delete(kept_def_indices)
 
+	need_cold_trap_sig := make([]bool, rc.n_canon_types)
+	defer delete(need_cold_trap_sig)
+	cold_trap_fidx := make([]u32, rc.n_canon_types)
+	defer delete(cold_trap_fidx)
+
 	for i in 0 ..< len(m.func_types) {
 		old_fidx := m.n_func_imports + u32(i)
-		if rc.live_func[old_fidx] && icf_res.canon_func[old_fidx] == old_fidx {
+		if !rc.live_func[old_fidx] { continue }
+		if rc.cold_stub_func[old_fidx] {
+			cs := rc.canon_type[m.func_types[i]]
+			need_cold_trap_sig[cs] = true
+			report.profile_cold_funcs += 1
+		} else if icf_res.canon_func[old_fidx] == old_fidx {
 			func_map[old_fidx] = new_func_idx
 			append(&kept_def_indices, i)
 			new_func_idx += 1
 		}
 	}
-	// Map ICF-folded functions to their canonical representative's new index.
+	// Map ICF-folded hot functions to their canonical representative's new index.
 	for i in 0 ..< len(m.func_types) {
 		old_fidx := m.n_func_imports + u32(i)
-		if rc.live_func[old_fidx] && icf_res.canon_func[old_fidx] != old_fidx {
+		if rc.live_func[old_fidx] && !rc.cold_stub_func[old_fidx] && icf_res.canon_func[old_fidx] != old_fidx {
 			func_map[old_fidx] = func_map[icf_res.canon_func[old_fidx]]
 		}
+	}
+	// Allocate one shared 3-byte `unreachable` stub per distinct canonical signature needed by cold refs.
+	for cs in 0 ..< rc.n_canon_types {
+		if need_cold_trap_sig[cs] {
+			cold_trap_fidx[cs] = new_func_idx
+			new_func_idx += 1
+			report.profile_cold_stubs += 1
+		}
+	}
+	for i in 0 ..< len(m.func_types) {
+		old_fidx := m.n_func_imports + u32(i)
+		if rc.cold_stub_func[old_fidx] {
+			cs := rc.canon_type[m.func_types[i]]
+			func_map[old_fidx] = cold_trap_fidx[cs]
+		}
+	}
+	if opts.has_profile {
+		report.profile_applied = true
+		report.profile_hot_funcs = len(kept_def_indices) + report.icf_folded_funcs
 	}
 
 	kept_tag_defs := make([dynamic]int)
@@ -882,7 +940,7 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		new_func_idx += 1
 		report.used_trap_stub = true
 	}
-	report.kept_funcs = len(kept_def_indices) + (1 if need_trap_stub else 0)
+	report.kept_funcs = len(kept_def_indices) + report.profile_cold_stubs + (1 if need_trap_stub else 0)
 
 	// --- Build new Global index map ---
 	n_total_globals := int(m.n_global_imports) + len(m.globals)
@@ -919,6 +977,8 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	// --- Build new Type index map (prune unused + deduplicate identical structural types) ---
 	type_map := make([]u32, len(m.types))
 	defer delete(type_map)
+	canon_to_new := make([]u32, rc.n_canon_types)
+	defer delete(canon_to_new)
 	new_types := make([dynamic]Func_Type)
 	defer delete(new_types)
 	trap_stub_type_idx: u32 = 0
@@ -927,7 +987,7 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 	{
 		live_canon := make([]bool, rc.n_canon_types)
 		defer delete(live_canon)
-		// Mark canonical types used by kept imports, kept defined tags, kept defined funcs, and kept bodies.
+		// Mark canonical types used by kept imports, kept defined tags, kept defined funcs, cold stubs, and kept bodies.
 		for imp in new_imports {
 			if (imp.kind == .Func || imp.kind == .Tag) && int(imp.type_idx) < len(rc.canon_type) {
 				live_canon[rc.canon_type[imp.type_idx]] = true
@@ -950,9 +1010,12 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 				}
 			}
 		}
+		for cs in 0 ..< rc.n_canon_types {
+			if need_cold_trap_sig[cs] {
+				live_canon[cs] = true
+			}
+		}
 
-		canon_to_new := make([]u32, rc.n_canon_types)
-		defer delete(canon_to_new)
 		canon_rep := make([]int, rc.n_canon_types)
 		defer delete(canon_rep)
 		for i in 0 ..< rc.n_canon_types { canon_rep[i] = -1 }
@@ -1138,6 +1201,16 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		if rerr != .None { return nil, report, rerr }
 		report.kept_code_bytes += len(rewritten)
 		append(&new_codes, rewritten)
+	}
+	for cs in 0 ..< rc.n_canon_types {
+		if !need_cold_trap_sig[cs] { continue }
+		append(&new_func_types, canon_to_new[cs])
+		stub := make([]u8, 3)
+		stub[0] = 0x00 // 0 local decl groups
+		stub[1] = 0x00 // unreachable
+		stub[2] = 0x0B // end
+		report.kept_code_bytes += len(stub)
+		append(&new_codes, stub)
 	}
 	if need_trap_stub {
 		append(&new_func_types, trap_stub_type_idx)
@@ -1352,6 +1425,33 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 				report.live_table_slots += 1
 			}
 			append(&new_elems, nseg)
+		}
+	}
+	// Ensure any cold stub referenced via `ref.func` is declared in an elem segment.
+	if report.profile_cold_stubs > 0 {
+		need_decl := make([]bool, rc.n_canon_types)
+		defer delete(need_decl)
+		any_missing := false
+		for i in 0 ..< len(m.func_types) {
+			old_fidx := m.n_func_imports + u32(i)
+			if rc.cold_stub_func[old_fidx] && rc.ref_func_used[old_fidx] {
+				cs := rc.canon_type[m.func_types[i]]
+				need_decl[cs] = true
+				any_missing = true
+			}
+		}
+		if any_missing {
+			extra_decl := make([dynamic]u32)
+			for cs in 0 ..< rc.n_canon_types {
+				if need_decl[cs] {
+					append(&extra_decl, cold_trap_fidx[cs])
+				}
+			}
+			append(&new_elems, Elem_Segment{
+				flags        = 3,
+				elem_kind    = 0x00,
+				func_indices = extra_decl,
+			})
 		}
 	}
 	out_mod.elems = new_elems

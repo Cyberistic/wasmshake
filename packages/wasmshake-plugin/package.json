@@ -1,6 +1,6 @@
 {
   "name": "wasmshake-plugin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Post-AST-tree-shaking WebAssembly tree-shaker plugin (with bundled zero-install wasmshake.wasm) for Vite, Rollup, Rolldown, and esbuild",
   "license": "MIT",
   "type": "module",
@@ -9,6 +9,7 @@
   "files": [
     "index.mjs",
     "ast-extract.mjs",
+    "split-runtime.mjs",
     "vite.mjs",
     "esbuild.mjs",
     "wasmshake.wasm",
@@ -20,6 +21,10 @@
     ".": {
       "types": "./index.d.ts",
       "import": "./index.mjs"
+    },
+    "./split": {
+      "types": "./index.d.ts",
+      "import": "./split-runtime.mjs"
     },
     "./vite": {
       "types": "./index.d.ts",

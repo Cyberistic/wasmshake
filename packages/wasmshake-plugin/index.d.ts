@@ -34,9 +34,54 @@ export interface WasmshakeReport {
   icfSavedCodeBytes?: number;
   devirtSigs: number;
   devirtSites: number;
+  profileApplied?: boolean;
+  profileHotFuncs?: number;
+  profileColdFuncs?: number;
+  profileColdStubs?: number;
   elapsedMs: number;
   engine?: 'native' | 'wasm';
   prunedImports: PrunedImport[];
+}
+
+export interface WasmshakeTrace {
+  definedFuncs: number;
+  executed_funcs: number[];
+}
+
+export interface InstrumentReport {
+  origBytes: number;
+  outBytes: number;
+  numFuncs: number;
+  maskWords: number;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface SplitReport {
+  origBytes: number;
+  primaryBytes: number;
+  secondaryBytes: number;
+  origFuncs: number;
+  hotFuncs: number;
+  entryColdFuncs: number;
+  secColdFuncs: number;
+  deadFuncs: number;
+  hotExportsForSecondary: number;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface SplitRuntimeStats {
+  secondaryLoaded: boolean;
+  loadCount: number;
+  secondaryCompileMs: number;
+  hasSecondaryInstance: boolean;
+}
+
+export interface SplitInstanceResult {
+  module: WebAssembly.Module;
+  instance: WebAssembly.Instance;
+  getStats(): SplitRuntimeStats;
 }
 
 export interface AstExtractOptions {
@@ -67,6 +112,7 @@ export interface ShakeWasmInProcessOptions {
   stripCustom?: boolean;
   keepImports?: boolean;
   strictExports?: boolean;
+  profile?: WasmshakeTrace | number[] | string;
 }
 
 export interface ShakeWasmInProcessResult {
@@ -117,6 +163,25 @@ export function extractWasmExportsFromAst(code: string, options?: AstExtractOpti
 export function getWasmModuleExports(wasmBytes: Uint8Array): string[];
 export function computeCacheKey(wasmBytes: Uint8Array, exportsList?: string[], flags?: Record<string, unknown>): string;
 export function shakeWasmInProcess(wasmBytes: Uint8Array, options?: ShakeWasmInProcessOptions): ShakeWasmInProcessResult;
+export function instrumentWasmInProcess(wasmBytes: Uint8Array): { bytes: Uint8Array; report: InstrumentReport; engine: 'wasm' };
+export function splitWasmInProcess(
+  wasmBytes: Uint8Array,
+  profile: WasmshakeTrace | number[] | string,
+  options?: Omit<ShakeWasmInProcessOptions, 'profile' | 'icf' | 'devirt' | 'devirtUnchecked' | 'trapStub'>,
+): { primaryBytes: Uint8Array; secondaryBytes: Uint8Array; report: SplitReport; engine: 'wasm' };
+export function extractTraceFromInstance(instance: WebAssembly.Instance): WasmshakeTrace;
+export function resetTraceOnInstance(instance: WebAssembly.Instance): void;
+export function isSplitPrimaryModule(mod: WebAssembly.Module): boolean;
+export function instantiateSplitWasmSync(
+  primarySource: BufferSource | WebAssembly.Module,
+  loadSecondarySource: () => BufferSource | WebAssembly.Module,
+  baseImports?: WebAssembly.Imports,
+): SplitInstanceResult;
+export function instantiateSplitWasm(
+  primarySource: BufferSource | WebAssembly.Module,
+  loadSecondarySource: () => BufferSource | WebAssembly.Module,
+  baseImports?: WebAssembly.Imports,
+): Promise<SplitInstanceResult>;
 export function shakeWasmCached(options: ShakeWasmOptions): ShakeWasmResult;
 export function stripDeadWasmImportStubs(
   code: string,

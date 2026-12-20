@@ -2,7 +2,7 @@
 
 Post-AST-tree-shaking WebAssembly tree-shaker plugin for **Vite**, **Rollup**, **Rolldown**, and **esbuild** — **with a bundled self-hosted `wasmshake.wasm` engine (zero native binary installation required!)**.
 
-Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code, walks the surviving AST with zero regexes and zero hardcoded wrapper maps (including **Class-Method AST Shaking** for `wasm-bindgen` ES6 wrapper classes), extracts the exact Wasm exports actually reachable from your app, runs `wasmshake` (automatically using the native CLI fast-path when available or falling back seamlessly to the bundled 141 KiB self-hosted `wasmshake.wasm` in-process with SHA-256 content-addressable disk caching), and optionally strips dead JS import stubs (`stripDeadImportStubs: true`).
+Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code, walks the surviving AST with zero regexes and zero hardcoded wrapper maps (including **Class-Method AST Shaking** for `wasm-bindgen` ES6 wrapper classes), extracts the exact Wasm exports actually reachable from your app, runs `wasmshake` (automatically using the native CLI fast-path when available or falling back seamlessly to the bundled 222 KiB self-hosted `wasmshake.wasm` in-process with SHA-256 content-addressable disk caching), and optionally strips dead JS import stubs (`stripDeadImportStubs: true`).
 
 ## Install
 
@@ -10,7 +10,7 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 npm install -D wasmshake-plugin
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`144,727 B` raw / `50.2 KiB` gzip-9, byte-for-byte identical output to the native Odin CLI).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`227,701 B` raw / `72.9 KiB` gzip-9, byte-for-byte identical output to the native Odin CLI — including v0.3 `instrument`, `--profile`, and `--on-cold=split`!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -99,6 +99,37 @@ const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
   icf: 'safe',
   stripCustom: true,
 });
+```
+
+## v0.3.0 Highlights: Zero-Source PGO & On-Demand Lazy Module Splitting
+
+- **In-Process Binary Instrumentation (`instrumentWasmInProcess`)** & **Trace Extraction (`extractTraceFromInstance`)**: Instruments any `.wasm` binary with packed `i64` bitmask globals (zero linear-memory collision, works on `onnxruntime-web`, `tfjs-backend-wasm`, `magick-wasm`, `@swc/wasm-web`).
+- **Profile-Guided Shaking (`shakeWasmInProcess(bytes, { profile })`)**: Shrinks `onnxruntime-web` (`14.16 MiB → 4.64 MiB`, **-67.23%** / Brotli-11 **-68.88%**), `@tensorflow/tfjs-backend-wasm` (**-83.04%**), `@imagemagick/magick-wasm` (`14.92 MiB → 3.05 MiB`, **-79.58%**), and `@swc/wasm-web` (`17.73 MiB → 2.97 MiB`, **-83.26%**) with **100% exact output parity**.
+- **True Synchronous Lazy Module Splitting (`splitWasmInProcess` + `wasmshake-plugin/split`)**:
+
+```ts
+import { readFileSync } from 'node:fs';
+import {
+  instrumentWasmInProcess,
+  extractTraceFromInstance,
+  splitWasmInProcess,
+  instantiateSplitWasm,
+} from 'wasmshake-plugin';
+
+// 1. Offline: instrument, run representative workload, capture trace
+const { bytes: instBytes } = instrumentWasmInProcess(readFileSync('./ort-wasm.wasm'));
+// ... run workload on instBytes ...
+const trace = extractTraceFromInstance(instInstance);
+
+// 2. Build: split into tiny primary.wasm + lazy secondary.wasm
+const { primaryBytes, secondaryBytes } = splitWasmInProcess(readFileSync('./ort-wasm.wasm'), trace);
+
+// 3. Runtime: load primary.wasm immediately; secondary.wasm loads ONLY on first cold call!
+const { instance, getStats } = await instantiateSplitWasm(
+  primaryBytes,
+  () => secondaryBytes,
+  baseImports,
+);
 ```
 
 ## v0.2.0 Highlights

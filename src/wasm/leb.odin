@@ -25,6 +25,7 @@ Error :: enum {
 	Invalid_Type,
 	Unexpected_End,
 	Unknown_Export,
+	Invalid_Profile,
 }
 
 Reader :: struct {

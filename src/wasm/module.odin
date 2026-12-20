@@ -209,7 +209,6 @@ read_valtype_slice :: proc(r: ^Reader) -> ([]u8, Error) {
 	return r.data[start:r.pos], .None
 }
 
-@(private="file")
 read_limits :: proc(r: ^Reader) -> (flags: u8, min: u64, max: u64, has_max: bool, err: Error) {
 	flags, err = read_byte(r)
 	if err != .None { return }

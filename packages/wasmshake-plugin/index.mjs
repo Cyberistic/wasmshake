@@ -12,8 +12,22 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { parse as acornParse } from 'acorn';
 import { extractWasmExportsFromAst } from './ast-extract.mjs';
+import {
+  extractTraceFromInstance,
+  resetTraceOnInstance,
+  isSplitPrimaryModule,
+  instantiateSplitWasm,
+  instantiateSplitWasmSync,
+} from './split-runtime.mjs';
 
-export { extractWasmExportsFromAst };
+export {
+  extractWasmExportsFromAst,
+  extractTraceFromInstance,
+  resetTraceOnInstance,
+  isSplitPrimaryModule,
+  instantiateSplitWasm,
+  instantiateSplitWasmSync,
+};
 
 const FLAG_PRUNE_INDIRECT_BY_SIG = 1 << 0;
 const FLAG_CLOSED_TABLES = 1 << 1;
@@ -140,7 +154,16 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
   if (icfMode === 'safe') flags |= FLAG_ICF_SAFE;
   else if (icfMode === 'all') flags |= FLAG_ICF_ALL;
 
-  const rc = ex.ws_shake(inBytes.length, expBuf.length, flags >>> 0);
+  const rc = options.profile
+    ? (() => {
+        const profStr = typeof options.profile === 'string' ? options.profile : JSON.stringify(options.profile);
+        const profBuf = Buffer.from(profStr, 'utf8');
+        const profPtr = ex.ws_alloc_profile(profBuf.length);
+        if (!profPtr) throw new Error('wasmshake.wasm: failed to allocate profile buffer');
+        new Uint8Array(ex.memory.buffer, profPtr, profBuf.length).set(profBuf);
+        return ex.ws_shake_profile(inBytes.length, expBuf.length, profBuf.length, flags >>> 0);
+      })()
+    : ex.ws_shake(inBytes.length, expBuf.length, flags >>> 0);
   if (rc !== 0) {
     throw new Error(`wasmshake.wasm failed with error code ${rc}`);
   }
@@ -161,6 +184,83 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
     prunedImports: report.prunedImports || [],
     engine: 'wasm',
   };
+}
+
+/**
+ * Instrument any `.wasm` binary in-process via bundled `wasmshake.wasm` for profile-guided tree-shaking.
+ */
+export function instrumentWasmInProcess(wasmBytes) {
+  const ex = getWasmEngine();
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const rc = ex.ws_instrument(inBytes.length);
+  if (rc !== 0) throw new Error(`wasmshake.wasm instrument failed with error code ${rc}`);
+
+  const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { bytes: outBytes, report, engine: 'wasm' };
+}
+
+/**
+ * Profile-guided lazy module split (`--on-cold=split`) purely in-process via bundled `wasmshake.wasm`.
+ */
+export function splitWasmInProcess(wasmBytes, profile, options = {}) {
+  const {
+    exportsList = [],
+    pruneIndirectBySig = false,
+    closedTables = false,
+    trimDataZeros = true,
+    gcDataRelocs = false,
+    stripCustom = true,
+    keepImports = false,
+    strictExports = false,
+  } = options;
+
+  const ex = getWasmEngine();
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const sortedExps = exportsList && exportsList.length > 0 ? [...new Set(exportsList)].sort().join(',') : '';
+  const expBuf = Buffer.from(sortedExps, 'utf8');
+  if (expBuf.length > 0) {
+    const expPtr = ex.ws_alloc_exports(expBuf.length);
+    if (!expPtr) throw new Error('wasmshake.wasm: failed to allocate exports buffer');
+    new Uint8Array(ex.memory.buffer, expPtr, expBuf.length).set(expBuf);
+  }
+
+  const profStr = typeof profile === 'string' ? profile : JSON.stringify(profile);
+  const profBuf = Buffer.from(profStr, 'utf8');
+  const profPtr = ex.ws_alloc_profile(profBuf.length);
+  if (!profPtr) throw new Error('wasmshake.wasm: failed to allocate profile buffer');
+  new Uint8Array(ex.memory.buffer, profPtr, profBuf.length).set(profBuf);
+
+  let flags = 0;
+  if (pruneIndirectBySig) flags |= FLAG_PRUNE_INDIRECT_BY_SIG;
+  if (closedTables) flags |= FLAG_CLOSED_TABLES;
+  if (trimDataZeros) flags |= FLAG_TRIM_DATA_ZEROS;
+  if (gcDataRelocs) flags |= FLAG_GC_DATA_RELOCS;
+  if (stripCustom) flags |= FLAG_STRIP_CUSTOM;
+  if (keepImports) flags |= FLAG_KEEP_IMPORTS;
+  if (strictExports) flags |= FLAG_STRICT_EXPORTS;
+
+  const rc = ex.ws_split(inBytes.length, expBuf.length, profBuf.length, flags >>> 0);
+  if (rc !== 0) throw new Error(`wasmshake.wasm split failed with error code ${rc}`);
+
+  const primaryBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
+  const secondaryBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_sec_ptr(), ex.ws_sec_len()));
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { primaryBytes, secondaryBytes, report, engine: 'wasm' };
 }
 
 /**

@@ -115,7 +115,7 @@ compute_icf :: proc(
 
 		for di in 0 ..< len(m.codes) {
 			fidx := m.n_func_imports + u32(di)
-			if !rc.live_func[fidx] || res.canon_func[fidx] != fidx {
+			if !rc.live_func[fidx] || (len(rc.cold_stub_func) > int(fidx) && rc.cold_stub_func[fidx]) || res.canon_func[fidx] != fidx {
 				continue
 			}
 

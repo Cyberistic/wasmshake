@@ -353,7 +353,12 @@ console.log(`Bundled self-hosted wasmshake.wasm: ${fmt(selfWasmBytes.length)} B 
 const rawWasmPath = join(OUT, '../wasmshake_raw.wasm');
 if (existsSync(rawWasmPath)) {
   const boot = shakeWasmInProcess(readFileSync(rawWasmPath), {
-    exportsList: ['memory', 'ws_alloc_in', 'ws_alloc_exports', 'ws_shake', 'ws_out_ptr', 'ws_out_len', 'ws_report_ptr', 'ws_report_len', 'ws_reset'],
+    exportsList: [
+      'memory', 'ws_alloc_in', 'ws_alloc_exports', 'ws_alloc_profile',
+      'ws_shake', 'ws_instrument', 'ws_shake_profile', 'ws_split',
+      'ws_out_ptr', 'ws_out_len', 'ws_sec_ptr', 'ws_sec_len',
+      'ws_report_ptr', 'ws_report_len', 'ws_reset',
+    ],
     pruneIndirectBySig: true,
     trimDataZeros: true,
     icf: 'safe',

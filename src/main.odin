@@ -11,14 +11,18 @@ print_usage :: proc() {
 	fmt.println(`wasmshake — zero-dependency WebAssembly tree-shaker in Odin
 
 Usage:
-  wasmshake inspect <in.wasm> [--top=N] [--per-export]
-  wasmshake bloat   <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
-  wasmshake shake   <in.wasm> -o <out.wasm> [options]
-  wasmshake check   <in.wasm>
+  wasmshake inspect    <in.wasm> [--top=N] [--per-export]
+  wasmshake bloat      <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
+  wasmshake instrument <in.wasm> -o <inst.wasm> [--quiet] [--report-json]
+  wasmshake shake      <in.wasm> -o <out.wasm> [options]
+  wasmshake check      <in.wasm>
 
 Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
   --from-js=<entry.js>      Statically extract required Wasm exports from a JS/TS file
+  --profile=<trace.json>    Profile-guided tree-shaking from an execution trace (from 'wasmshake instrument')
+  --on-cold=trap|split      Cold-function policy for --profile (default: trap; split emits primary + secondary)
+  --split-out=<sec.wasm>    Output path for lazy-loaded secondary module when --on-cold=split
   --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
   --closed-table=<idx>      Treat specific table index as closed (repeatable)
@@ -176,6 +180,95 @@ cmd_check :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_instrument :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: instrument requires <in.wasm> -o <inst.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) {
+				fmt.eprintln("error: -o requires an output path")
+				return 2
+			}
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") {
+			out_path = arg[3:]
+		} else if strings.has_prefix(arg, "--out=") {
+			out_path = arg[6:]
+		} else if arg == "--quiet" {
+			quiet = true
+		} else if arg == "--report-json" {
+			report_json = true
+		} else if !strings.has_prefix(arg, "-") && in_path == "" {
+			in_path = arg
+		} else {
+			fmt.eprintf("error: unknown instrument option: %s\n", arg)
+			return 2
+		}
+		i += 1
+	}
+
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: instrument requires <in.wasm> and -o <inst.wasm>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr)
+		return 1
+	}
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None {
+		fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr)
+		return 1
+	}
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, ierr := wasm.instrument_module(&m)
+	if ierr != .None {
+		fmt.eprintf("error: instrument failed: %v\n", ierr)
+		return 1
+	}
+	defer delete(out_bytes)
+
+	werr := os.write_entire_file(out_path, out_bytes)
+	if werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(
+			`"origBytes":%d,"outBytes":%d,"numFuncs":%d,"maskWords":%d,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_bytes, rep.num_funcs, rep.mask_words, elapsed_ms,
+		)
+		fmt.println("}")
+	} else if !quiet {
+		fmt.printf("wasmshake instrument: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B (+%d B)\n", rep.orig_bytes, rep.out_bytes, rep.out_bytes - rep.orig_bytes)
+		fmt.printf("  Probes:     %d defined functions (%d packed i64 bitmask globals)\n", rep.num_funcs, rep.mask_words)
+		fmt.println("  Exports:    __wasmshake_num_funcs(), __wasmshake_get_mask(word), __wasmshake_reset()")
+	}
+	return 0
+}
+
 cmd_shake :: proc(args: []string) -> int {
 	if len(args) < 1 {
 		fmt.eprintln("error: shake requires <in.wasm> -o <out.wasm>")
@@ -185,6 +278,8 @@ cmd_shake :: proc(args: []string) -> int {
 	in_path := ""
 	out_path := ""
 	from_js_path := ""
+	profile_path := ""
+	split_out_path := ""
 	quiet := false
 	report_json := false
 	opts := wasm.Shake_Options{keep_memory_export = true}
@@ -217,6 +312,14 @@ cmd_shake :: proc(args: []string) -> int {
 			}
 		} else if strings.has_prefix(arg, "--from-js=") {
 			from_js_path = arg[len("--from-js="):]
+		} else if strings.has_prefix(arg, "--profile=") {
+			profile_path = arg[len("--profile="):]
+		} else if arg == "--on-cold=trap" {
+			opts.cold_policy = .Trap
+		} else if arg == "--on-cold=split" {
+			opts.cold_policy = .Split
+		} else if strings.has_prefix(arg, "--split-out=") {
+			split_out_path = arg[len("--split-out="):]
 		} else if arg == "--prune-indirect-by-sig" {
 			opts.prune_indirect_by_sig = true
 		} else if arg == "--closed-tables" {
@@ -304,6 +407,75 @@ cmd_shake :: proc(args: []string) -> int {
 
 	opts.exports = exports_list[:]
 	opts.closed_table_indices = closed_table_list[:]
+
+	profile_hot_mask: []bool
+	defer delete(profile_hot_mask)
+	if profile_path != "" {
+		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
+		if pferr != nil {
+			fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, pferr)
+			return 1
+		}
+		defer delete(pdata)
+		hot_cnt: int
+		pserr: wasm.Error
+		profile_hot_mask, hot_cnt, pserr = wasm.parse_profile_json(pdata, len(m.codes))
+		if pserr != .None {
+			fmt.eprintf("error: invalid profile %s: %v\n", profile_path, pserr)
+			return 1
+		}
+		_ = hot_cnt
+		opts.has_profile = true
+		opts.profile_hot_defs = profile_hot_mask
+	} else if opts.cold_policy == .Split {
+		fmt.eprintln("error: --on-cold=split requires --profile=<trace.json>")
+		return 2
+	}
+
+	if opts.has_profile && opts.cold_policy == .Split {
+		if split_out_path == "" {
+			fmt.eprintln("error: --on-cold=split requires --split-out=<secondary.wasm>")
+			return 2
+		}
+		sout, serr := wasm.split_module(&m, opts)
+		if serr != .None {
+			fmt.eprintf("error: split failed: %v\n", serr)
+			return 1
+		}
+		defer wasm.split_output_destroy(&sout)
+
+		if werr := os.write_entire_file(out_path, sout.primary_bytes); werr != nil {
+			fmt.eprintf("error: failed to write primary %s: %v\n", out_path, werr)
+			return 1
+		}
+		if werr := os.write_entire_file(split_out_path, sout.secondary_bytes); werr != nil {
+			fmt.eprintf("error: failed to write secondary %s: %v\n", split_out_path, werr)
+			return 1
+		}
+		elapsed_ms := time.duration_milliseconds(time.since(t0))
+		srep := sout.report
+		if report_json {
+			fmt.print("{")
+			fmt.printf(
+				`"mode":"split","origBytes":%d,"primaryBytes":%d,"secondaryBytes":%d,"origFuncs":%d,"hotFuncs":%d,"entryColdFuncs":%d,"secColdFuncs":%d,"deadFuncs":%d,"hotExportsForSecondary":%d,"elapsedMs":%.2f`,
+				srep.orig_bytes, srep.primary_bytes, srep.secondary_bytes,
+				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs,
+				srep.dead_funcs, srep.hot_exports_sec, elapsed_ms,
+			)
+			fmt.println("}")
+		} else if !quiet {
+			saved := srep.orig_bytes - srep.primary_bytes
+			pct := 0.0
+			if srep.orig_bytes > 0 { pct = 100.0 * f64(saved) / f64(srep.orig_bytes) }
+			fmt.printf("wasmshake (profile-split): %s -> %s + %s in %.2f ms\n", in_path, out_path, split_out_path, elapsed_ms)
+			fmt.printf("  Primary:    %d B -> %d B (initial saved %d B, -%.2f%%)\n", srep.orig_bytes, srep.primary_bytes, saved, pct)
+			fmt.printf("  Secondary:  %d B (lazy-loaded on first cold call)\n", srep.secondary_bytes)
+			fmt.printf("  Funcs:      %d total -> %d hot, %d entry-cold trampolines, %d secondary cold, %d dead\n",
+				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs, srep.dead_funcs)
+		}
+		return 0
+	}
+
 	out_bytes, rep, serr := wasm.shake_module(&m, opts)
 	if serr != .None {
 		fmt.eprintf("error: shake failed: %v\n", serr)
@@ -331,7 +503,7 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"elapsedMs":%.2f,"prunedImports":[`,
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"elapsedMs":%.2f,"prunedImports":[`,
 			rep.orig_bytes, rep.out_bytes,
 			rep.orig_funcs, rep.kept_funcs,
 			rep.orig_func_imports, rep.kept_func_imports,
@@ -343,7 +515,9 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.orig_data_bytes, rep.kept_data_bytes, rep.data_zero_bytes_trimmed,
 			rep.reloc_table_applied, rep.reloc_dead_data_syms, rep.reloc_zeroed_data_bytes,
 			rep.icf_folded_funcs, rep.icf_saved_code_bytes,
-			rep.devirt_sigs, rep.devirt_sites, elapsed_ms,
+			rep.devirt_sigs, rep.devirt_sites,
+			rep.profile_applied, rep.profile_hot_funcs, rep.profile_cold_funcs, rep.profile_cold_stubs,
+			elapsed_ms,
 		)
 		first := true
 		for imp in m.imports {
@@ -384,6 +558,10 @@ cmd_shake :: proc(args: []string) -> int {
 			fmt.printf("  ICF:        %d identical functions folded (%d code bytes saved)\n",
 				rep.icf_folded_funcs, rep.icf_saved_code_bytes)
 		}
+		if rep.profile_applied {
+			fmt.printf("  Profile:    %d hot funcs kept | %d cold refs collapsed into %d per-sig 3B trap stubs\n",
+				rep.profile_hot_funcs, rep.profile_cold_funcs, rep.profile_cold_stubs)
+		}
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
 				rep.devirt_sigs, rep.devirt_sites)
@@ -405,6 +583,8 @@ main :: proc() {
 		code = cmd_inspect(rest)
 	case "bloat":
 		code = cmd_bloat(rest)
+	case "instrument":
+		code = cmd_instrument(rest)
 	case "shake":
 		code = cmd_shake(rest)
 	case "check":

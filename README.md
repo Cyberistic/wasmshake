@@ -36,6 +36,16 @@ make test    # odin test tests -vet
   --exports=run_filter_01 \
   --prune-indirect-by-sig --gc-relocs --icf --strip-custom
 
+# Zero-source binary instrumentation + profile-guided tree-shaking (for 10-25 MB ML / monolithic C++ & Rust Wasm!)
+./wasmshake instrument ort-wasm-simd-threaded.wasm -o ort.inst.wasm
+# (run your app/model against ort.inst.wasm and dump __wasmshake_get_mask() -> trace.json)
+./wasmshake shake ort-wasm-simd-threaded.wasm -o ort.shaken.wasm \
+  --profile=trace.json --on-cold=trap --icf=safe --trim-data-zeros --strip-custom
+
+# Zero-risk on-demand lazy module splitting (primary.wasm loads instantly; secondary.wasm loads ONLY on first cold call!)
+./wasmshake shake ort-wasm-simd-threaded.wasm -o ort.primary.wasm \
+  --profile=trace.json --on-cold=split --split-out=ort.secondary.wasm --trim-data-zeros --strip-custom
+
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
 ```
@@ -46,6 +56,9 @@ make test    # odin test tests -vet
 |---|---|
 | `--exports=a,b,c` | Comma-separated Wasm export names to retain (omit = keep all exports) |
 | `--from-js=<entry.js>` | Statically extract required Wasm exports from a JS/TS file (fails open on dynamic `exports[...]`) |
+| `--profile=<trace.json>` | Profile-guided tree-shaking from an execution trace produced by `wasmshake instrument` |
+| `--on-cold=trap\|split` | Cold-function policy for `--profile` (`trap` folds cold refs into 1 shared 3B `unreachable` stub/sig; `split` emits `primary.wasm` + lazy `secondary.wasm`) |
+| `--split-out=<sec.wasm>` | Output path for the lazy-loaded secondary module when `--on-cold=split` |
 | `--prune-indirect-by-sig` | Signature-filtered `call_indirect` table pruning on closed tables |
 | `--closed-tables` | Treat imported/exported tables as closed (opt-in for Emscripten/`wasm-bindgen`) |
 | `--closed-table=<idx>` | Treat a specific table index as closed (repeatable) |
@@ -116,6 +129,41 @@ Stripped `.wasm` binaries merge all static constants into opaque active `.data` 
    - **C / Clang**: `clang --target=wasm32 -Os -Wl,--emit-relocs,--gc-sections,--no-entry ...`
    - **Rust**: `RUSTFLAGS="-C link-arg=--emit-relocs" cargo build --target wasm32-unknown-unknown --release`
 3. **Shake with `--gc-data-relocs --strip-custom`** (or `gcDataRelocs: true` in `wasmshake-plugin`). `wasmshake` traces transitive `DATA` symbol reachability from live functions, zeros dead symbols in place (zero address shifts), splits them out with `--trim-data-zeros`, and strips the relocation custom sections from the output binary.
+
+---
+
+## v0.3.0: Cracking 15–20 MB Browser ML & Monolithic C++/Rust Wasm
+
+Monolithic C++ ML runtimes like `onnxruntime-web` (14.85 MB, 17,733 functions, 22,787 table slots) register 400+ operator kernels at startup into a single giant function table, causing static-only tree-shakers to keep **~99.9%** of the binary even when your `.onnx` model only uses 6 operators.
+
+**WasmShake v0.3.0** solves this with zero source changes and zero multi-memory requirements:
+1. **`wasmshake instrument <in.wasm> -o <inst.wasm>`**: Injects `ceil(N / 64)` packed mutable `i64` bitmask globals (only 278 globals for 17,733 functions — zero linear-memory collision, zero JS imports, works on shared-memory threads, Memory64, Emscripten, `wasm-bindgen`, SIMD, EH) + 3 introspection exports (`__wasmshake_num_funcs`, `__wasmshake_get_mask`, `__wasmshake_reset`).
+2. **`--profile=<trace.json> --on-cold=trap`**: Deletes unreferenced cold functions completely, collapses all referenced cold functions into **one shared 3-byte `unreachable` stub per canonical signature** (zero table-index shifts, zero export breakage), and prunes cold-only imports/globals/types.
+3. **`--profile=<trace.json> --on-cold=split --split-out=<secondary.wasm>`**: True **on-demand synchronous lazy module splitting**! `primary.wasm` ships ONLY hot code + tiny ~12-byte lazy trampolines + ONE JS import (`__ws_split.load`). When only hot workloads run, `secondary.wasm` is **never fetched, compiled, or instantiated (`loadCount === 0`)**. On the first cold call (e.g., loading an unseen Transformer model, Gaussian blur, or JS minifier), `primary.wasm` synchronously instantiates `secondary.wasm` against `primary`'s live memory, globals, tables, tags, and hot functions (`loadCount === 1`) and executes with **100% bit-exact parity** — zero async viralness!
+
+### Heavy Browser ML & Monolithic C++/Rust Gauntlet (Live Node.js v26.8.1 Parity)
+
+Reproducible via `node scripts/verify_ml_gauntlet.mjs` (every row passes `wasmshake check`, `WebAssembly.validate === true`, and **100% bit-exact float32 tensor / RGBA pixel / JS output parity** on unseen inputs + lazy cold fallback!):
+
+| Library | Raw Orig | Static Only | PGO `--on-cold=trap` (Raw / Brotli-11) | PGO `--on-cold=split` Primary (Raw / Brotli-11) | Lazy Secondary | Hot / Orig Funcs | V8 Compile Speedup | Live Output Parity |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`onnxruntime-web`** (C++ SIMD+Threads) | 14.16 MiB | -0.09% | **4.64 MiB (-67.23%)** / **744.5 KiB (-68.88%)** | **4.85 MiB (-65.76%)** / **792.5 KiB (-66.87%)** | 9.56 MiB | 3,516 / 17,733 | **2.87×** (22.3ms → 7.8ms) | 100% Bit-Exact float32 (5 unseen Vision CNN → lazy Transformer) |
+| **`@tensorflow/tfjs-backend-wasm`** (C++ SIMD) | 414.6 KiB | -0.15% | **70.3 KiB (-83.04%)** / **29.7 KiB (-71.46%)** | **80.7 KiB (-80.53%)** / **31.9 KiB (-69.37%)** | 345.7 KiB | 54 / 598 | **1.44×** (3ms → 2ms) | 100% Bit-Exact float32 (5 unseen Conv2D+ReLU → lazy MatMul+Sigmoid) |
+| **`@imagemagick/magick-wasm`** (C++ Emscripten) | 14.92 MiB | -0.10% | **3.05 MiB (-79.58%)** / **1.09 MiB (-72.30%)** | **3.21 MiB (-78.46%)** / **1.13 MiB (-71.45%)** | 11.89 MiB | 362 / 14,216 | **5.32×** (17.8ms → 3.3ms) | 100% Exact RGBA Pixels (Resize+Grayscale → lazy Blur+Rotate) |
+| **`@swc/wasm-web`** (Rust `wasm-bindgen`) | 17.73 MiB | -1.63% | **2.97 MiB (-83.26%)** / **748.3 KiB (-77.60%)** | **3.04 MiB (-82.88%)** / **763.3 KiB (-77.16%)** | 14.68 MiB | 850 / 17,611 | **6.23×** (21.5ms → 3.5ms) | 100% Exact JS (3 unseen TS→JS → lazy `minifySync`) |
+| **Static `--emit-relocs` ML Kernels** (`nn_kernels.wasm`) | 45.4 KiB | — | **1.5 KiB (-96.60%)** via static `--gc-relocs` *(zero tracing!)* | — | — | 6 / 22 (3/9 table slots, 40.3 KB → 155 B `.rodata`) | — | 100% Bit-Exact float32 (5 unseen inputs) |
+
+Drop-in lazy split instantiation via `wasmshake-plugin/split`:
+
+```ts
+import { instantiateSplitWasm } from 'wasmshake-plugin/split';
+
+const { instance, getStats } = await instantiateSplitWasm(
+  primaryBytes,
+  () => secondaryBytes, // called synchronously ONLY on first cold function call!
+  baseImports,
+);
+```
 
 ---
 

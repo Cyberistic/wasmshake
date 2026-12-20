@@ -1079,3 +1079,167 @@ test_self_hosted_wasmshake_valid :: proc(t: ^testing.T) {
 		testing.expect_value(t, berr, wasm.Error.None)
 	}
 }
+
+@(test)
+test_instrument_bitmask_and_profile_parser :: proc(t: ^testing.T) {
+	// Build a module with 66 defined functions (spans 2 packed i64 bitmask words, exercising bit 62, 63, and word 1).
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}}) // () -> i32
+	noop_i32 := []u8{0x00, 0x41, 0x07, 0x0B}
+	for i in 0 ..< 66 {
+		append(&m.func_types, 0)
+		append(&m.codes, noop_i32)
+		if i == 0 || i == 63 || i == 65 {
+			append(&m.exports, wasm.Export{name = "f", kind = .Func, index = u32(i)})
+		}
+	}
+	// Make export names unique.
+	m.exports[0].name = "f0"
+	m.exports[1].name = "f63"
+	m.exports[2].name = "f65"
+
+	inst_bytes, rep, err := wasm.instrument_module(&m)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect_value(t, rep.num_funcs, 66)
+	testing.expect_value(t, rep.mask_words, 2)
+
+	mi, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mi)
+	testing.expect_value(t, len(mi.globals), 2)
+	testing.expect_value(t, len(mi.codes), 69) // 66 original + 3 trace exports
+	for body in mi.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	// Profile parser: array & object forms + out-of-range rejection.
+	mask1, cnt1, pe1 := wasm.parse_profile_json(transmute([]u8)string("[0, 63, 65]"), 66)
+	testing.expect_value(t, pe1, wasm.Error.None)
+	defer delete(mask1)
+	testing.expect_value(t, cnt1, 3)
+	testing.expect(t, mask1[0] && mask1[63] && mask1[65] && !mask1[1], "array profile mask mismatch")
+
+	mask2, cnt2, pe2 := wasm.parse_profile_json(transmute([]u8)string(`{"definedFuncs":66,"executed_funcs":[2, 64]}`), 66)
+	testing.expect_value(t, pe2, wasm.Error.None)
+	defer delete(mask2)
+	testing.expect_value(t, cnt2, 2)
+	testing.expect(t, mask2[2] && mask2[64] && !mask2[0], "object profile mask mismatch")
+
+	_, _, pe3 := wasm.parse_profile_json(transmute([]u8)string("[0, 999]"), 66)
+	testing.expect_value(t, pe3, wasm.Error.Invalid_Profile)
+}
+
+@(test)
+test_profile_on_cold_trap_stub_folding :: proc(t: ^testing.T) {
+	// Module:
+	//   f0 (hot, export "run"): if param0 -> call f1 (hot) else call f2 (cold)
+	//   f1 (hot): returns 42
+	//   f2 (cold, referenced by f0): calls f4 (cold helper)
+	//   f3 (cold, same sig as f2, in open exported table): calls f4 (cold helper)
+	//   f4 (cold helper, ONLY called by f2/f3 -> MUST be deleted completely!)
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}}) // t0: (i32)->(i32)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}})       // t1: ()->(i32)
+	append(&m.func_types, 0, 1, 1, 1, 1)
+
+	b0 := []u8{0x00, 0x20, 0x00, 0x04, 0x7F, 0x10, 0x01, 0x05, 0x10, 0x02, 0x0B, 0x0B}
+	b1 := []u8{0x00, 0x41, 42, 0x0B}
+	b2 := []u8{0x00, 0x10, 0x04, 0x0B}
+	b3 := []u8{0x00, 0x10, 0x04, 0x0B}
+	b4 := []u8{0x00, 0x41, 99, 0x0B}
+	append(&m.codes, b0, b1, b2, b3, b4)
+
+	// Open exported table holding f1, f2, f3
+	append(&m.tables, wasm.Table_Def{reftype = []u8{0x70}, flags = 0x01, min = 3, max = 3, has_max = true, raw = []u8{0x70, 0x01, 0x03, 0x03}})
+	eseg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x41, 0x00, 0x0B}}
+	append(&eseg.func_indices, 1, 2, 3)
+	append(&m.elems, eseg)
+	append(&m.exports, wasm.Export{name = "run", kind = .Func, index = 0})
+	append(&m.exports, wasm.Export{name = "tbl", kind = .Table, index = 0})
+
+	hot := []bool{true, true, false, false, false}
+	opts := wasm.Shake_Options{
+		has_profile      = true,
+		profile_hot_defs = hot,
+		cold_policy      = .Trap,
+	}
+	out_bytes, rep, serr := wasm.shake_module(&m, opts)
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(out_bytes)
+
+	testing.expect(t, rep.profile_applied, "expected profile_applied")
+	testing.expect_value(t, rep.profile_hot_funcs, 2)
+	testing.expect_value(t, rep.profile_cold_funcs, 2) // f2 & f3 referenced-cold; f4 deleted completely!
+	testing.expect_value(t, rep.profile_cold_stubs, 1) // f2 & f3 share 1 per-sig 3B stub!
+	testing.expect_value(t, rep.kept_funcs, 3)         // f0, f1, 1 shared stub
+
+	mo, perr := wasm.parse_module(out_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mo)
+	testing.expect_value(t, len(mo.codes), 3)
+	// Table slots 1 and 2 must both point to the shared trap stub (index 2).
+	testing.expect_value(t, mo.elems[0].func_indices[0], u32(1))
+	testing.expect_value(t, mo.elems[0].func_indices[1], u32(2))
+	testing.expect_value(t, mo.elems[0].func_indices[2], u32(2))
+}
+
+@(test)
+test_profile_on_cold_split_primary_secondary :: proc(t: ^testing.T) {
+	// Module with 1 memory, 1 mutable global, 1 table, hot f0/f1, cold f2 -> cold helper f3 -> hot f1.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}}) // t0: (i32)->(i32)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}})       // t1: ()->(i32)
+	append(&m.func_types, 0, 1, 1, 1)
+
+	b0 := []u8{0x00, 0x20, 0x00, 0x04, 0x7F, 0x10, 0x01, 0x05, 0x10, 0x02, 0x0B, 0x0B}
+	b1 := []u8{0x00, 0x23, 0x00, 0x41, 0x01, 0x6A, 0x0B} // global.get 0 + 1
+	b2 := []u8{0x00, 0x10, 0x03, 0x0B}                   // call f3 (cold helper)
+	b3 := []u8{0x00, 0x10, 0x01, 0x41, 0x0A, 0x6A, 0x0B} // call f1 (hot!) + 10
+	append(&m.codes, b0, b1, b2, b3)
+
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01} // 1 memory min=1
+	append(&m.globals, wasm.Global_Def{valtype = []u8{0x7F}, mutable = 1, init_expr = []u8{0x41, 0x05, 0x0B}})
+	append(&m.exports, wasm.Export{name = "run", kind = .Func, index = 0})
+	append(&m.exports, wasm.Export{name = "memory", kind = .Memory, index = 0})
+
+	hot := []bool{true, true, false, false}
+	opts := wasm.Shake_Options{
+		has_profile      = true,
+		profile_hot_defs = hot,
+		cold_policy      = .Split,
+	}
+	sout, serr := wasm.split_module(&m, opts)
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer wasm.split_output_destroy(&sout)
+
+	testing.expect_value(t, sout.report.hot_funcs, 2)
+	testing.expect_value(t, sout.report.entry_cold_funcs, 1) // f2 only
+	testing.expect_value(t, sout.report.sec_cold_funcs, 2)   // f2 + f3
+	testing.expect_value(t, sout.report.hot_exports_sec, 1)  // f1 exported for secondary
+
+	pm, perr := wasm.parse_module(sout.primary_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&pm)
+	for body in pm.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	sm, smerr := wasm.parse_module(sout.secondary_bytes)
+	testing.expect_value(t, smerr, wasm.Error.None)
+	defer wasm.module_destroy(&sm)
+	testing.expect(t, sm.has_start, "secondary must have start function to flip __ws_loaded")
+	for body in sm.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}

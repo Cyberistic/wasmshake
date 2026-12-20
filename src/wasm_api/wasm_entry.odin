@@ -25,10 +25,12 @@ FLAG_ICF_SAFE              :: u32(1 << 9)
 FLAG_ICF_ALL               :: u32(1 << 10)
 FLAG_STRICT_EXPORTS        :: u32(1 << 11)
 
-g_in_buf:  []u8
-g_exp_buf: []u8
-g_out_buf: []u8
-g_rep_buf: [dynamic]u8
+g_in_buf:   []u8
+g_exp_buf:  []u8
+g_prof_buf: []u8
+g_out_buf:  []u8
+g_sec_buf:  []u8
+g_rep_buf:  [dynamic]u8
 
 @(export)
 ws_alloc_in :: proc "c" (size: i32) -> ^u8 {
@@ -53,6 +55,17 @@ ws_alloc_exports :: proc "c" (size: i32) -> ^u8 {
 }
 
 @(export)
+ws_alloc_profile :: proc "c" (size: i32) -> ^u8 {
+	context = runtime.default_context()
+	if size <= 0 { return nil }
+	if len(g_prof_buf) < int(size) {
+		if len(g_prof_buf) > 0 { delete(g_prof_buf) }
+		g_prof_buf = make([]u8, int(size))
+	}
+	return &g_prof_buf[0]
+}
+
+@(export)
 ws_out_ptr :: proc "c" () -> ^u8 {
 	if len(g_out_buf) == 0 { return nil }
 	return &g_out_buf[0]
@@ -61,6 +74,17 @@ ws_out_ptr :: proc "c" () -> ^u8 {
 @(export)
 ws_out_len :: proc "c" () -> i32 {
 	return i32(len(g_out_buf))
+}
+
+@(export)
+ws_sec_ptr :: proc "c" () -> ^u8 {
+	if len(g_sec_buf) == 0 { return nil }
+	return &g_sec_buf[0]
+}
+
+@(export)
+ws_sec_len :: proc "c" () -> i32 {
+	return i32(len(g_sec_buf))
 }
 
 @(export)
@@ -77,9 +101,11 @@ ws_report_len :: proc "c" () -> i32 {
 @(export)
 ws_reset :: proc "c" () {
 	context = runtime.default_context()
-	if len(g_in_buf) > 0  { delete(g_in_buf);  g_in_buf  = nil }
-	if len(g_exp_buf) > 0 { delete(g_exp_buf); g_exp_buf = nil }
-	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	if len(g_in_buf) > 0   { delete(g_in_buf);   g_in_buf   = nil }
+	if len(g_exp_buf) > 0  { delete(g_exp_buf);  g_exp_buf  = nil }
+	if len(g_prof_buf) > 0 { delete(g_prof_buf); g_prof_buf = nil }
+	if len(g_out_buf) > 0  { delete(g_out_buf);  g_out_buf  = nil }
+	if len(g_sec_buf) > 0  { delete(g_sec_buf);  g_sec_buf  = nil }
 	delete(g_rep_buf)
 	g_rep_buf = nil
 	free_all(context.temp_allocator)
@@ -252,6 +278,10 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 	append_kv_int(&g_rep_buf, "icfSavedCodeBytes", rep.icf_saved_code_bytes)
 	append_kv_int(&g_rep_buf, "devirtSigs", rep.devirt_sigs)
 	append_kv_int(&g_rep_buf, "devirtSites", rep.devirt_sites)
+	append_kv_bool(&g_rep_buf, "profileApplied", rep.profile_applied)
+	append_kv_int(&g_rep_buf, "profileHotFuncs", rep.profile_hot_funcs)
+	append_kv_int(&g_rep_buf, "profileColdFuncs", rep.profile_cold_funcs)
+	append_kv_int(&g_rep_buf, "profileColdStubs", rep.profile_cold_stubs)
 	append_str(&g_rep_buf, `,"prunedImports":[`)
 
 	first_imp := true
@@ -277,5 +307,166 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 		}
 	}
 	append_str(&g_rep_buf, "]}")
+	return 0
+}
+
+@(export)
+ws_instrument :: proc "c" (in_len: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, ierr := wasm.instrument_module(&m)
+	if ierr != .None { return -i32(ierr) - 100 }
+	g_out_buf = out_bytes
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
+	append_kv_int(&g_rep_buf, "numFuncs", rep.num_funcs)
+	append_kv_int(&g_rep_buf, "maskWords", rep.mask_words)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+	if profile_len <= 0 || int(profile_len) > len(g_prof_buf) { return -2 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	hot_mask, _, pserr := wasm.parse_profile_json(g_prof_buf[:int(profile_len)], len(m.codes))
+	if pserr != .None { return -i32(pserr) - 50 }
+	defer delete(hot_mask)
+
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+	if exports_len > 0 && int(exports_len) <= len(g_exp_buf) {
+		raw := string(g_exp_buf[:int(exports_len)])
+		for part in strings.split_iterator(&raw, ",") {
+			t := strings.trim_space(part)
+			if len(t) > 0 { append(&exports_list, t) }
+		}
+	}
+
+	icf_mode := wasm.Icf_Mode.None
+	if (flags & FLAG_ICF_ALL) != 0 {
+		icf_mode = .All
+	} else if (flags & FLAG_ICF_SAFE) != 0 {
+		icf_mode = .Safe
+	}
+
+	opts := wasm.Shake_Options{
+		exports               = exports_list[:],
+		prune_indirect_by_sig = (flags & FLAG_PRUNE_INDIRECT_BY_SIG) != 0,
+		closed_tables         = (flags & FLAG_CLOSED_TABLES) != 0,
+		trim_data_zeros       = (flags & FLAG_TRIM_DATA_ZEROS) != 0,
+		gc_data_relocs        = (flags & FLAG_GC_DATA_RELOCS) != 0,
+		icf_mode              = icf_mode,
+		devirt                = (flags & FLAG_DEVIRT) != 0,
+		devirt_unchecked      = (flags & FLAG_DEVIRT_UNCHECKED) != 0,
+		use_trap_stub         = (flags & FLAG_TRAP_STUB) != 0,
+		strip_custom          = (flags & FLAG_STRIP_CUSTOM) != 0,
+		keep_imports          = (flags & FLAG_KEEP_IMPORTS) != 0,
+		keep_memory_export    = true,
+		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
+		has_profile           = true,
+		profile_hot_defs      = hot_mask,
+		cold_policy           = .Trap,
+	}
+
+	out_bytes, rep, serr := wasm.shake_module(&m, opts)
+	if serr != .None { return -i32(serr) - 100 }
+	g_out_buf = out_bytes
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
+	append_kv_int(&g_rep_buf, "origFuncs", rep.orig_funcs)
+	append_kv_int(&g_rep_buf, "keptFuncs", rep.kept_funcs)
+	append_kv_bool(&g_rep_buf, "profileApplied", rep.profile_applied)
+	append_kv_int(&g_rep_buf, "profileHotFuncs", rep.profile_hot_funcs)
+	append_kv_int(&g_rep_buf, "profileColdFuncs", rep.profile_cold_funcs)
+	append_kv_int(&g_rep_buf, "profileColdStubs", rep.profile_cold_stubs)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	if len(g_sec_buf) > 0 { delete(g_sec_buf); g_sec_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+	if profile_len <= 0 || int(profile_len) > len(g_prof_buf) { return -2 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	hot_mask, _, pserr := wasm.parse_profile_json(g_prof_buf[:int(profile_len)], len(m.codes))
+	if pserr != .None { return -i32(pserr) - 50 }
+	defer delete(hot_mask)
+
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+	if exports_len > 0 && int(exports_len) <= len(g_exp_buf) {
+		raw := string(g_exp_buf[:int(exports_len)])
+		for part in strings.split_iterator(&raw, ",") {
+			t := strings.trim_space(part)
+			if len(t) > 0 { append(&exports_list, t) }
+		}
+	}
+
+	opts := wasm.Shake_Options{
+		exports               = exports_list[:],
+		prune_indirect_by_sig = (flags & FLAG_PRUNE_INDIRECT_BY_SIG) != 0,
+		closed_tables         = (flags & FLAG_CLOSED_TABLES) != 0,
+		trim_data_zeros       = (flags & FLAG_TRIM_DATA_ZEROS) != 0,
+		gc_data_relocs        = (flags & FLAG_GC_DATA_RELOCS) != 0,
+		strip_custom          = (flags & FLAG_STRIP_CUSTOM) != 0,
+		keep_imports          = (flags & FLAG_KEEP_IMPORTS) != 0,
+		keep_memory_export    = true,
+		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
+		has_profile           = true,
+		profile_hot_defs      = hot_mask,
+		cold_policy           = .Split,
+	}
+
+	sout, serr := wasm.split_module(&m, opts)
+	if serr != .None { return -i32(serr) - 100 }
+	g_out_buf = sout.primary_bytes
+	g_sec_buf = sout.secondary_bytes
+
+	srep := sout.report
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", srep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "primaryBytes", srep.primary_bytes)
+	append_kv_int(&g_rep_buf, "secondaryBytes", srep.secondary_bytes)
+	append_kv_int(&g_rep_buf, "origFuncs", srep.orig_funcs)
+	append_kv_int(&g_rep_buf, "hotFuncs", srep.hot_funcs)
+	append_kv_int(&g_rep_buf, "entryColdFuncs", srep.entry_cold_funcs)
+	append_kv_int(&g_rep_buf, "secColdFuncs", srep.sec_cold_funcs)
+	append_kv_int(&g_rep_buf, "deadFuncs", srep.dead_funcs)
+	append_kv_int(&g_rep_buf, "hotExportsForSecondary", srep.hot_exports_sec)
+	append(&g_rep_buf, '}')
 	return 0
 }
