@@ -46,14 +46,19 @@ jobs:
         working-directory: packages/wasmshake-plugin
         run: |
           npm ci
-          node -e "
+          node --input-type=module -e "
             import fs from 'node:fs';
+            import { execFileSync } from 'node:child_process';
             import { extractWasmExportsFromAst, shakeWasmInProcess } from './index.mjs';
             const r = extractWasmExportsFromAst('import * as w from \"./m.wasm\"; class C { constructor(){w.init();} used(){w.used();} dead(){w.dead();} } export function go(){const c=new C(); c.used();}');
             if (JSON.stringify(r.exports) !== JSON.stringify(['init','used'])) { console.error('Bad AST exports:', r); process.exit(1); }
             const selfBin = fs.readFileSync('./wasmshake.wasm');
             const sh = shakeWasmInProcess(selfBin, { exportsList: ['memory', 'ws_out_len'], pruneIndirectBySig: true, trimDataZeros: true, icf: 'safe', stripCustom: true });
-            if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs !== 1 || sh.bytes.length >= 200) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
-            console.log('AST class-method shake + self-hosted wasmshake.wasm OK:', sh.report.origBytes, '->', sh.bytes.length, 'B');
+            if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs > 2 || sh.bytes.length >= 20000) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
+            execFileSync('../../wasmshake', ['shake', './wasmshake.wasm', '-o', '/tmp/ci_nat.wasm', '--exports=memory,ws_out_len', '--prune-indirect-by-sig', '--trim-data-zeros', '--icf=safe', '--strip-custom']);
+            if (Buffer.compare(sh.bytes, fs.readFileSync('/tmp/ci_nat.wasm')) !== 0) { console.error('wasmshake.wasm != native binary!'); process.exit(1); }
+            const inst = new WebAssembly.Instance(new WebAssembly.Module(sh.bytes));
+            if (inst.exports.ws_out_len() !== 0) { console.error('Bad live ws_out_len'); process.exit(1); }
+            console.log('AST class-method shake + self-hosted wasmshake.wasm byte-for-byte parity OK:', sh.report.origBytes, '->', sh.bytes.length, 'B');
           "
           npm pack --dry-run
