@@ -2,7 +2,7 @@
 
 Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a **production-hardened, zero-Docker Cloudflare Workers Free-Tier** Edge Image Transformer powered by **WasmShake v0.10.0**.
 
-- **Deployable 5-codec bundle**: **`742.8 KiB` gzipped** (`591.5 KiB` brotli) — **72.5%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**281.2 KiB headroom**, including a full shaken libaom AVIF encoder + MozJPEG + LibWebP + Apple HEIC/H.265 + Photon!)
+- **Deployable 5-codec bundle**: **`727.3 KiB` gzipped** (`581.6 KiB` brotli) — **71.0%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**296.7 KiB headroom**, including a full shaken libaom AVIF encoder + MozJPEG + Wasm SIMD128 LibWebP + Apple HEIC/H.265 + Photon!)
 - **Peak Wasm linear RAM**: **`103.38 MiB` / `128 MiB`** across **ALL 5 codecs simultaneously**, even after live-transforming a real **4000×3000 (12 MP) JPEG** + **2048×1536 tiled Apple `.heic`**!
 - **Inputs**: PNG, **12 MP JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `82 ms` / `47.4 MiB` RAM), WebP, and **tiled Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
 - **Outputs**: **AVIF** (real libaom AV1 via shaken `@jsquash/avif`!), **WebP**, **PNG**, and **JPEG** (`quality=1..100`)
@@ -21,20 +21,25 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
 
 | Asset | Original Raw | Shaken Raw | Shaken Gzip | Shaken Brotli | Role |
 |---|---:|---:|---:|---:|---|
-| `worker.mjs` (bundled + minified) | — | 168.2 KiB | 56.7 KiB | 44.4 KiB | Worker + EXIF + fit + HMAC + ThumbHash + vendor glue |
-| `wasm/photon.wasm` | 1,837.5 KiB | 299.6 KiB | 122.1 KiB | 99.8 KiB | PNG + WebP decode, PNG + JPEG encode |
+| `worker.mjs` (bundled + minified) | — | 168.7 KiB | 56.9 KiB | 44.8 KiB | Worker + EXIF + SWAR resize + fit + HMAC + ThumbHash + vendor glue |
+| `wasm/photon.wasm` | 1,837.5 KiB | 267.9 KiB | 109.6 KiB | 89.0 KiB | PNG (RGB/RGBA/Gray/Palette, all 5 filters) + WebP decode, PNG + JPEG encode |
 | `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 63.1 KiB | 24.1 KiB | 20.6 KiB | 12 MP MozJPEG decode (47 MiB RAM vs Photon's 171 MiB!) |
-| `wasm/webp_enc.wasm` | 274.7 KiB | 137.3 KiB | 55.8 KiB | 45.0 KiB | Lossy LibWebP encoder |
-| `wasm/libheif.wasm` | 1,422.7 KiB | 426.3 KiB | 157.2 KiB | 124.1 KiB | Apple `.heic` / H.265 HEVC decoder (incl. tiled 2048×1536) |
-| `wasm/avif_enc.wasm` | 3,404.2 KiB | 899.6 KiB | 327.0 KiB | 257.7 KiB | Real libaom AV1 / AVIF encoder (`1,099.1 KiB` gz unshaken!) |
-| **TOTAL DEPLOYABLE WORKER** | **7,101.7 KiB** (Wasm) | **1,994.1 KiB** | **742.8 KiB** | **591.5 KiB** | **72.5% of 1,024 KiB CF Free-Tier cap (281.2 KiB headroom!)** |
+| `wasm/webp_enc.wasm` | 337.5 KiB | 216.8 KiB | 88.2 KiB | 73.2 KiB | Wasm SIMD128 Lossy LibWebP encoder (`method=1`, 4× faster than scalar `method=4`) |
+| `wasm/libheif.wasm` | 1,422.7 KiB | 426.3 KiB | 157.2 KiB | 124.1 KiB | Apple `.heic` / H.265 HEVC decoder (incl. tiled 2048×1536 & 12 MP) |
+| `wasm/avif_enc.wasm` | 3,404.2 KiB | 822.7 KiB | 291.4 KiB | 230.0 KiB | Real libaom AV1 / AVIF encoder (`speed=9`, `1,099.1 KiB` gz unshaken!) |
+| **TOTAL DEPLOYABLE WORKER** | **7,164.5 KiB** (Wasm) | **1,965.5 KiB** | **727.3 KiB** | **581.6 KiB** | **71.0% of 1,024 KiB CF Free-Tier cap (296.7 KiB headroom!)** |
 
-## Live High-Res Photo Benchmarks (Strict `workerd` Lockdown Sandbox)
+## Live Multi-Size Benchmarks (Strict `workerd` Lockdown Sandbox, Warm Medians)
 
-| Input Photo | Operation | Output | Wall Latency | Peak Linear RAM (Cumulative) |
+| Input Photo | Operation | Output | Warm Latency | Peak Linear RAM |
 |---|---|---|---:|---:|
-| **4000×3000 (12 MP) JPEG** (`689.0 KiB`) | `?width=800&quality=80&thumbhash=1` → WebP | `800×600` WebP (`49.3 KiB`) + valid ThumbHash | **196.7 ms** | **100.13 MiB / 128 MiB** |
-| **2048×1536 Tiled Apple `.heic`** (`39.5 KiB`) | `?width=800&quality=80&thumbhash=1` → WebP | `800×600` WebP (`4.4 KiB`) + valid ThumbHash | **155.1 ms** | **103.38 MiB / 128 MiB** |
+| **256×192 JPEG / PNG** | `→ 128×96 WebP` | `3.5–3.6 KiB` | **2.6 ms** | **18.4–32.1 MiB** |
+| **640×480 JPEG** | `→ 320×240 WebP` | `17.6 KiB` | **10.0 ms** | **32.1 MiB** |
+| **1280×720 JPEG / PNG** | `→ 640×360 WebP (+ ThumbHash)` | `51.4 KiB` | **26.3 ms** (`+0.5 ms` ThumbHash) | **30.4–32.1 MiB** |
+| **1280×720 JPEG** | `→ 640×360 AVIF` | `71.5 KiB` | **45.0 ms** | **32.1 MiB** |
+| **1920×1080 JPEG / PNG** | `→ 800×450 WebP` | `48.0–53.1 KiB` | **48.8–53.3 ms** | **32.1–45.6 MiB** |
+| **4000×3000 (12 MP) JPEG** (`689 KiB`) | `→ 800×600 WebP + ThumbHash` | `53.5 KiB` | **124.5 ms** | **100.13 MiB / 128 MiB** |
+| **2048×1536 Tiled Apple `.heic`** (`39.5 KiB`) | `→ 800×600 WebP + ThumbHash` | `4.2 KiB` | **89.3 ms** | **103.38 MiB / 128 MiB** |
 
 ## Quickstart
 

@@ -45,10 +45,11 @@ function makeGradientRgba(w, h) {
   return rgba;
 }
 
-function makePatternRgba(w, h, mode) {
+function makePatternRgba(w, h, mode, withAlpha = false) {
   const a = new Uint8Array(w * h * 4);
   let s = (1234567 + w * 31 + h) >>> 0;
   for (let y = 0; y < h; y++) {
+    const ny = ((y * 255) / h) | 0;
     for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4;
       if (mode === 0) {
@@ -57,14 +58,90 @@ function makePatternRgba(w, h, mode) {
         a[i + 2] = ((x ^ y) * 3 + 64) & 255;
       } else if (mode === 1) {
         a[i] = 180; a[i + 1] = 180; a[i + 2] = 180;
-      } else {
+      } else if (mode === 2) {
         s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
         a[i] = (s >>> 24) & 255; a[i + 1] = (s >>> 16) & 255; a[i + 2] = (s >>> 8) & 255;
+      } else {
+        // Rich gradient + deterministic texture (exercises multi-block DCT / intra prediction / deflate)
+        const nx = ((x * 255) / w) | 0;
+        const tex = ((x * 37 ^ y * 53) + ((x >> 3) * (y >> 3))) & 63;
+        a[i] = (nx + tex) & 255;
+        a[i + 1] = (ny + (tex >> 1)) & 255;
+        a[i + 2] = (((nx ^ ny) + tex * 2) & 255);
       }
-      a[i + 3] = 255;
+      a[i + 3] = withAlpha ? (((x + y * 3) * 7) & 255) : 255;
     }
   }
   return a;
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+  return (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+}
+
+function makePngCustom(w, h, { colorType = 2, zlibLevel = 1, allFilters = false, multiIdat = false, mode = 3 } = {}) {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = colorType;
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const rgba = makePatternRgba(w, h, mode, colorType === 6 || colorType === 4);
+  const rowBytes = w * bpp;
+  const raw = Buffer.alloc((1 + rowBytes) * h);
+  let prev = Buffer.alloc(rowBytes);
+  const cur = Buffer.alloc(rowBytes);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const si = (y * w + x) * 4;
+      const di = x * bpp;
+      if (colorType === 2) {
+        cur[di] = rgba[si]; cur[di + 1] = rgba[si + 1]; cur[di + 2] = rgba[si + 2];
+      } else if (colorType === 6) {
+        cur[di] = rgba[si]; cur[di + 1] = rgba[si + 1]; cur[di + 2] = rgba[si + 2]; cur[di + 3] = rgba[si + 3];
+      } else if (colorType === 0) {
+        cur[di] = rgba[si];
+      } else if (colorType === 4) {
+        cur[di] = rgba[si]; cur[di + 1] = rgba[si + 3];
+      } else {
+        cur[di] = (x + y) & 15;
+      }
+    }
+    const ftype = allFilters ? (y % 5) : 0;
+    const outOff = y * (1 + rowBytes);
+    raw[outOff] = ftype;
+    for (let i = 0; i < rowBytes; i++) {
+      const a = i >= bpp ? cur[i - bpp] : 0;
+      const b = prev[i];
+      const c = i >= bpp ? prev[i - bpp] : 0;
+      let v = cur[i];
+      if (ftype === 1) v = (v - a) & 255;
+      else if (ftype === 2) v = (v - b) & 255;
+      else if (ftype === 3) v = (v - ((a + b) >> 1)) & 255;
+      else if (ftype === 4) v = (v - paethPredictor(a, b, c)) & 255;
+      raw[outOff + 1 + i] = v;
+    }
+    prev = Buffer.from(cur);
+  }
+  const chunks = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr)];
+  if (colorType === 3) {
+    const plte = Buffer.alloc(16 * 3);
+    const trns = Buffer.alloc(16);
+    for (let k = 0; k < 16; k++) {
+      plte[k * 3] = k * 17; plte[k * 3 + 1] = (255 - k * 15) & 255; plte[k * 3 + 2] = (k * 31) & 255;
+      trns[k] = k === 0 ? 0 : 255;
+    }
+    chunks.push(pngChunk('PLTE', plte), pngChunk('tRNS', trns));
+  }
+  const comp = zlib.deflateSync(raw, { level: zlibLevel });
+  if (multiIdat && comp.length > 64) {
+    const mid = comp.length >> 1;
+    chunks.push(pngChunk('IDAT', comp.subarray(0, mid)), pngChunk('IDAT', comp.subarray(mid)));
+  } else {
+    chunks.push(pngChunk('IDAT', comp));
+  }
+  chunks.push(pngChunk('IEND', Buffer.alloc(0)));
+  return Buffer.concat(chunks);
 }
 
 function crc32(buf) {
@@ -167,12 +244,12 @@ const png2kRichPath = path.join(TMP, 'photo_2k_rich.png');
   execFileSync('sips', ['-s', 'format', 'heic', '-s', 'formatOptions', '80', png2kRichPath, '--out', heic2kRichFixture], { stdio: 'pipe' });
 }
 
-const webpEncOrigPath = path.join(ROOT, 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc.wasm');
-const webpEncJsOrig = path.join(ROOT, 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc.js');
+const webpEncOrigPath = path.join(ROOT, 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc_simd.wasm');
+const webpEncJsOrig = path.join(ROOT, 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc_simd.js');
 const webpFactoryOrig = (await import(webpEncJsOrig)).default;
 const webpEncOrig = await webpFactoryOrig({ wasmBinary: fs.readFileSync(webpEncOrigPath) });
 const WEBP_OPTS = {
-  quality: 80, target_size: 0, target_PSNR: 0, method: 4, sns_strength: 50,
+  quality: 80, target_size: 0, target_PSNR: 0, method: 1, sns_strength: 50,
   filter_strength: 60, filter_sharpness: 0, filter_type: 1, partitions: 0, segments: 4,
   pass: 1, show_compressed: 0, preprocessing: 0, autofilter: 0, partition_limit: 0,
   alpha_compression: 1, alpha_filtering: 1, alpha_quality: 100, lossless: 0, exact: 0,
@@ -181,6 +258,28 @@ const WEBP_OPTS = {
 };
 const webpBytes = webpEncOrig.encode(srcRgba, 64, 48, WEBP_OPTS);
 fs.writeFileSync(webpFixture, webpBytes);
+// Additional multi-size & diverse WebP fixtures (VP8 multi-partition HD + noise + alpha + VP8L lossless)
+const webpCorpus = [
+  webpBytes,
+  webpEncOrig.encode(makePatternRgba(64, 48, 1), 64, 48, WEBP_OPTS),
+  webpEncOrig.encode(makePatternRgba(64, 48, 2), 64, 48, { ...WEBP_OPTS, quality: 95 }),
+  webpEncOrig.encode(makePatternRgba(256, 192, 3), 256, 192, { ...WEBP_OPTS, quality: 40 }),
+  webpEncOrig.encode(makePatternRgba(256, 192, 3, true), 256, 192, WEBP_OPTS),
+  webpEncOrig.encode(makePatternRgba(640, 480, 2), 640, 480, WEBP_OPTS),
+  webpEncOrig.encode(makePatternRgba(1280, 720, 3), 1280, 720, WEBP_OPTS),
+  webpEncOrig.encode(makePatternRgba(64, 48, 3, true), 64, 48, { ...WEBP_OPTS, lossless: 1 }),
+  webpEncOrig.encode(makePatternRgba(256, 192, 3), 256, 192, { ...WEBP_OPTS, lossless: 1 }),
+];
+// Multi-size textured HD JPEG + PNG fixtures
+const pngHdTextured = makePngCustom(1280, 720, { colorType: 2, zlibLevel: 1, mode: 3 });
+const pngHdPath = path.join(TMP, 'photo_hd.png');
+const jpgHdPath = path.join(TMP, 'photo_hd.jpg');
+const pngSipsPath = path.join(TMP, 'photo_sips.png');
+fs.writeFileSync(pngHdPath, pngHdTextured);
+execFileSync('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '80', pngHdPath, '--out', jpgHdPath], { stdio: 'pipe' });
+execFileSync('sips', ['-s', 'format', 'png', jpgHdPath, '--out', pngSipsPath], { stdio: 'pipe' });
+const jpgHdBytes = fs.readFileSync(jpgHdPath);
+const pngSipsBytes = fs.readFileSync(pngSipsPath);
 const jpgBytes = fs.readFileSync(jpgFixture);
 const jpg12mpBytes = fs.readFileSync(jpg12mpFixture);
 const heicBytes = fs.readFileSync(heicFixture);
@@ -218,33 +317,30 @@ execFileSync(BIN, ['instrument', photonOrigPath, '-o', photonInstPath, '--trace-
   new Function('require', 'module', 'exports', '__filename', '__dirname', jsCode)(customReq, mod, mod.exports, path.join(photonDir, 'photon_rs.js'), photonDir);
   WebAssembly.Instance = OrigInstance;
   const ph = mod.exports;
-  for (const buf of [pngBytes, jpgBytes, webpBytes]) {
-    for (const [tw, th] of [[32, 24], [48, 36], [64, 48]]) {
-      const img = ph.PhotonImage.new_from_byteslice(new Uint8Array(buf));
-      img.get_width();
-      img.get_height();
-      const r = ph.resize(img, tw, th, ph.SamplingFilter.Lanczos3);
-      r.get_width();
-      r.get_height();
-      r.get_raw_pixels();
-      r.get_bytes();
-      r.get_bytes_jpeg(80);
-      r.free();
-      img.free();
-    }
+  // 1a. Decode diverse PNGs: RGBA, RGB (small + medium + HD 1280x720), all 5 PNG row filters,
+  //     stored/fast/default/best deflate levels, multi-IDAT, sips-encoded, Gray, Gray+A, Palette+tRNS!
+  const pngCorpus = [
+    pngBytes,
+    pngSipsBytes,
+    makeRgbPng(32, 32),
+    makePngCustom(64, 48, { colorType: 2, zlibLevel: 0, allFilters: true, mode: 2 }),
+    makePngCustom(256, 192, { colorType: 2, zlibLevel: 1, allFilters: true, multiIdat: true, mode: 3 }),
+    makePngCustom(256, 192, { colorType: 2, zlibLevel: 9, allFilters: true, mode: 2 }),
+    pngHdTextured,
+    makePngCustom(1280, 720, { colorType: 2, zlibLevel: 6, allFilters: true, mode: 3 }),
+    makePngCustom(256, 192, { colorType: 6, zlibLevel: 6, allFilters: true, multiIdat: true, mode: 3 }),
+    makePngCustom(64, 48, { colorType: 0, zlibLevel: 6, allFilters: true, mode: 3 }),
+    makePngCustom(64, 48, { colorType: 4, zlibLevel: 6, allFilters: true, mode: 3 }),
+    makePngCustom(64, 48, { colorType: 3, zlibLevel: 6, allFilters: false, mode: 0 }),
+  ];
+  for (const buf of [...pngCorpus, ...webpCorpus]) {
+    const img = ph.PhotonImage.new_from_byteslice(new Uint8Array(buf));
+    img.get_width();
+    img.get_height();
+    img.get_raw_pixels();
+    img.free();
   }
-  const rawImg = new ph.PhotonImage(new Uint8Array(srcRgba), 64, 48);
-  const r2 = ph.resize(rawImg, 32, 24, ph.SamplingFilter.Lanczos3);
-  r2.get_raw_pixels();
-  r2.get_bytes();
-  for (const q of [50, 75, 80, 95]) {
-    r2.get_bytes_jpeg(q);
-    rawImg.get_bytes_jpeg(q);
-  }
-  r2.free();
-  rawImg.free();
-  // Also exercise noise, flat, vertical/horizontal stripes, AND 4-quadrant PNG/JPEG roundtrips
-  // (covers stored + fixed + dynamic DEFLATE blocks and all 5 PNG filter modes)!
+  // 1b. Encode diverse PNG & JPEG outputs (small, flat, noise, stripes, 4-quadrant, medium, HD 640x360)
   const realQuad = new Uint8Array(64 * 48 * 4);
   const rotQuad = new Uint8Array(48 * 64 * 4);
   const vStripe = new Uint8Array(48 * 64 * 4);
@@ -260,25 +356,23 @@ execFileSync(BIN, ['instrument', photonOrigPath, '-o', photonInstPath, '--trace-
     vStripe[di] = (x & 1) ? 220 : 30; vStripe[di + 1] = (y & 1) ? 200 : 40; vStripe[di + 2] = 120; vStripe[di + 3] = 255;
   }
   for (const [arr, rw, rh] of [
+    [srcRgba, 64, 48],
     [makePatternRgba(64, 48, 2), 64, 48],
     [makePatternRgba(48, 64, 1), 48, 64],
     [realQuad, 64, 48],
     [rotQuad, 48, 64],
     [vStripe, 48, 64],
+    [makePatternRgba(256, 192, 3, true), 256, 192],
+    [makePatternRgba(640, 360, 3), 640, 360],
   ]) {
-    const tmpImg = new ph.PhotonImage(arr, rw, rh);
+    const tmpImg = new ph.PhotonImage(new Uint8Array(arr), rw, rh);
     const tmpPng = tmpImg.get_bytes();
-    tmpImg.get_bytes_jpeg(95);
+    for (const q of [50, 80, 95]) tmpImg.get_bytes_jpeg(q);
     tmpImg.free();
     const tmpDec = ph.PhotonImage.new_from_byteslice(new Uint8Array(tmpPng));
     tmpDec.get_raw_pixels();
     tmpDec.free();
   }
-  // Also decode a tiny 3-byte RGB PNG (color_type=2) generated via zlib so photon handles both RGB and RGBA PNGs!
-  const rgbPng = makeRgbPng(32, 32);
-  const rgbDec = ph.PhotonImage.new_from_byteslice(new Uint8Array(rgbPng));
-  rgbDec.get_raw_pixels();
-  rgbDec.free();
   fs.writeFileSync(photonTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }
 const PHOTON_EXPORTS = [
@@ -287,7 +381,6 @@ const PHOTON_EXPORTS = [
   'photonimage_new', 'photonimage_new_from_byteslice',
   'photonimage_get_width', 'photonimage_get_height',
   'photonimage_get_raw_pixels', 'photonimage_get_bytes', 'photonimage_get_bytes_jpeg',
-  'resize',
 ].join(',');
 execFileSync(BIN, [
   'shake', photonOrigPath, '-o', photonOutPath,
@@ -298,8 +391,9 @@ execFileSync(BIN, [
 ]);
 
 // --- 2. Shake mozjpeg_dec.wasm (Real MozJPEG decoder — 12 MP JPEG in 47 MiB RAM!) ---
-const jpegDecOrigPath = path.join(ROOT, 'out/jpeg-check/node_modules/@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm');
-const jpegDecJsOrig = path.join(ROOT, 'out/jpeg-check/node_modules/@jsquash/jpeg/codec/dec/mozjpeg_dec.js');
+const EDGE_DEPS = path.join(ROOT, 'out/edge-image-deps/node_modules');
+const jpegDecOrigPath = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm');
+const jpegDecJsOrig = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.js');
 const jpegInstPath = path.join(TMP, 'mozjpeg_dec.inst.wasm');
 const jpegTracePath = path.join(TMP, 'mozjpeg_dec.trace.json');
 const jpegOutPath = path.join(WASM_OUT, 'mozjpeg_dec.wasm');
@@ -318,6 +412,7 @@ execFileSync(BIN, ['instrument', jpegDecOrigPath, '-o', jpegInstPath, '--trace-d
     },
   });
   jdec.decode(jpgBytes, false);
+  jdec.decode(jpgHdBytes, false);
   jdec.decode(jpg12mpBytes, false);
   // Also exercise 4:4:4 JPEG (from photon) + APP1 EXIF marker so mozjpeg_dec handles all subsamplings + EXIF!
   const phMod = new WebAssembly.Module(fs.readFileSync(photonOutPath));
@@ -365,8 +460,19 @@ execFileSync(BIN, ['instrument', webpEncOrigPath, '-o', webpInstPath, '--trace-d
       return {};
     },
   });
-  for (const [w, h, mode] of [[32, 24, 0], [32, 24, 1], [32, 24, 2], [48, 36, 0], [32, 32, 2], [128, 96, 0]]) {
-    const rgba = makePatternRgba(w, h, mode);
+  for (const [w, h, mode, withAlpha] of [
+    [32, 24, 0, false],
+    [32, 24, 1, false],
+    [32, 24, 2, false],
+    [48, 36, 0, false],
+    [32, 32, 2, true],
+    [128, 96, 0, false],
+    [333, 217, 3, false],
+    [640, 360, 3, true],
+    [640, 360, 2, false],
+    [800, 600, 3, false],
+  ]) {
+    const rgba = makePatternRgba(w, h, mode, withAlpha);
     for (const q of [40, 75, 80, 95]) {
       enc.encode(rgba, w, h, { ...WEBP_OPTS, quality: q });
     }
@@ -420,8 +526,8 @@ execFileSync(BIN, [
 ]);
 
 // --- 5. Shake avif_enc.wasm (Real libaom AVIF encoder!) ---
-const avifOrigPath = path.join(ROOT, 'out/avif-check/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm');
-const avifJsOrig = path.join(ROOT, 'out/avif-check/node_modules/@jsquash/avif/codec/enc/avif_enc.js');
+const avifOrigPath = path.join(EDGE_DEPS, '@jsquash/avif/codec/enc/avif_enc.wasm');
+const avifJsOrig = path.join(EDGE_DEPS, '@jsquash/avif/codec/enc/avif_enc.js');
 const avifInstPath = path.join(TMP, 'avif_enc.inst.wasm');
 const avifTracePath = path.join(TMP, 'avif_enc.trace.json');
 const avifOutPath = path.join(WASM_OUT, 'avif_enc.wasm');
@@ -441,10 +547,22 @@ execFileSync(BIN, ['instrument', avifOrigPath, '-o', avifInstPath, '--trace-data
   });
   const AVIF_OPTS = {
     quality: 65, qualityAlpha: -1, denoiseLevel: 0, tileColsLog2: 0, tileRowsLog2: 0,
-    speed: 8, subsample: 1, chromaDeltaQ: false, sharpness: 0, tune: 0, enableSharpYUV: false, bitDepth: 8,
+    speed: 9, subsample: 1, chromaDeltaQ: false, sharpness: 0, tune: 0, enableSharpYUV: false, bitDepth: 8,
   };
-  for (const [w, h, mode, q] of [[32, 24, 0, 50], [32, 32, 2, 65], [64, 48, 1, 80], [128, 96, 2, 65], [256, 192, 0, 75]]) {
-    aenc.encode(makePatternRgba(w, h, mode), w, h, { ...AVIF_OPTS, quality: q });
+  for (const [w, h, mode, q, withAlpha] of [
+    [32, 24, 0, 50, false],
+    [32, 32, 2, 65, false],
+    [64, 48, 1, 80, false],
+    [128, 96, 2, 65, true],
+    [256, 192, 3, 75, false],
+    [333, 217, 3, 70, false],
+    [640, 360, 3, 60, false],
+    [640, 360, 2, 80, false],
+    [640, 360, 3, 80, true],
+    [800, 600, 3, 80, false],
+    [1280, 720, 3, 80, false],
+  ]) {
+    aenc.encode(makePatternRgba(w, h, mode, withAlpha), w, h, { ...AVIF_OPTS, quality: q });
   }
   fs.writeFileSync(avifTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }

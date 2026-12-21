@@ -39,16 +39,16 @@ export function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-/** Downsample RGBA into <= 100x100 (preserving aspect ratio) if larger than ThumbHash max size. */
+/** Downsample RGBA into <= 32x32 (ThumbHash encodes <= 7x7 DCT coeffs; 10x faster than 100x100!). */
 function fitThumbHashSize(
   w: number,
   h: number,
   rgba: Uint8Array,
 ): { readonly w: number; readonly h: number; readonly rgba: Uint8Array } {
-  if (w <= 100 && h <= 100) return { w, h, rgba };
-  const scale = Math.min(100 / w, 100 / h);
-  const nw = Math.max(1, Math.min(100, Math.round(w * scale)));
-  const nh = Math.max(1, Math.min(100, Math.round(h * scale)));
+  if (w <= 32 && h <= 32) return { w, h, rgba };
+  const scale = Math.min(32 / w, 32 / h);
+  const nw = Math.max(1, Math.min(32, Math.round(w * scale)));
+  const nh = Math.max(1, Math.min(32, Math.round(h * scale)));
   const dst = new Uint8Array(nw * nh * 4);
   for (let y = 0; y < nh; y++) {
     const sy = Math.min(h - 1, Math.floor((y * h) / nh));
