@@ -91,6 +91,12 @@ make test    # odin test tests -vet
 # Hot Wasm numeric / v128 SIMD loop -> WebGPU WGSL compute shader lifter (v0.7.0 — WGSL + strict TS launcher!)
 ./wasmshake gpu-lift kernels.wasm --func=simd_saxpy -o saxpy.wgsl --ts-out=saxpy.launcher.ts
 
+# Multi-Target Adaptive Tiering (v0.8.0 — WebGPU + Wasm + JS-CSP adaptive bundle + ~1.5 KB typed loader!)
+./wasmshake tier app.wasm -o dist/adaptive --exports=memory,relu,add_bias --gpu-func=relu
+
+# Autonomous one-command PGO + live parity CLI (v0.8.0 — zero trace boilerplate in workload.mjs!)
+npx wasmshake auto --wasm=app.wasm --run=workload.mjs --out=dist/shaken --split --markdown
+
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
 ```
@@ -126,6 +132,35 @@ make test    # odin test tests -vet
 | `--strict-exports` | Error if any requested export name is not found in the module |
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
+
+### v0.8.0 Autonomous Tiering, CLI, PR Bloat-Diff Action, & Differential Fuzzing (`scripts/verify_v08_complete.mjs` + `scripts/fuzz_wasmshake.mjs`)
+
+**v0.8.0** makes `wasmshake` **zero-config, multi-target adaptive, CI-native, and fuzz-hardened** — all zero-dependency in pure Odin + Node ESM, with 100% live differential parity and strict `tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes`:
+
+1. **Multi-Target Adaptive Tiering (`wasmshake tier`)**:
+   - From a single `.wasm`, emits a complete adaptive bundle directory (`app.wasm` shaken with `--opt --icf=safe --trim-data-zeros --reorder-funcs` + automatic `--defrag-relocs` when relocs are present, `app.csp.mjs` zero-Wasm synchronous pure-JS fallback when MVP-compatible, `app.<gpu_func>.wgsl` WebGPU compute shader when `--gpu-func` is liftable, `manifest.json`, and a tiny `< 2 KB` zero-dep `loader.mjs` + strict `loader.d.ts`).
+   - `load()` automatically detects `navigator.gpu` (`"webgpu"`), `WebAssembly` (`"wasm"`), or strict-CSP / `WebAssembly = undefined` (`"js-csp"`), returning a strictly typed unified handle `{ tier, exports, instance?, gpu? }`.
+   - Live-verified across all 3 tiers (`wasm` === `js-csp` === `webgpu`), including real `--emit-relocs` 120-lang highlighter (`971,015 B → 11,754 B` `app.wasm` + `42,658 B` `app.csp.mjs`, 100% identical HTML with `globalThis.WebAssembly = undefined`) and SIMD binaries (clean `cspJs` skip in `manifest.json`).
+
+2. **Autonomous One-Command CLI (`npx wasmshake auto` in `packages/wasmshake-plugin`)**:
+   - `packages/wasmshake-plugin` now ships `"bin": { "wasmshake": "./cli.mjs" }` (`auto`, `inspect`, `bloat`, `dts`, `shake`, plus full native forwarding & in-process `wasmshake.wasm` fallback).
+   - `wasmshake auto --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]` automatically instruments with `--trace-data --trace-blocks --trace-mem-hwm`, hooks `WebAssembly.Instance`/`instantiate` transparently via Node `--import` (zero trace boilerplate in `<workload.mjs>`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `<workload.mjs>` against BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown table:
+     - **120-lang Odin highlighter**: `452,557 B → 9,293 B (-97.9%)`, Brotli `36,051 B → 3,533 B (-90.2%)`, `136 → 11` funcs, `100%` live parity
+     - **`@silvia-odwyer/photon-node` (1.88 MB Rust)**: `1,881,634 B → 60,574 B (-96.8%)`, Brotli `518,175 B → 31,071 B (-94.0%)`, `2,283 → 101` funcs, `100%` live parity
+
+3. **One-Line PR Bloat-Diff GitHub Action (`.github/actions/wasmshake-pr/`)**:
+   - Zero-dependency composite GitHub Action comparing base vs PR `.wasm` binaries via `wasmshake inspect` + `wasmshake bloat`, posting a Markdown PR comment with exact raw & Brotli-11 byte deltas, **Top-5 dominator retainers**, measured actionable optimization flags (`--gc-relocs`, `--prune-indirect-by-sig`, `--icf`, `--trim-data-zeros`, `--strip-custom`), and an optional `fail-on-increase-kb` CI size budget gate.
+   ```yaml
+   - uses: Cyberistic/wasmshake/.github/actions/wasmshake-pr@v0.8.0
+     with:
+       base: dist/base.wasm
+       head: dist/pr.wasm
+       fail-on-increase-kb: "10"
+   ```
+
+4. **1,200-Case Seeded Differential Fuzzer (`scripts/fuzz_wasmshake.mjs`)**:
+   - Generates **1,200 deterministic spec-valid Wasm modules** across 22 control-flow, numeric, memory, table, DAE/ICF/inline, multi-value `s33`, bulk-memory, passive-data, multi-table, and trap-boundary families, verifying `shake --prune-indirect-by-sig --devirt --icf=safe --opt --trim-data-zeros --reorder-funcs` (1,200 cases), `specialize` (1,030 cases), 2-module multi-memory `fuse` (400 cases), and `to-js` (1,200 cases) with **0 failures** in ~4.6s.
+   - **Real Bug Caught & Fixed**: Discovered and fixed a 1-ULP IEEE-754 double-rounding bug in `to-js` (`f32.convert_i64_s` / `f32.convert_i64_u` on 64-bit witnesses like `0x4000004000000001n`), replaced with exact sticky-bit single rounding (`_f32FromS64` / `_f32FromU64`) and locked in with a permanent Odin unit test (`test_to_js_f32_convert_i64_single_rounding`).
 
 ### v0.7.0 Frontier Breakthroughs (`scripts/verify_v07_frontiers.mjs`)
 

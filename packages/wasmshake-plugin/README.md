@@ -39,6 +39,15 @@ export default defineConfig({
 });
 ```
 
+### v0.8.0 Highlights: Autonomous `npx wasmshake auto` CLI & Unified Binary Entrypoint
+
+- **One-Command Autonomous CLI (`npx wasmshake auto`)**:
+  ```bash
+  npx wasmshake auto --wasm=./app.wasm --run=./workload.mjs --out=./dist/shaken --split --markdown
+  ```
+  Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake-plugin/auto`).
+- **Unified `wasmshake` Bin**: Also exposes `npx wasmshake inspect`, `bloat`, `dts`, `shake`, and `tier` (transparently using native `wasmshake` when installed or falling back to bundled `wasmshake.wasm` in-process).
+
 ### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
 
 - **RAM Defragmentation (`defragInProcess` + `instrumentWasmInProcess({ traceMemHwm: true })`)**: Relocation-exact `.data` compaction + dynamic `memory[0].min` tightening in-process (`-66.7%` to `-99.2%` initial V8 RAM!).
@@ -100,6 +109,15 @@ await esbuild.build({
   ],
 });
 ```
+
+### v0.8.0 Highlights: Autonomous `npx wasmshake auto` CLI & Unified Binary Entrypoint
+
+- **One-Command Autonomous CLI (`npx wasmshake auto`)**:
+  ```bash
+  npx wasmshake auto --wasm=./app.wasm --run=./workload.mjs --out=./dist/shaken --split --markdown
+  ```
+  Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake-plugin/auto`).
+- **Unified `wasmshake` Bin**: Also exposes `npx wasmshake inspect`, `bloat`, `dts`, `shake`, and `tier` (transparently using native `wasmshake` when installed or falling back to bundled `wasmshake.wasm` in-process).
 
 ### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
 

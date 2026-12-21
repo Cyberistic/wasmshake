@@ -930,8 +930,8 @@ compile_func_to_js :: proc(
 		case 0xB1: js_slot(&code, sp - 1); js_str(&code, "=_truncI64U("); js_slot(&code, sp - 1); js_str(&code, ");\n")
 		case 0xB2: js_slot(&code, sp - 1); js_str(&code, "=Math.fround("); js_slot(&code, sp - 1); js_str(&code, ");\n")
 		case 0xB3: js_slot(&code, sp - 1); js_str(&code, "=Math.fround("); js_slot(&code, sp - 1); js_str(&code, ">>>0);\n")
-		case 0xB4: js_slot(&code, sp - 1); js_str(&code, "=Math.fround(Number("); js_slot(&code, sp - 1); js_str(&code, "));\n")
-		case 0xB5: js_slot(&code, sp - 1); js_str(&code, "=Math.fround(Number(BigInt.asUintN(64,"); js_slot(&code, sp - 1); js_str(&code, ")));\n")
+		case 0xB4: js_slot(&code, sp - 1); js_str(&code, "=_f32FromS64("); js_slot(&code, sp - 1); js_str(&code, ");\n")
+		case 0xB5: js_slot(&code, sp - 1); js_str(&code, "=_f32FromU64("); js_slot(&code, sp - 1); js_str(&code, ");\n")
 		case 0xB6: js_slot(&code, sp - 1); js_str(&code, "=Math.fround("); js_slot(&code, sp - 1); js_str(&code, ");\n")
 		case 0xB7: // f64.convert_i32_s (already exact JS number)
 		case 0xB8: js_slot(&code, sp - 1); js_str(&code, "="); js_slot(&code, sp - 1); js_str(&code, ">>>0;\n")
@@ -1250,6 +1250,8 @@ function _truncSatI32S(x) { if (Number.isNaN(x)) return 0; if (x >= 2147483647) 
 function _truncSatI32U(x) { if (Number.isNaN(x) || x <= 0) return 0; if (x >= 4294967295) return -1; return Math.trunc(x) | 0; }
 function _truncSatI64S(x) { if (Number.isNaN(x)) return 0n; if (x >= 9223372036854775808) return 9223372036854775807n; if (x <= -9223372036854775808) return -9223372036854775808n; return BigInt(Math.trunc(x)); }
 function _truncSatI64U(x) { if (Number.isNaN(x) || x <= 0) return 0n; if (x >= 18446744073709551616) return -1n; return BigInt.asIntN(64, BigInt(Math.trunc(x))); }
+function _f32FromU64(x) { const u = BigInt.asUintN(64, x); if (u < 0x20000000000000n) return Math.fround(Number(u)); return Math.fround(Number((u >> 11n) | ((u & 0x7ffn) !== 0n ? 1n : 0n)) * 2048); }
+function _f32FromS64(x) { return x < 0n ? -_f32FromU64(-x) : _f32FromU64(x); }
 `)
 
 	// Pure-JS synchronous Base64 decoder (only emitted if data segments exist).

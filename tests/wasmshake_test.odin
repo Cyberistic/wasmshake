@@ -2287,3 +2287,104 @@ test_v07_gpu_lift_scalar_simd_rgba_and_fail_closed :: proc(t: ^testing.T) {
 	testing.expect_value(t, e3, wasm.Error.Unsupported_Opcode)
 	testing.expect(t, strings.contains(r3.error_msg, "loop-carried"), "expected loop-carried fail-closed diagnostic")
 }
+
+@(test)
+test_tier_adaptive_bundle :: proc(t: ^testing.T) {
+	// Module with scalar ReLU loop kernel + dead function + memory export -> full 3-tier bundle (WebGPU + Wasm + JS-CSP)!
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x00}, params = []u8{0x7F, 0x7F, 0x7F}, results = nil},
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}},
+	)
+	relu_ok := []u8{
+		0x01, 0x01, 0x7F,
+		0x03, 0x40,
+		  0x20, 0x01, 0x20, 0x03, 0x41, 0x02, 0x74, 0x6A,
+		  0x20, 0x00, 0x20, 0x03, 0x41, 0x02, 0x74, 0x6A,
+		  0x2A, 0x02, 0x00,
+		  0x43, 0x00, 0x00, 0x00, 0x00,
+		  0x97,
+		  0x38, 0x02, 0x00,
+		  0x20, 0x03, 0x41, 0x01, 0x6A, 0x22, 0x03,
+		  0x20, 0x02, 0x48, 0x0D, 0x00,
+		0x0B,
+		0x0B,
+	}
+	dead_body := []u8{0x00, 0x20, 0x00, 0x41, 0x2A, 0x6A, 0x0B}
+	append(&m.func_types, 0, 1)
+	append(&m.codes, relu_ok, dead_body)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "relu", kind = .Func, index = 0},
+		wasm.Export{name = "dead_fn", kind = .Func, index = 1},
+	)
+
+	tout, err := wasm.tier_module(&m, wasm.Tier_Options{
+		exports      = []string{"memory", "relu"},
+		gpu_func     = "relu",
+		strip_custom = true,
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.tier_output_destroy(&tout)
+
+	testing.expect(t, len(tout.wasm_bytes) > 0, "expected non-empty app.wasm")
+	testing.expect(t, tout.report.kept_funcs == 1, "expected dead_fn to be shaken out")
+	testing.expect(t, tout.report.has_csp_js && len(tout.csp_js) > 0, "expected app.csp.mjs emitted")
+	testing.expect(t, tout.report.has_webgpu && tout.wgsl_file == "app.relu.wgsl", "expected app.relu.wgsl emitted")
+	testing.expect(t, strings.contains(tout.wgsl, "@compute @workgroup_size(64)"), "expected WGSL compute shader")
+	testing.expect(t, len(tout.loader_mjs) > 400 && len(tout.loader_mjs) < 2200, "expected tiny zero-dep loader.mjs")
+	testing.expect(t, strings.contains(tout.loader_dts, `export type TierKind = "webgpu" | "wasm" | "js-csp";`), "expected strict TierKind")
+	testing.expect(t, strings.contains(tout.manifest_json, `"status": "emitted"`), "expected emitted status in manifest")
+}
+
+@(test)
+test_tier_simd_skips_csp_cleanly :: proc(t: ^testing.T) {
+	// SIMD-only module: tier_module must still emit app.wasm + loader.mjs + loader.d.ts and skip app.csp.mjs cleanly!
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	simd_body := []u8{
+		0x00,
+		0x20, 0x00,
+		0xFD, 0x0C, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // v128.const
+		0xFD, 0x1B, 0x00,                                           // i32x4.extract_lane 0
+		0x6A,                                                       // i32.add
+		0x0B,
+	}
+	append(&m.func_types, 0)
+	append(&m.codes, simd_body)
+	append(&m.exports, wasm.Export{name = "f", kind = .Func, index = 0})
+
+	tout, err := wasm.tier_module(&m, wasm.Tier_Options{strip_custom = true})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.tier_output_destroy(&tout)
+
+	testing.expect(t, !tout.report.has_csp_js && tout.csp_skipped, "expected CSP JS cleanly skipped for v128 module")
+	testing.expect(t, len(tout.csp_reason) > 0, "expected diagnostic reason for skipped CSP JS")
+	testing.expect(t, strings.contains(tout.manifest_json, `"status": "skipped"`), "expected skipped status in manifest")
+}
+
+@(test)
+test_to_js_f32_convert_i64_single_rounding :: proc(t: ^testing.T) {
+	// Regression test for fuzzer-discovered IEEE-754 double-rounding bug in f32.convert_i64_s/u (0xB4/0xB5).
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{params = []u8{0x7E}, results = []u8{0x7D}})
+	body_s := []u8{0x00, 0x20, 0x00, 0xB4, 0x0B}
+	body_u := []u8{0x00, 0x20, 0x00, 0xB5, 0x0B}
+	append(&m.func_types, 0, 0)
+	append(&m.codes, body_s, body_u)
+	append(&m.exports,
+		wasm.Export{name = "conv_s", kind = .Func, index = 0},
+		wasm.Export{name = "conv_u", kind = .Func, index = 1},
+	)
+	js, rep, err := wasm.compile_module_to_js(&m)
+	defer wasm.to_js_report_destroy(&rep)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(js)
+	testing.expect(t, strings.contains(js, "_f32FromS64("), "expected exact single-rounding _f32FromS64 helper")
+	testing.expect(t, strings.contains(js, "_f32FromU64("), "expected exact single-rounding _f32FromU64 helper")
+}

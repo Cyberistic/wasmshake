@@ -1,0 +1,72 @@
+name: "WasmShake PR Bloat Diff"
+description: "Compare base vs PR .wasm binaries with exact raw/Brotli deltas, top-5 dominator retainers, and actionable wasmshake optimization flags"
+branding:
+  icon: "scissors"
+  color: "orange"
+
+inputs:
+  base:
+    description: "Path to the base branch .wasm file"
+    required: true
+  head:
+    description: "Path to the PR head .wasm file"
+    required: true
+  wasmshake-bin:
+    description: "Path to the wasmshake binary (defaults to wasmshake on PATH or repo root)"
+    required: false
+    default: ""
+  exports:
+    description: "Optional comma-separated export names to scope the bloat retainer analysis"
+    required: false
+    default: ""
+  top:
+    description: "Number of top dominator retainers to display"
+    required: false
+    default: "5"
+  post-comment:
+    description: "Post Markdown summary as a PR comment when running on pull_request"
+    required: false
+    default: "true"
+  fail-on-increase-kb:
+    description: "Optional budget gate: fail the action if raw .wasm size increases by more than N KiB"
+    required: false
+    default: ""
+
+outputs:
+  raw-delta:
+    description: "Exact raw byte delta (head - base)"
+    value: ${{ steps.diff.outputs.raw-delta }}
+  brotli-delta:
+    description: "Exact Brotli-11 byte delta (head - base)"
+    value: ${{ steps.diff.outputs.brotli-delta }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run WasmShake PR bloat diff
+      id: diff
+      shell: bash
+      env:
+        WS_BASE: ${{ inputs.base }}
+        WS_HEAD: ${{ inputs.head }}
+        WS_BIN: ${{ inputs.wasmshake-bin }}
+        WS_EXPORTS: ${{ inputs.exports }}
+        WS_TOP: ${{ inputs.top }}
+        WS_BUDGET: ${{ inputs.fail-on-increase-kb }}
+      run: |
+        ARGS=(--base="$WS_BASE" --head="$WS_HEAD" --top="$WS_TOP" --out="${RUNNER_TEMP}/wasmshake-pr-comment.md")
+        if [ -n "$WS_BIN" ]; then ARGS+=(--bin="$WS_BIN"); fi
+        if [ -n "$WS_EXPORTS" ]; then ARGS+=(--exports="$WS_EXPORTS"); fi
+        if [ -n "$WS_BUDGET" ]; then ARGS+=(--fail-on-increase-kb="$WS_BUDGET"); fi
+        node "${{ github.action_path }}/action.mjs" "${ARGS[@]}"
+
+    - name: Comment on Pull Request
+      if: ${{ inputs.post-comment == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if command -v gh >/dev/null 2>&1 && [ -f "${RUNNER_TEMP}/wasmshake-pr-comment.md" ]; then
+          gh pr comment "${{ github.event.pull_request.number }}" \
+            --body-file "${RUNNER_TEMP}/wasmshake-pr-comment.md" || true
+        fi

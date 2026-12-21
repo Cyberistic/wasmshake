@@ -18,6 +18,7 @@ Usage:
   wasmshake to-js          <in.wasm> -o <out.mjs> [--dts-out=<out.d.ts>] [--no-tight-memory] [--quiet] [--report-json]
   wasmshake bridge         <in.wasm> -o <bridge.mjs> [--dts-out=<bridge.d.ts>] [--wasm-path=<rel.wasm>] [--quiet] [--report-json]
   wasmshake gpu-lift       <in.wasm> --func=<export_name> -o <shader.wgsl> [--ts-out=<launcher.ts>] [--quiet] [--report-json]
+  wasmshake tier           <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>] [--closed-tables] [--keep-custom] [--quiet] [--report-json]
   wasmshake expose-globals <in.wasm> -o <exposed.wasm> [--quiet] [--report-json]
   wasmshake preinit        <in.wasm> --snapshot=<snap.bin> [--noop=fn1,fn2,...] [--drop-start] -o <preinit.wasm> [--quiet] [--report-json]
   wasmshake dts            <in.wasm> [-o <out.d.ts>] [--module-name=<name>] [--split-manifest=<manifest.json>] [--quiet]
@@ -1744,6 +1745,171 @@ cmd_gpu_lift :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_tier :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: tier requires <in.wasm> -o <out_dir>")
+		return 2
+	}
+	in_path := ""
+	out_dir := ""
+	profile_path := ""
+	quiet := false
+	report_json := false
+	opts := wasm.Tier_Options{strip_custom = true}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output directory"); return 2 }
+			out_dir = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_dir = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_dir = arg[6:] }
+		else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if strings.has_prefix(arg, "--gpu-func=") {
+			opts.gpu_func = arg[len("--gpu-func="):]
+		} else if strings.has_prefix(arg, "--profile=") {
+			profile_path = arg[len("--profile="):]
+		} else if arg == "--closed-tables" {
+			opts.closed_tables = true
+		} else if arg == "--keep-custom" {
+			opts.strip_custom = false
+		} else if arg == "--strip-custom" {
+			opts.strip_custom = true
+		} else if arg == "--quiet" {
+			quiet = true
+		} else if arg == "--report-json" {
+			report_json = true
+		} else if !strings.has_prefix(arg, "-") && in_path == "" {
+			in_path = arg
+		} else {
+			fmt.eprintf("error: unknown tier option: %s\n", arg)
+			return 2
+		}
+		i += 1
+	}
+
+	if in_path == "" || out_dir == "" {
+		fmt.eprintln("error: tier requires <in.wasm> and -o <out_dir>")
+		return 2
+	}
+	opts.exports = exports_list[:]
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	prof_data: wasm.Profile_Data
+	defer wasm.profile_data_destroy(&prof_data)
+	if profile_path != "" {
+		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
+		if pferr != nil { fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, pferr); return 1 }
+		defer delete(pdata)
+		pserr: wasm.Error
+		prof_data, pserr = wasm.parse_profile_data(pdata, len(m.codes))
+		if pserr != .None { fmt.eprintf("error: invalid profile %s: %v\n", profile_path, pserr); return 1 }
+		opts.has_profile = true
+		opts.profile_hot_defs = prof_data.hot_defs
+		if prof_data.has_data {
+			opts.profile_data_min = prof_data.data_min
+			opts.profile_data_block = prof_data.data_block_size
+			opts.profile_hot_data = prof_data.data_hot_blocks
+		}
+		if prof_data.has_blocks {
+			opts.profile_min_blk_func = prof_data.min_block_func
+			opts.profile_min_blk_arm = prof_data.min_block_arm
+			opts.profile_hot_blocks = prof_data.block_hot_sites
+		}
+		if prof_data.has_mem_hwm {
+			opts.has_mem_hwm = true
+			opts.profile_mem_hwm = prof_data.mem_hwm_max_addr
+		}
+	}
+
+	tout, terr := wasm.tier_module(&m, opts)
+	if terr != .None { fmt.eprintf("error: tier failed: %v\n", terr); return 1 }
+	defer wasm.tier_output_destroy(&tout)
+
+	_ = os.make_directory_all(out_dir)
+
+	wasm_path := fmt.tprintf("%s/app.wasm", out_dir)
+	if werr := os.write_entire_file(wasm_path, tout.wasm_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", wasm_path, werr); return 1
+	}
+	if tout.report.has_csp_js {
+		csp_path := fmt.tprintf("%s/app.csp.mjs", out_dir)
+		if werr := os.write_entire_file(csp_path, transmute([]u8)tout.csp_js); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", csp_path, werr); return 1
+		}
+	}
+	if tout.report.has_webgpu {
+		wgsl_path := fmt.tprintf("%s/%s", out_dir, tout.wgsl_file)
+		if werr := os.write_entire_file(wgsl_path, transmute([]u8)tout.wgsl); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", wgsl_path, werr); return 1
+		}
+	}
+	loader_mjs_path := fmt.tprintf("%s/loader.mjs", out_dir)
+	if werr := os.write_entire_file(loader_mjs_path, transmute([]u8)tout.loader_mjs); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", loader_mjs_path, werr); return 1
+	}
+	loader_dts_path := fmt.tprintf("%s/loader.d.ts", out_dir)
+	if werr := os.write_entire_file(loader_dts_path, transmute([]u8)tout.loader_dts); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", loader_dts_path, werr); return 1
+	}
+	manifest_path := fmt.tprintf("%s/manifest.json", out_dir)
+	if werr := os.write_entire_file(manifest_path, transmute([]u8)tout.manifest_json); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", manifest_path, werr); return 1
+	}
+
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+	rep := tout.report
+	if report_json {
+		fmt.print("{")
+		fmt.printf(
+			`"origBytes":%d,"wasmBytes":%d,"hasCspJs":%v,"cspJsBytes":%d,"hasWebgpu":%v,"wgslBytes":%d,"wgslFile":%q,"loaderMjsBytes":%d,"loaderDtsBytes":%d,"relocsDefragged":%v,"origFuncs":%d,"keptFuncs":%d,"keptExports":%d,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.wasm_bytes, rep.has_csp_js, rep.csp_js_bytes,
+			rep.has_webgpu, rep.wgsl_bytes, tout.wgsl_file,
+			rep.loader_mjs_bytes, rep.loader_dts_bytes, rep.relocs_defragged,
+			rep.orig_funcs, rep.kept_funcs, rep.kept_exports, elapsed_ms,
+		)
+		fmt.println("}")
+	} else if !quiet {
+		saved := rep.orig_bytes - rep.wasm_bytes
+		pct := 100.0 * f64(saved) / f64(rep.orig_bytes) if rep.orig_bytes > 0 else 0.0
+		fmt.printf("wasmshake tier: %s -> %s/ in %.2f ms\n", in_path, out_dir, elapsed_ms)
+		fmt.printf("  app.wasm:   %d B -> %d B (saved %d B, -%.2f%%, defragRelocs=%v)\n",
+			rep.orig_bytes, rep.wasm_bytes, saved, pct, rep.relocs_defragged)
+		if rep.has_csp_js {
+			fmt.printf("  app.csp:    %d B (zero-Wasm sync JS fallback)\n", rep.csp_js_bytes)
+		} else {
+			fmt.printf("  app.csp:    skipped (%s)\n", tout.csp_reason)
+		}
+		if rep.has_webgpu {
+			fmt.printf("  webgpu:     %s (%d B WGSL compute shader)\n", tout.wgsl_file, rep.wgsl_bytes)
+		} else if len(opts.gpu_func) > 0 {
+			fmt.printf("  webgpu:     skipped (%s)\n", tout.gpu_reason)
+		}
+		fmt.printf("  loader:     loader.mjs (%d B) + loader.d.ts (%d B) + manifest.json\n",
+			rep.loader_mjs_bytes, rep.loader_dts_bytes)
+	}
+	return 0
+}
+
 main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
@@ -1767,6 +1933,8 @@ main :: proc() {
 		code = cmd_bridge(rest)
 	case "gpu-lift":
 		code = cmd_gpu_lift(rest)
+	case "tier":
+		code = cmd_tier(rest)
 	case "expose-globals":
 		code = cmd_expose_globals(rest)
 	case "preinit":

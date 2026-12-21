@@ -484,6 +484,53 @@ export function wasmshakeVitePlugin(options: WasmshakePluginOptions): {
   configResolved(config: { command: string }): void;
   generateBundle(outputOptions: unknown, bundle: Record<string, unknown>): void;
 };
+export interface AutoOptions {
+  wasm: string;
+  run: string;
+  out: string;
+  split?: boolean;
+  preinit?: boolean;
+  binPath?: string;
+}
+
+export interface AutoReport {
+  version: string;
+  engine: 'native' | 'wasm';
+  wasmInput: string;
+  workload: string;
+  outDir: string;
+  preinitRequested: boolean;
+  origBytes: number;
+  shakenBytes: number;
+  origBrotli: number;
+  shakenBrotli: number;
+  origFuncs: number;
+  keptFuncs: number;
+  hotFuncs: number;
+  origMemPages: number;
+  shakenMemPages: number;
+  memHwmBytes: number;
+  profileDataZeroedBytes: number;
+  profilePrunedBlocks: number;
+  icfFoldedFuncs: number;
+  dtsBytes: number;
+  split: {
+    primaryPath: string;
+    secondaryPath: string;
+    primaryBytes: number;
+    secondaryBytes: number;
+  } | null;
+  parityPassed: boolean;
+  origRunMs: number;
+  shakenRunMs: number;
+  origStdoutHash: string;
+  shakenStdoutHash: string;
+  elapsedMs: number;
+}
+
+export function runAuto(options: AutoOptions): { report: AutoReport; markdown: string };
+export function formatAutoMarkdown(report: AutoReport): string;
+
 export function wasmshakeEsbuildPlugin(options: WasmshakeEsbuildOptions): {
   name: string;
   setup(build: unknown): void;
