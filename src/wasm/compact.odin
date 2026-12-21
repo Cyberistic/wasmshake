@@ -12,7 +12,7 @@ import "core:bytes"
 DEFAULT_DATA_BLOCK_SIZE :: 256
 DEFAULT_MIN_BLOCK_FUNC  :: 256
 DEFAULT_MIN_BLOCK_ARM   :: 128
-MAX_DATA_MASK_WORDS     :: 1024 // 1024 i64 globals = 65,536 blocks (up to 16 MiB @ 256 B)
+MAX_DATA_MASK_WORDS     :: 4096 // 4096 i64 globals = 262,144 blocks (16 MiB @ 64 B / 8 MiB @ 32 B)
 
 func_param_count :: proc(ft: Func_Type) -> (u32, Error) {
 	if len(ft.raw) < 3 || ft.raw[0] != 0x60 {

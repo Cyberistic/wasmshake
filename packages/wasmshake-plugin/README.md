@@ -10,7 +10,7 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 npm install -D wasmshake-plugin
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`308,290 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.4 `--trace-data`, `--trace-blocks`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split` cold `.data` restoration!).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`387,744 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `wasmshake-plugin/preinit`, `--data-block=32/64`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -100,6 +100,57 @@ const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
   stripCustom: true,
 });
 ```
+
+## v0.5.0 Highlights: Wizer-Style Pre-Initialization (`wasmshake-plugin/preinit`), `--opt`, `--reorder-funcs` & 32B/64B `.data` Tracing
+
+Eliminate one-shot C++/Rust startup constructors (`__wasm_call_ctors`, `OrtInit`, frozen `OrtCreateSession` / ONNX protobuf parsing!) at build time — purely `.wasm → .wasm` with zero source code:
+
+```ts
+import { readFileSync } from 'node:fs';
+import { preinitWasm } from 'wasmshake-plugin/preinit';
+import {
+  instrumentWasmInProcess,
+  extractTraceFromInstance,
+  shakeWasmInProcess,
+} from 'wasmshake-plugin';
+
+// 1. Pre-initialize startup state & snapshot post-init globals + sparse linear memory
+const { bytes: preinitBytes } = await preinitWasm(
+  readFileSync('./module.wasm'),
+  async (exposedBytes) => {
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(exposedBytes));
+    inst.exports.__wasm_call_ctors();
+    return { instance: inst };
+  },
+  { noopFuncs: ['__wasm_call_ctors'], dropStart: true },
+);
+
+// 2. Instrument with 32B/64B .data tracing + block tracing, trace runtime workload, & shake with --opt --reorder-funcs
+const { bytes: instBytes } = instrumentWasmInProcess(preinitBytes, {
+  traceData: true,
+  dataBlockSize: 64,
+  traceBlocks: true,
+});
+// ... run inference-only sample inputs -> trace = extractTraceFromInstance(inst) ...
+const { bytes: tinyWasm } = shakeWasmInProcess(preinitBytes, {
+  profile: trace,
+  gcDataProfile: true,
+  pruneColdBlocks: true,
+  opt: true,
+  reorderFuncs: true,
+  icf: 'safe',
+  trimDataZeros: true,
+  stripCustom: true,
+});
+```
+
+- **Verified v0.5.0 Results (100% live parity on unseen inputs)**:
+  - `onnxruntime-web` Vision CNN (frozen-session preinit): `14.16 MiB → 166.2 KiB` (**-98.85%**, **`54.1 KiB` Brotli-11**, startup+5inf `161.2 ms → 12.4 ms`!)
+  - `@tensorflow/tfjs-backend-wasm` (preinit): `414.6 KiB → 24.3 KiB` (**-94.15%**, **`10.7 KiB` Brotli-11**)
+  - `libheif-js` (C-API preinit): `1.39 MiB → 244.4 KiB` (**-82.82%**, **`77.1 KiB` Brotli-11**, startup `13.5 ms → 6.5 ms`; unmodified `HeifDecoder`: `266.6 KiB` / `85.6 KiB` br)
+  - `@imagemagick/magick-wasm`: `14.92 MiB → 214.6 KiB` (**-98.60%**, **`73.1 KiB` Brotli-11**)
+  - `@swc/wasm-web`: `17.73 MiB → 772.2 KiB` (**-95.75%**, **`202.3 KiB` Brotli-11**)
+  - `TinyQuery`: `2.13 MiB → 56.2 KiB` (**-97.42%**, **`23.4 KiB` Brotli-11**)
 
 ## v0.4.0 Highlights: Extreme `.data` Tracing, Cold-Block Pruning & Dead-Local Compaction
 
@@ -218,6 +269,8 @@ If you publish a `.wasm` library and want downstream consumers to tree-shake dea
 | `trapStub` | `false` | Shared `unreachable` stub instead of sparse active `elem` splitting |
 | `stripCustom` | `true` | Strip custom sections (`name`, `producers`, relocs, debug) |
 | `keepImports` | `false` | Keep unused function/tag imports |
+| `opt` | `false` | Pure-Odin post-shake optimizer (peephole/CFG, size-guarded DAE & tiny leaf inlining) |
+| `reorderFuncs` | `false` | Compression-aware DFS call-graph & hot-LEB function reordering |
 | `stripDeadImportStubs` | `false` | Strip pruned Wasm import stubs from emitted JS via AST |
 | `onReport` | `null` | Callback receiving `PluginReportEvent` metrics |
 

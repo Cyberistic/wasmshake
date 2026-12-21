@@ -36,12 +36,23 @@ make test    # odin test tests -vet
   --exports=run_filter_01 \
   --prune-indirect-by-sig --gc-relocs --icf --strip-custom
 
-# Zero-source binary instrumentation + v0.4.0 Extreme shrinking (functions + linear-memory .data + cold branches!)
-./wasmshake instrument magick.wasm -o magick.inst.wasm --trace-data --data-block=64 --trace-blocks
+# Wizer-style build-time startup & session pre-initialization (v0.5.0 — pure .wasm -> .wasm!)
+./wasmshake expose-globals ort.wasm -o ort.exposed.wasm
+# (instantiate ort.exposed.wasm in Node, run OrtInit + OrtCreateSession, dump captureSnapshotFromInstance() -> ort.snap.bin)
+./wasmshake preinit ort.wasm --snapshot=ort.snap.bin --drop-start \
+  --noop=Eb,Xa,Za=1,_a=0,bb=0,cb=0,db=0,eb,fb=<sessionId> -o ort.preinit.wasm
+./wasmshake instrument ort.preinit.wasm -o ort.preinit.inst.wasm --trace-data --data-block=64 --trace-blocks
+# (run ONLY inference on 2-3 training inputs -> infer_trace.json)
+./wasmshake shake ort.preinit.wasm -o ort.tiny.wasm \
+  --profile=infer_trace.json --on-cold=trap --gc-data-profile --prune-cold-blocks \
+  --opt --reorder-funcs --icf=safe --trim-data-zeros --strip-custom
+
+# Zero-source binary instrumentation + v0.5.0 Extreme shrinking (functions + 32B/64B .data + cold branches + --opt + --reorder-funcs!)
+./wasmshake instrument magick.wasm -o magick.inst.wasm --trace-data --data-block=32 --trace-blocks
 # (run 2-3 diverse sample inputs against magick.inst.wasm and dump extractTraceFromInstance() -> trace.json)
 ./wasmshake shake magick.wasm -o magick.tiny.wasm \
   --profile=trace.json --on-cold=trap --gc-data-profile --prune-cold-blocks \
-  --icf=safe --trim-data-zeros --strip-custom
+  --opt --reorder-funcs --icf=safe --trim-data-zeros --strip-custom
 
 # Zero-risk on-demand lazy module splitting + cold .data restoration (primary loads instantly; secondary restores cold code AND cold .data on first cold call!)
 ./wasmshake shake magick.wasm -o magick.primary.wasm \
@@ -61,8 +72,10 @@ make test    # odin test tests -vet
 | `--profile=<trace.json>` | Profile-guided tree-shaking from an execution trace produced by `wasmshake instrument` |
 | `--on-cold=trap\|split` | Cold-function policy for `--profile` (`trap` folds cold refs into 1 shared 3B `unreachable` stub/sig; `split` emits `primary.wasm` + lazy `secondary.wasm`) |
 | `--split-out=<sec.wasm>` | Output path for the lazy-loaded secondary module when `--on-cold=split` |
-| `--gc-data-profile` | **v0.4 Extreme:** zero untouched linear-memory `.data` blocks (active + passive `start`-init) using `data_trace` & split out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` to `secondary.wasm` for automatic lazy restoration!) |
-| `--prune-cold-blocks` | **v0.4 Extreme:** replace never-executed `if`/`else`/`br_table` switch arms with 1-byte `unreachable` using `block_trace` + cascade DCE to newly unreachable callees |
+| `--gc-data-profile` | **v0.4/v0.5:** zero untouched linear-memory `.data` blocks (32B/64B/256B, active + passive `start`-init) using `data_trace` & split out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` to `secondary.wasm`!) |
+| `--prune-cold-blocks` | **v0.4/v0.5:** replace never-executed `if`/`else`/`br_table` switch arms with 1-byte `unreachable` using `block_trace` + cascade DCE to newly unreachable callees |
+| `--opt` | **v0.5.0:** pure-Odin post-shake bytecode optimizer (peephole/CFG cleanup, size-guarded Dead-Argument Elimination, size-guarded tiny leaf inlining, dead-local compaction + type dedup) |
+| `--reorder-funcs` | **v0.5.0:** compression-aware DFS call-graph + 1-byte LEB128 hot-callee function reordering (remaps all code/exports/elems/start/name indices) |
 | `--prune-indirect-by-sig` | Signature-filtered `call_indirect` table pruning on closed tables |
 | `--closed-tables` | Treat imported/exported tables as closed (opt-in for Emscripten/`wasm-bindgen`) |
 | `--closed-table=<idx>` | Treat a specific table index as closed (repeatable) |
@@ -78,26 +91,29 @@ make test    # odin test tests -vet
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
 
-### v0.4.0 Extreme Benchmarks & 8 Real-World TypeScript Showcases (`examples/real-world-ts/`)
+### v0.5.0 Breakthroughs & 8 Real-World TypeScript Showcases (`examples/real-world-ts/`)
 
-v0.4.0 cracks the remaining **`.data` wall** (`2–3 MiB` of stripped `.rodata`/strings/codec tables) and **giant-function wall** (dead `if`/`else`/`br_table` switch arms inside hot functions) **without `--emit-relocs` and without shifting a single linear-memory address**, via 3 pure-Odin passes:
+**v0.5.0** breaks through the **startup initialization wall** (`__wasm_call_ctors`, `OrtInit`, ONNX protobuf parsing & graph optimization, `tfjs` init, `libheif` decoder registration) with **4 pure `.wasm → .wasm` zero-source levers**:
 
-1. **Pass A — Dynamic Linear-Memory `.data` Tracing & Pruning (`--trace-data` + `--gc-data-profile`)**: Probes every memory load/store/SIMD/atomic/`memory.copy` + JS-import `.rodata` pointer (Embind / `wasm-bindgen`) across both active memory-0 segments AND Emscripten `-pthread` passive `start`-init segments (`memory.init`). Zeroes untouched blocks and splits out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` into `secondary.wasm` active segments so cold workloads like Transformer / Blur+Rotate / `minifySync` restore cold `.data` automatically on lazy load!).
-2. **Pass B — Branch / Switch-Arm Pruning (`--trace-blocks` + `--prune-cold-blocks`) + Cold-Call Folding & Unreachable-Tail Truncation**: Replaces never-executed `if`/`else`/post-`end` (`br_table` switch) arms with 1-byte `unreachable`, folds direct calls to cold functions to `unreachable`, truncates unreachable tails, and runs reachability + `--icf=safe` afterwards so newly orphaned callees, stubs, globals, types, and imports vanish too.
-3. **Pass C — Dead-Local & `nop` Compaction**: Strips `nop` instructions and compacts unreferenced declared locals (remapping `local.get`/`set`/`tee`).
+1. **Wizer-Style Build-Time Pre-Initialization (`expose-globals` + `preinit` + `wasmshake-plugin/preinit`)**: Exports internal mutable scalar globals (`__ws_g_<idx>`) + memory (`__ws_mem`), snapshots post-init globals & sparse non-zero linear memory into compact `WSS1` binary format, raises `memory[0]` min pages if needed, patches mutable global initializers to exact constants, neutralizes `--drop-start` and `--noop=fn[=ret]` one-shot init functions, and reconstructs zero-trimmed active `.data` segments. Following up with inference-only trace + shake eliminates ~17,400 unused ONNX Runtime functions (kernel registration + ONNX protobuf parser + graph optimizer) AND shrinks startup latency by **13–26×**!
+2. **Finer-Grained `.data` Tracing (`--data-block=32` / `64`)**: Upgraded 2-level `64×64` `br_table` bitmask dispatch supports up to `4,096` packed `i64` globals (`262,144` blocks = **16 MiB @ 64 B** or **8 MiB @ 32 B**), shaving an extra `10–55 KB` off multi-MB C++/Rust `.data` sections.
+3. **Pure-Odin Post-Shake Bytecode Optimizer (`--opt`)**: Iterative peephole & CFG cleanup (`nop`, `const/local.get/global.get + drop`, `local.tee + drop`, empty `else`, empty `if`, untargeted void `block`, `if unreachable else B end`), size-guarded Dead-Argument Elimination (DAE) on internal non-address-taken functions, and size-guarded tiny leaf function inlining (`<= 16 B`, 0 locals, no control flow).
+4. **Compression-Aware Function Reordering (`--reorder-funcs`)**: Packs frequently-called functions into 1-byte LEB128 slots (`< 128`) and orders remaining functions by DFS call-graph locality + `(type, size)` clustering, improving both raw and Brotli-11 / Gzip-9 sizes.
 
-Every reduction below is verified by `examples/real-world-ts/run_all.mjs`: `tsc --noEmit` (`0` errors across all 8 crisp 15–30 line `.ts` scripts), `wasmshake check`, `WebAssembly.validate(buf) === true`, AND **100% live output parity on unseen inputs**:
+Every row below is verified by `examples/real-world-ts/run_all.mjs` (plus `scripts/verify_v05_preinit_opt.mjs`): `tsc --noEmit` (`0` errors across all 8 `.ts` scripts), `wasmshake check`, `WebAssembly.validate(buf) === true`, AND **100% live output parity on unseen inputs**:
 
-| TypeScript Showcase (`examples/real-world-ts/`) | Real-World Library | Original | v0.3.0 | **v0.4.0 Extreme** | **Total Saved** | **v0.4 Brotli** |
-|---|---|---:|---:|---:|---:|---:|
-| [`01-tinyquery-transpile.ts`](examples/real-world-ts/01-tinyquery-transpile.ts) | TinyQuery SQL Transpiler (Odin) | `2.11 MiB` | `476.9 KiB` | **`57.5 KiB`** | **`-97.34%`** | **`24.0 KiB`** |
-| [`02-photon-resize-gray.ts`](examples/real-world-ts/02-photon-resize-gray.ts) | `@silvia-odwyer/photon-node` (Rust) | `1.79 MiB` | `358.1 KiB` | **`16.2 KiB`** | **`-99.12%`** | **`6.0 KiB`** |
-| [`03-heic-decode.ts`](examples/real-world-ts/03-heic-decode.ts) | `libheif-js` HEIC → RGBA (C++) | `1.39 MiB` | `468.9 KiB` | **`271.8 KiB`** | **`-80.90%`** | **`87.1 KiB`** |
-| [`04-onnx-cnn-infer.ts`](examples/real-world-ts/04-onnx-cnn-infer.ts) | `onnxruntime-web` Vision CNN (C++ SIMD+Threads) | `14.16 MiB` | `4.09 MiB` | **`2.95 MiB`** | **`-79.19%`** | **`374.9 KiB`** |
-| [`05-tfjs-conv2d.ts`](examples/real-world-ts/05-tfjs-conv2d.ts) | `@tensorflow/tfjs-backend-wasm` Conv2D+ReLU (C++) | `414.6 KiB` | `68.6 KiB` | **`26.6 KiB`** | **`-93.58%`** | **`11.5 KiB`** |
-| [`06-magick-resize.ts`](examples/real-world-ts/06-magick-resize.ts) | `@imagemagick/magick-wasm` Resize+Gray (C++) | `14.92 MiB` | `3.01 MiB` | **`224.4 KiB`** | **`-98.53%`** | **`76.5 KiB`** |
-| [`07-swc-strip-types.ts`](examples/real-world-ts/07-swc-strip-types.ts) | `@swc/wasm-web` TS → JS (Rust) | `17.73 MiB` | `2.76 MiB` | **`777.8 KiB`** | **`-95.72%`** | **`203.7 KiB`** |
-| [`08-highlighter-2langs.ts`](examples/real-world-ts/08-highlighter-2langs.ts) | 120-lang Highlighter → TS+SQL (Odin `--gc-relocs`) | `442.0 KiB` | `423.9 KiB` | **`11.6 KiB`** | **`-97.37%`** | **`3.6 KiB`** |
+| TypeScript Showcase (`examples/real-world-ts/`) | Real-World Library | Original | v0.3.0 | v0.4.0 | **v0.5.0** | **Saved** | **v0.5 Brotli** | **Startup (Orig → v0.5)** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| [`01-tinyquery-transpile.ts`](examples/real-world-ts/01-tinyquery-transpile.ts) | TinyQuery SQL Transpiler (Odin) | `2.13 MiB` | `478.3 KiB` | `57.7 KiB` | **`56.2 KiB`** | **`-97.42%`** | **`23.4 KiB`** | `3.84 → 0.48 ms` |
+| [`02-photon-resize-gray.ts`](examples/real-world-ts/02-photon-resize-gray.ts) | `@silvia-odwyer/photon-node` (Rust) | `1.79 MiB` | `358.1 KiB` | `16.2 KiB` | **`16.2 KiB`** | **`-99.12%`** | **`6.0 KiB`** | `4.24 → 1.90 ms` |
+| [`03-heic-decode.ts`](examples/real-world-ts/03-heic-decode.ts) | `libheif-js` HEIC → RGBA (C++)* | `1.39 MiB` | `468.9 KiB` | `271.8 KiB` | **`266.6 KiB`** | **`-81.26%`** | **`85.6 KiB`** | `17.26 → 12.30 ms` |
+| [`04-onnx-cnn-infer.ts`](examples/real-world-ts/04-onnx-cnn-infer.ts) | `onnxruntime-web` Vision CNN (**Preinit**) | `14.16 MiB` | `4.09 MiB` | `2.95 MiB` | **`166.2 KiB`** | **`-98.85%`** | **`54.1 KiB`** | `161.24 → 12.38 ms` |
+| [`05-tfjs-conv2d.ts`](examples/real-world-ts/05-tfjs-conv2d.ts) | `@tensorflow/tfjs-backend-wasm` (**Preinit**) | `414.6 KiB` | `68.6 KiB` | `26.6 KiB` | **`24.3 KiB`** | **`-94.15%`** | **`10.7 KiB`** | `3.36 → 3.17 ms` |
+| [`06-magick-resize.ts`](examples/real-world-ts/06-magick-resize.ts) | `@imagemagick/magick-wasm` Resize+Gray | `14.92 MiB` | `3.01 MiB` | `224.4 KiB` | **`214.6 KiB`** | **`-98.60%`** | **`73.1 KiB`** | `56.71 → 22.86 ms` |
+| [`07-swc-strip-types.ts`](examples/real-world-ts/07-swc-strip-types.ts) | `@swc/wasm-web` TS → JS (Rust) | `17.73 MiB` | `2.77 MiB` | `778.9 KiB` | **`772.2 KiB`** | **`-95.75%`** | **`202.3 KiB`** | `60.07 → 23.35 ms` |
+| [`08-highlighter-2langs.ts`](examples/real-world-ts/08-highlighter-2langs.ts) | 120-lang Highlighter (`--gc-relocs`) | `442.0 KiB` | `423.9 KiB` | `11.6 KiB` | **`11.6 KiB`** | **`-97.37%`** | **`3.6 KiB`** | `0.74 → 0.56 ms` |
+
+*\*`libheif-js` with Wizer-style C-API preinit (`--noop=R,aa`, verified in `scripts/verify_v05_preinit_opt.mjs`) shrinks even further to **`244.4 KiB` (`-82.82%`) / `77.1 KiB` Brotli-11** with **`13.48 ms → 6.51 ms`** startup and 100% exact RGBA pixel parity!*
 
 **Lazy Split (`--on-cold=split --gc-data-profile`) Cold `.data` Restoration (100% live hot + lazy cold parity):**
 - **`@imagemagick/magick-wasm`**: `14.92 MiB → 704.8 KiB` primary (**`-95.39%`** initial payload!), moving **`2.42 MiB`** of cold `.data` to `secondary.wasm` (restored automatically on first lazy `blur` + `rotate` call!)

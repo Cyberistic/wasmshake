@@ -35,6 +35,9 @@ Shake_Options :: struct {
 	profile_min_blk_func:  int,
 	profile_min_blk_arm:   int,
 	profile_hot_blocks:    []bool,   // len == total block sites across module
+	// v0.5.0 Post-shake optimizer & compression-aware function reordering:
+	opt:                   bool,     // Peephole/CFG cleanup + DAE + size-guarded tiny leaf inlining
+	reorder_funcs:         bool,     // Compression-aware DFS call-graph + hot-LEB function reordering
 }
 
 Shake_Report :: struct {
@@ -84,6 +87,14 @@ Shake_Report :: struct {
 	profile_truncated_tails:   int,
 	compact_nops_stripped:     int,
 	compact_locals_removed:    int,
+	// v0.5.0 optimizer & reordering stats:
+	opt_peephole_edits:        int,
+	opt_dae_funcs:             int,
+	opt_dae_params:            int,
+	opt_inlined_funcs:         int,
+	opt_inlined_sites:         int,
+	opt_bytes_saved:           int,
+	reordered_funcs:           bool,
 }
 
 Table_Open_Flag :: enum {
@@ -1792,5 +1803,49 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 
 	out_bytes := encode_module(&out_mod, allocator)
 	report.out_bytes = len(out_bytes)
+
+	// v0.5.0 Post-shake bytecode optimizer (`--opt`).
+	if opts.opt {
+		m_opt, perr := parse_module(out_bytes)
+		if perr != .None {
+			delete(out_bytes)
+			return nil, report, perr
+		}
+		opt_bytes, orep, oerr := opt_module(&m_opt, opts.icf_mode, opts.strip_custom, allocator)
+		module_destroy(&m_opt)
+		if oerr != .None {
+			delete(out_bytes)
+			return nil, report, oerr
+		}
+		delete(out_bytes)
+		out_bytes = opt_bytes
+		report.opt_peephole_edits = orep.peephole_nops + orep.peephole_drops + orep.peephole_elses + orep.peephole_blocks + orep.peephole_ifs
+		report.opt_dae_funcs = orep.dae_funcs
+		report.opt_dae_params = orep.dae_params_removed
+		report.opt_inlined_funcs = orep.inlined_funcs
+		report.opt_inlined_sites = orep.inlined_sites
+		report.opt_bytes_saved = orep.bytes_saved
+		report.out_bytes = len(out_bytes)
+	}
+
+	// v0.5.0 Compression-aware function reordering (`--reorder-funcs`).
+	if opts.reorder_funcs {
+		m_re, perr := parse_module(out_bytes)
+		if perr != .None {
+			delete(out_bytes)
+			return nil, report, perr
+		}
+		re_bytes, rerr := reorder_module_funcs(&m_re, allocator)
+		module_destroy(&m_re)
+		if rerr != .None {
+			delete(out_bytes)
+			return nil, report, rerr
+		}
+		delete(out_bytes)
+		out_bytes = re_bytes
+		report.reordered_funcs = true
+		report.out_bytes = len(out_bytes)
+	}
+
 	return out_bytes, report, .None
 }

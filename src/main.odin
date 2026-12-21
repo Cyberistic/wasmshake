@@ -11,11 +11,13 @@ print_usage :: proc() {
 	fmt.println(`wasmshake — zero-dependency WebAssembly tree-shaker in Odin
 
 Usage:
-  wasmshake inspect    <in.wasm> [--top=N] [--per-export]
-  wasmshake bloat      <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
-  wasmshake instrument <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--quiet] [--report-json]
-  wasmshake shake      <in.wasm> -o <out.wasm> [options]
-  wasmshake check      <in.wasm>
+  wasmshake inspect        <in.wasm> [--top=N] [--per-export]
+  wasmshake bloat          <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
+  wasmshake instrument     <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--quiet] [--report-json]
+  wasmshake expose-globals <in.wasm> -o <exposed.wasm> [--quiet] [--report-json]
+  wasmshake preinit        <in.wasm> --snapshot=<snap.bin> [--noop=fn1,fn2,...] [--drop-start] -o <preinit.wasm> [--quiet] [--report-json]
+  wasmshake shake          <in.wasm> -o <out.wasm> [options]
+  wasmshake check          <in.wasm>
 
 Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
@@ -25,6 +27,8 @@ Shake options:
   --split-out=<sec.wasm>    Output path for lazy-loaded secondary module when --on-cold=split
   --gc-data-profile         Prune untouched linear-memory .data blocks using data_trace from --profile
   --prune-cold-blocks       Replace cold if/else/switch arms with 1B unreachable using block_trace from --profile
+  --opt                     Post-shake bytecode optimizer (peephole/CFG cleanup, DAE, size-guarded leaf inlining)
+  --reorder-funcs           Compression-aware DFS call-graph & hot-LEB function reordering
   --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
   --closed-table=<idx>      Treat specific table index as closed (repeatable)
@@ -366,6 +370,10 @@ cmd_shake :: proc(args: []string) -> int {
 			opts.gc_data_profile = true
 		} else if arg == "--prune-cold-blocks" {
 			opts.prune_cold_blocks = true
+		} else if arg == "--opt" {
+			opts.opt = true
+		} else if arg == "--reorder-funcs" {
+			opts.reorder_funcs = true
 		} else if arg == "--prune-indirect-by-sig" {
 			opts.prune_indirect_by_sig = true
 		} else if arg == "--closed-tables" {
@@ -557,7 +565,7 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"profileDataZeroedBytes":%d,"profilePrunedBlocks":%d,"profileFoldedColdCalls":%d,"profileTruncatedTails":%d,"compactNopsStripped":%d,"compactLocalsRemoved":%d,"elapsedMs":%.2f,"prunedImports":[`,
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"profileDataZeroedBytes":%d,"profilePrunedBlocks":%d,"profileFoldedColdCalls":%d,"profileTruncatedTails":%d,"compactNopsStripped":%d,"compactLocalsRemoved":%d,"optPeepholeEdits":%d,"optDaeFuncs":%d,"optDaeParams":%d,"optInlinedFuncs":%d,"optInlinedSites":%d,"optBytesSaved":%d,"reorderedFuncs":%v,"elapsedMs":%.2f,"prunedImports":[`,
 			rep.orig_bytes, rep.out_bytes,
 			rep.orig_funcs, rep.kept_funcs,
 			rep.orig_func_imports, rep.kept_func_imports,
@@ -573,6 +581,8 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.profile_applied, rep.profile_hot_funcs, rep.profile_cold_funcs, rep.profile_cold_stubs,
 			rep.profile_data_zeroed_bytes, rep.profile_pruned_blocks, rep.profile_folded_cold_calls,
 			rep.profile_truncated_tails, rep.compact_nops_stripped, rep.compact_locals_removed,
+			rep.opt_peephole_edits, rep.opt_dae_funcs, rep.opt_dae_params,
+			rep.opt_inlined_funcs, rep.opt_inlined_sites, rep.opt_bytes_saved, rep.reordered_funcs,
 			elapsed_ms,
 		)
 		first := true
@@ -626,10 +636,162 @@ cmd_shake :: proc(args: []string) -> int {
 			fmt.printf("  Compact:    %d nops stripped | %d dead locals removed\n",
 				rep.compact_nops_stripped, rep.compact_locals_removed)
 		}
+		if rep.opt_peephole_edits > 0 || rep.opt_dae_funcs > 0 || rep.opt_inlined_funcs > 0 {
+			fmt.printf("  Opt:        %d peephole edits | %d DAE funcs (-%d params) | %d leaves inlined (%d sites) | -%d B\n",
+				rep.opt_peephole_edits, rep.opt_dae_funcs, rep.opt_dae_params,
+				rep.opt_inlined_funcs, rep.opt_inlined_sites, rep.opt_bytes_saved)
+		}
+		if rep.reordered_funcs {
+			fmt.println("  Reorder:    compression-aware DFS + hot-LEB function ordering applied")
+		}
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
 				rep.devirt_sigs, rep.devirt_sites)
 		}
+	}
+	return 0
+}
+
+cmd_expose_globals :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: expose-globals requires <in.wasm> -o <exposed.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown expose-globals option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: expose-globals requires <in.wasm> and -o <exposed.wasm>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, eerr := wasm.expose_globals_module(&m)
+	if eerr != .None { fmt.eprintf("error: expose-globals failed: %v\n", eerr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.printf(`{"origBytes":%d,"outBytes":%d,"exposedGlobals":%d,"exposedMemory":%v,"elapsedMs":%.2f}` + "\n",
+			rep.orig_bytes, rep.out_bytes, rep.exposed_globals, rep.exposed_memory, elapsed_ms)
+	} else if !quiet {
+		fmt.printf("wasmshake expose-globals: %s -> %s in %.2f ms (%d mutable globals + mem=%v exported)\n",
+			in_path, out_path, elapsed_ms, rep.exposed_globals, rep.exposed_memory)
+	}
+	return 0
+}
+
+cmd_preinit :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: preinit requires <in.wasm> --snapshot=<snap.bin> -o <preinit.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	snap_path := ""
+	drop_start := false
+	quiet := false
+	report_json := false
+	noop_list := make([dynamic]string)
+	defer delete(noop_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--snapshot=") { snap_path = arg[len("--snapshot="):] }
+		else if strings.has_prefix(arg, "--noop=") {
+			raw := arg[len("--noop="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&noop_list, t) }
+			}
+		} else if arg == "--drop-start" { drop_start = true }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown preinit option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" || out_path == "" || snap_path == "" {
+		fmt.eprintln("error: preinit requires <in.wasm>, --snapshot=<snap.bin>, and -o <preinit.wasm>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	snap_data, serr := os.read_entire_file(snap_path, context.allocator)
+	if serr != nil { fmt.eprintf("error: failed to read snapshot %s: %v\n", snap_path, serr); return 1 }
+	defer delete(snap_data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, prerr := wasm.preinit_module(&m, wasm.Preinit_Options{
+		snapshot_bytes = snap_data,
+		noop_funcs     = noop_list[:],
+		drop_start     = drop_start,
+	})
+	if prerr != .None { fmt.eprintf("error: preinit failed: %v\n", prerr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.printf(`{"origBytes":%d,"outBytes":%d,"memPages":%d,"patchedGlobals":%d,"noopedFuncs":%d,"droppedStart":%v,"dataSegments":%d,"dataBytes":%d,"elapsedMs":%.2f}` + "\n",
+			rep.orig_bytes, rep.out_bytes, rep.mem_pages, rep.patched_globals, rep.nooped_funcs,
+			rep.dropped_start, rep.data_segments, rep.data_bytes, elapsed_ms)
+	} else if !quiet {
+		fmt.printf("wasmshake preinit: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Memory:     %d pages | %d active data segments (%d B non-zero)\n", rep.mem_pages, rep.data_segments, rep.data_bytes)
+		fmt.printf("  Patched:    %d globals | %d no-op funcs | drop-start=%v\n", rep.patched_globals, rep.nooped_funcs, rep.dropped_start)
 	}
 	return 0
 }
@@ -649,6 +811,10 @@ main :: proc() {
 		code = cmd_bloat(rest)
 	case "instrument":
 		code = cmd_instrument(rest)
+	case "expose-globals":
+		code = cmd_expose_globals(rest)
+	case "preinit":
+		code = cmd_preinit(rest)
 	case "shake":
 		code = cmd_shake(rest)
 	case "check":

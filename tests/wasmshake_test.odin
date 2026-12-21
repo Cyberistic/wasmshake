@@ -1471,3 +1471,287 @@ test_v04_profile_json_data_and_blocks :: proc(t: ^testing.T) {
 	testing.expect_value(t, prof.block_hot_count, 2)
 	testing.expect(t, !prof.block_hot_sites[0] && prof.block_hot_sites[1] && prof.block_hot_sites[4], "block mask mismatch")
 }
+
+// ============================================================================
+// v0.5.0 Unit Tests: Preinit, Fine-Grained Data Tracing, --opt, --reorder-funcs
+// ============================================================================
+
+@(test)
+test_v05_expose_globals_and_preinit_snapshot :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 1) // f0 = start (void), f1 = init_fn () -> i32
+
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01} // 1 memory, min=1 page
+
+	// 4 mutable scalar globals (i32, i64, f32, f64) + 1 immutable i32 global
+	append(&m.globals,
+		wasm.Global_Def{valtype = []u8{0x7F}, mutable = 1, init_expr = []u8{0x41, 0x00, 0x0B}},
+		wasm.Global_Def{valtype = []u8{0x7E}, mutable = 1, init_expr = []u8{0x42, 0x00, 0x0B}},
+		wasm.Global_Def{valtype = []u8{0x7D}, mutable = 1, init_expr = []u8{0x43, 0, 0, 0, 0, 0x0B}},
+		wasm.Global_Def{valtype = []u8{0x7C}, mutable = 1, init_expr = []u8{0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B}},
+		wasm.Global_Def{valtype = []u8{0x7F}, mutable = 0, init_expr = []u8{0x41, 0x07, 0x0B}},
+	)
+	append(&m.exports, wasm.Export{name = "init_fn", kind = .Func, index = 1})
+	m.has_start = true
+	m.start_func = 0
+	// f0 initializes passive seg 0 via memory.init, f1 returns 1
+	append(&m.codes,
+		[]u8{0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x04, 0xFC, 0x08, 0x00, 0x00, 0x0B},
+		[]u8{0x00, 0x41, 0x01, 0x0B},
+	)
+	append(&m.datas, wasm.Data_Segment{flags = 1, bytes = []u8{1, 2, 3, 4}})
+	m.has_data_count = true
+	m.data_count = 1
+
+	// Step 1: expose-globals
+	exp_bytes, erep, eerr := wasm.expose_globals_module(&m)
+	testing.expect_value(t, eerr, wasm.Error.None)
+	defer delete(exp_bytes)
+	testing.expect_value(t, erep.exposed_globals, 4)
+	testing.expect(t, erep.exposed_memory, "expected __ws_mem exported")
+
+	m_exp, perr := wasm.parse_module(exp_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&m_exp)
+	found_mem := false
+	found_g3 := false
+	found_g4 := false
+	for ex in m_exp.exports {
+		if ex.name == "__ws_mem" && ex.kind == .Memory { found_mem = true }
+		if ex.name == "__ws_g_3" && ex.kind == .Global && ex.index == 3 { found_g3 = true }
+		if ex.name == "__ws_g_4" { found_g4 = true }
+	}
+	testing.expect(t, found_mem && found_g3 && !found_g4, "unexpected exposed exports")
+
+	// Step 2: Build WSS1 snapshot (mem_pages=2, 4 globals, 1 chunk with 20B zero run inside)
+	snap := make([dynamic]u8)
+	defer delete(snap)
+	put_u32 :: proc(b: ^[dynamic]u8, v: u32) {
+		append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
+	}
+	put_u64 :: proc(b: ^[dynamic]u8, v: u64) {
+		for sh in u32(0) ..< 8 { append(b, u8(v >> (sh * 8))) }
+	}
+	append(&snap, 'W', 'S', 'S', '1')
+	put_u32(&snap, 2) // mem_pages = 2
+	put_u32(&snap, 4) // num_globals = 4
+	put_u32(&snap, 1) // num_chunks = 1
+	// g0: i32 = -42
+	neg42: i32 = -42
+	put_u32(&snap, 0); append(&snap, 0x7F); put_u32(&snap, u32(neg42))
+	// g1: i64 = 0x0102030405060708
+	put_u32(&snap, 1); append(&snap, 0x7E); put_u64(&snap, 0x0102030405060708)
+	// g2: f32 = 3.5 (0x40600000)
+	put_u32(&snap, 2); append(&snap, 0x7D); put_u32(&snap, 0x40600000)
+	// g3: f64 = -12.25 (0xC028800000000000)
+	put_u32(&snap, 3); append(&snap, 0x7C); put_u64(&snap, 0xC028800000000000)
+	// chunk at offset 16: [0xAA, 0xBB] + 20 zeros + [0xCC, 0xDD]
+	put_u32(&snap, 16)
+	put_u32(&snap, 24)
+	append(&snap, 0xAA, 0xBB)
+	for _ in 0 ..< 20 { append(&snap, 0) }
+	append(&snap, 0xCC, 0xDD)
+
+	pre_bytes, prep, prerr := wasm.preinit_module(&m, wasm.Preinit_Options{
+		snapshot_bytes = snap[:],
+		noop_funcs     = []string{"init_fn=777"},
+		drop_start     = true,
+	})
+	testing.expect_value(t, prerr, wasm.Error.None)
+	defer delete(pre_bytes)
+	testing.expect_value(t, prep.patched_globals, 4)
+	testing.expect_value(t, prep.nooped_funcs, 1)
+	testing.expect(t, prep.dropped_start, "expected dropped_start")
+	testing.expect_value(t, prep.data_segments, 2) // zero-run split into 2 active segments
+	testing.expect_value(t, prep.data_bytes, 4)
+
+	m_pre, perr2 := wasm.parse_module(pre_bytes)
+	testing.expect_value(t, perr2, wasm.Error.None)
+	defer wasm.module_destroy(&m_pre)
+	testing.expect(t, !m_pre.has_start, "start section should be dropped")
+	testing.expect(t, !m_pre.has_data_count, "data count should vanish when no data_refs remain")
+	testing.expect_value(t, len(m_pre.datas), 2)
+	// Verify memory min raised to 2
+	mr := wasm.reader_init(m_pre.memory_raw)
+	mcnt, _ := wasm.read_uleb32(&mr)
+	testing.expect_value(t, mcnt, u32(1))
+	_, mmin, _, _, _ := wasm.read_limits(&mr)
+	testing.expect_value(t, mmin, u64(2))
+	// Verify g0 == -42
+	g0v, g0ok := wasm.eval_const_i32_expr(m_pre.globals[0].init_expr)
+	testing.expect(t, g0ok && g0v == -42, "g0 init_expr should evaluate to -42")
+	// Verify init_fn returns 777
+	testing.expect(t, len(m_pre.codes[1]) >= 4 && m_pre.codes[1][0] == 0x00 && m_pre.codes[1][1] == 0x41, "init_fn should be i32.const 777")
+}
+
+@(test)
+test_v05_fine_grained_data_block_64_and_32 :: proc(t: ^testing.T) {
+	// 12 MiB span at 64 B granularity requires 3072 i64 globals (<= 4096 v0.5 cap!).
+	bs, sh, nb, nw := wasm.choose_data_block_params(0, 12 * 1024 * 1024, 64)
+	testing.expect_value(t, bs, u32(64))
+	testing.expect_value(t, sh, u32(6))
+	testing.expect_value(t, nb, 196608)
+	testing.expect_value(t, nw, 3072)
+
+	// Instrument a module with 128 KiB data at 32 B granularity (64+ globals -> exercises 2-level 64x64 br_table!).
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x04}
+	append(&m.exports, wasm.Export{name = "load_u8", kind = .Func, index = 0})
+	append(&m.codes, []u8{0x00, 0x20, 0x00, 0x2D, 0x00, 0x00, 0x0B})
+	big_data := make([]u8, 131072)
+	defer delete(big_data)
+	big_data[0] = 1
+	big_data[len(big_data) - 1] = 2
+	append(&m.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x00, 0x0B}, bytes = big_data})
+
+	inst_bytes, irep, ierr := wasm.instrument_module(&m, wasm.Instrument_Options{
+		trace_data      = true,
+		data_block_size = 32,
+	})
+	testing.expect_value(t, ierr, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect_value(t, irep.data_block_size, u32(32))
+	testing.expect_value(t, irep.data_mask_words, 64)
+
+	mi, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mi)
+	for body in mi.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}
+
+@(test)
+test_v05_opt_peephole_dae_and_leaf_inline :: proc(t: ^testing.T) {
+	// f0 (exported `main(x: i32) -> i32`):
+	//   - contains `nop`, `i32.const 99; drop`, `local.tee 1; drop`, empty trailing `else`,
+	//     empty `if (void) end`, untargeted `block (void)` wrapping `br 1`, and `if (void) unreachable else ... end`
+	//   - calls f1(x, 123) where f1 ignores its 2nd param (DAE!)
+	//   - calls f2(res) where f2 is tiny leaf `local.get 0; i32.const 7; i32.add; end` (Leaf inline!)
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F}, params = []u8{0x7F, 0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 1, 0) // f0: (i32)->i32, f1: (i32,i32)->i32, f2: (i32)->i32
+	append(&m.exports, wasm.Export{name = "main", kind = .Func, index = 0})
+
+	// f0 body: 1 local (i32, idx 1)
+	b0 := []u8{
+		0x01, 0x01, 0x7F, // 1 i32 local (idx 1)
+		0x01,             // nop
+		0x41, 0x63, 0x1A, // i32.const 99; drop -> folded!
+		0x20, 0x00, 0x22, 0x01, 0x1A, // local.get 0; local.tee 1; drop -> local.set 1!
+		0x20, 0x00, 0x04, 0x40, 0x05, 0x0B, // if void else end -> empty else + empty if -> drop -> folded with local.get 0!
+		0x02, 0x40,       // block $outer (targeted)
+		0x02, 0x40,       // block $unused (untargeted -> collapsed, br 1 -> br 0!)
+		0x20, 0x00, 0x0D, 0x01, // local.get 0; br_if 1
+		0x0B,             // end $unused
+		0x0B,             // end $outer
+		0x20, 0x01,       // local.get 1 (arg0)
+		0x41, 0x7B,       // i32.const 123 (unused arg1 -> dropped + folded after DAE!)
+		0x10, 0x01,       // call f1
+		0x10, 0x02,       // call f2 (tiny leaf -> inlined!)
+		0x0B,             // end func
+	}
+	// f1: (a: i32, unused_b: i32) -> i32, has 1 declared local (idx 2 -> shifts to idx 1 after DAE!)
+	b1 := []u8{
+		0x01, 0x01, 0x7F, // 1 i32 local (orig idx 2)
+		0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x02, // local 2 = a + 1
+		0x20, 0x02, 0x20, 0x02, 0x6A, // return local2 + local2 (big enough not to inline)
+		0x41, 0x03, 0x6A, 0x41, 0x05, 0x6A, 0x0B,
+	}
+	// f2: tiny leaf (x: i32) -> i32: x + 7
+	b2 := []u8{0x00, 0x20, 0x00, 0x41, 0x07, 0x6A, 0x0B}
+	append(&m.codes, b0, b1, b2)
+
+	shaken, rep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		opt      = true,
+		icf_mode = .Safe,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+
+	testing.expect(t, rep.opt_peephole_edits >= 4, "expected peephole edits")
+	testing.expect_value(t, rep.opt_dae_funcs, 1)
+	testing.expect_value(t, rep.opt_dae_params, 1)
+	testing.expect_value(t, rep.opt_inlined_funcs, 1)
+	testing.expect_value(t, rep.opt_inlined_sites, 1)
+
+	mo, perr := wasm.parse_module(shaken)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mo)
+	// f2 was inlined and eliminated -> only 2 funcs remain (main + f1), and only 1 deduped type (i32)->(i32)!
+	testing.expect_value(t, len(mo.codes), 2)
+	testing.expect_value(t, len(mo.types), 1)
+	for body in mo.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}
+
+@(test)
+test_v05_reorder_funcs_and_name_section :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.func_types, 0, 0, 0, 1) // f0, f1, f2 -> i32; f3 = start () -> ()
+	// f2 is exported and calls f0; f3 (start) calls f1
+	append(&m.codes,
+		[]u8{0x00, 0x41, 0x0A, 0x0B},       // f0: return 10
+		[]u8{0x00, 0x41, 0x14, 0x0B},       // f1: return 20
+		[]u8{0x00, 0x10, 0x00, 0x0B},       // f2: call f0
+		[]u8{0x00, 0x10, 0x01, 0x1A, 0x0B}, // f3: call f1; drop
+	)
+	append(&m.exports, wasm.Export{name = "entry", kind = .Func, index = 2})
+	m.has_start = true
+	m.start_func = 3
+
+	// Attach a "name" custom section with subsection 1 function names.
+	name_payload := make([dynamic]u8)
+	defer delete(name_payload)
+	sub1 := make([dynamic]u8)
+	defer delete(sub1)
+	wasm.write_uleb32(&sub1, 4)
+	wasm.write_uleb32(&sub1, 0); wasm.write_name(&sub1, "fn_zero")
+	wasm.write_uleb32(&sub1, 1); wasm.write_name(&sub1, "fn_one")
+	wasm.write_uleb32(&sub1, 2); wasm.write_name(&sub1, "fn_entry")
+	wasm.write_uleb32(&sub1, 3); wasm.write_name(&sub1, "fn_start")
+	wasm.write_byte(&name_payload, 1)
+	wasm.write_uleb32(&name_payload, u32(len(sub1)))
+	wasm.write_bytes(&name_payload, sub1[:])
+	append(&m.customs, wasm.Custom_Section{name = "name", payload = name_payload[:]})
+
+	shaken, rep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		reorder_funcs = true,
+		strip_custom  = false,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect(t, rep.reordered_funcs, "expected reordered_funcs")
+
+	mo, perr := wasm.parse_module(shaken)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mo)
+	testing.expect_value(t, len(mo.codes), 4)
+	// Start function should be first in DFS order (new idx 0), and its name in "name" section must still be "fn_start"!
+	testing.expect_value(t, mo.start_func, u32(0))
+	testing.expect_value(t, mo.func_names[mo.start_func], "fn_start")
+	testing.expect_value(t, mo.func_names[mo.exports[0].index], "fn_entry")
+	for body in mo.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}

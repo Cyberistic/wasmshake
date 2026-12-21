@@ -43,6 +43,10 @@ const FLAG_ICF_ALL = 1 << 10;
 const FLAG_STRICT_EXPORTS = 1 << 11;
 const FLAG_GC_DATA_PROFILE = 1 << 12;
 const FLAG_PRUNE_COLD_BLOCKS = 1 << 13;
+const FLAG_OPT = 1 << 14;
+const FLAG_REORDER_FUNCS = 1 << 15;
+
+const PREINIT_FLAG_DROP_START = 1 << 0;
 
 const INST_FLAG_TRACE_DATA = 1 << 0;
 const INST_FLAG_TRACE_BLOCKS = 1 << 1;
@@ -94,6 +98,8 @@ export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
     trapStub: Boolean(flags.trapStub),
     stripCustom: Boolean(flags.stripCustom),
     keepImports: Boolean(flags.keepImports),
+    opt: Boolean(flags.opt),
+    reorderFuncs: Boolean(flags.reorderFuncs),
   }));
   h.update('\0');
   h.update(wasmBytes);
@@ -128,6 +134,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
     strictExports = false,
     gcDataProfile = false,
     pruneColdBlocks = false,
+    opt = false,
+    reorderFuncs = false,
   } = options;
 
   const ex = getWasmEngine();
@@ -159,6 +167,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
   if (strictExports) flags |= FLAG_STRICT_EXPORTS;
   if (gcDataProfile) flags |= FLAG_GC_DATA_PROFILE;
   if (pruneColdBlocks) flags |= FLAG_PRUNE_COLD_BLOCKS;
+  if (opt) flags |= FLAG_OPT;
+  if (reorderFuncs) flags |= FLAG_REORDER_FUNCS;
   const icfMode = normalizeIcf(icf);
   if (icfMode === 'safe') flags |= FLAG_ICF_SAFE;
   else if (icfMode === 'all') flags |= FLAG_ICF_ALL;
@@ -288,6 +298,65 @@ export function splitWasmInProcess(wasmBytes, profile, options = {}) {
 }
 
 /**
+ * Export all internal mutable scalar globals (`__ws_g_<idx>`) and memory (`__ws_mem`)
+ * purely in-process via bundled `wasmshake.wasm` for Wizer-style build-time snapshotting.
+ */
+export function exposeGlobalsInProcess(wasmBytes) {
+  const ex = getWasmEngine();
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const rc = ex.ws_expose_globals(inBytes.length);
+  if (rc !== 0) throw new Error(`wasmshake.wasm expose-globals failed with error code ${rc}`);
+
+  const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { bytes: outBytes, report, engine: 'wasm' };
+}
+
+/**
+ * Apply a `WSS1` post-init snapshot to a `.wasm` binary purely in-process via bundled `wasmshake.wasm`.
+ */
+export function preinitWasmInProcess(wasmBytes, snapshotBytes, options = {}) {
+  const { noopFuncs = [], dropStart = false } = options;
+  const ex = getWasmEngine();
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const snapBytes = snapshotBytes instanceof Uint8Array ? snapshotBytes : new Uint8Array(snapshotBytes);
+
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const snapPtr = ex.ws_alloc_snapshot(snapBytes.length);
+  if (!snapPtr) throw new Error('wasmshake.wasm: failed to allocate snapshot buffer');
+  new Uint8Array(ex.memory.buffer, snapPtr, snapBytes.length).set(snapBytes);
+
+  const noopStr = noopFuncs && noopFuncs.length > 0 ? noopFuncs.join(',') : '';
+  const noopBuf = Buffer.from(noopStr, 'utf8');
+  if (noopBuf.length > 0) {
+    const noopPtr = ex.ws_alloc_exports(noopBuf.length);
+    if (!noopPtr) throw new Error('wasmshake.wasm: failed to allocate noop buffer');
+    new Uint8Array(ex.memory.buffer, noopPtr, noopBuf.length).set(noopBuf);
+  }
+
+  const pflags = dropStart ? PREINIT_FLAG_DROP_START : 0;
+  const rc = ex.ws_preinit(inBytes.length, snapBytes.length, noopBuf.length, pflags >>> 0);
+  if (rc !== 0) throw new Error(`wasmshake.wasm preinit failed with error code ${rc}`);
+
+  const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { bytes: outBytes, report, engine: 'wasm' };
+}
+
+/**
  * Invoke `wasmshake` with content-addressable disk caching (atomic temp + rename)
  * and structured JSON metadce output.
  *
@@ -312,6 +381,8 @@ export function shakeWasmCached({
   trapStub = false,
   stripCustom = true,
   keepImports = false,
+  opt = false,
+  reorderFuncs = false,
 }) {
   const wasmBytes = readFileSync(wasmPath);
   const icfMode = normalizeIcf(icf);
@@ -326,6 +397,8 @@ export function shakeWasmCached({
     trapStub,
     stripCustom,
     keepImports,
+    opt,
+    reorderFuncs,
   };
   const key = computeCacheKey(wasmBytes, exportsList, flags);
   mkdirSync(cacheDir, { recursive: true });
@@ -370,6 +443,8 @@ export function shakeWasmCached({
     if (trapStub) args.push('--trap-stub');
     if (stripCustom) args.push('--strip-custom');
     if (keepImports) args.push('--keep-imports');
+    if (opt) args.push('--opt');
+    if (reorderFuncs) args.push('--reorder-funcs');
 
     try {
       const stdout = execFileSync(resolvedBin, args, { encoding: 'utf8' });
@@ -400,6 +475,8 @@ export function shakeWasmCached({
       trapStub,
       stripCustom,
       keepImports,
+      opt,
+      reorderFuncs,
     });
     outBytes = res.bytes;
     report = res.report;

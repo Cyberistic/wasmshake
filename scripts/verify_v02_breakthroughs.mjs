@@ -354,14 +354,17 @@ const rawWasmPath = join(OUT, '../wasmshake_raw.wasm');
 if (existsSync(rawWasmPath)) {
   const boot = shakeWasmInProcess(readFileSync(rawWasmPath), {
     exportsList: [
-      'memory', 'ws_alloc_in', 'ws_alloc_exports', 'ws_alloc_profile',
+      'memory', 'ws_alloc_in', 'ws_alloc_exports', 'ws_alloc_profile', 'ws_alloc_snapshot',
       'ws_shake', 'ws_instrument', 'ws_instrument_ex', 'ws_shake_profile', 'ws_split',
+      'ws_expose_globals', 'ws_preinit',
       'ws_out_ptr', 'ws_out_len', 'ws_sec_ptr', 'ws_sec_len',
       'ws_report_ptr', 'ws_report_len', 'ws_reset',
     ],
     pruneIndirectBySig: true,
     trimDataZeros: true,
     icf: 'safe',
+    opt: true,
+    reorderFuncs: true,
     stripCustom: true,
   });
   assertEq('self-host bootstrap byte-for-byte', boot.bytes, selfWasmBytes);

@@ -26,6 +26,10 @@ FLAG_ICF_ALL               :: u32(1 << 10)
 FLAG_STRICT_EXPORTS        :: u32(1 << 11)
 FLAG_GC_DATA_PROFILE       :: u32(1 << 12)
 FLAG_PRUNE_COLD_BLOCKS     :: u32(1 << 13)
+FLAG_OPT                   :: u32(1 << 14)
+FLAG_REORDER_FUNCS         :: u32(1 << 15)
+
+PREINIT_FLAG_DROP_START    :: u32(1 << 0)
 
 INST_FLAG_TRACE_DATA       :: u32(1 << 0)
 INST_FLAG_TRACE_BLOCKS     :: u32(1 << 1)
@@ -33,6 +37,7 @@ INST_FLAG_TRACE_BLOCKS     :: u32(1 << 1)
 g_in_buf:   []u8
 g_exp_buf:  []u8
 g_prof_buf: []u8
+g_snap_buf: []u8
 g_out_buf:  []u8
 g_sec_buf:  []u8
 g_rep_buf:  [dynamic]u8
@@ -68,6 +73,17 @@ ws_alloc_profile :: proc "c" (size: i32) -> ^u8 {
 		g_prof_buf = make([]u8, int(size))
 	}
 	return &g_prof_buf[0]
+}
+
+@(export)
+ws_alloc_snapshot :: proc "c" (size: i32) -> ^u8 {
+	context = runtime.default_context()
+	if size <= 0 { return nil }
+	if len(g_snap_buf) < int(size) {
+		if len(g_snap_buf) > 0 { delete(g_snap_buf) }
+		g_snap_buf = make([]u8, int(size))
+	}
+	return &g_snap_buf[0]
 }
 
 @(export)
@@ -109,6 +125,7 @@ ws_reset :: proc "c" () {
 	if len(g_in_buf) > 0   { delete(g_in_buf);   g_in_buf   = nil }
 	if len(g_exp_buf) > 0  { delete(g_exp_buf);  g_exp_buf  = nil }
 	if len(g_prof_buf) > 0 { delete(g_prof_buf); g_prof_buf = nil }
+	if len(g_snap_buf) > 0 { delete(g_snap_buf); g_snap_buf = nil }
 	if len(g_out_buf) > 0  { delete(g_out_buf);  g_out_buf  = nil }
 	if len(g_sec_buf) > 0  { delete(g_sec_buf);  g_sec_buf  = nil }
 	delete(g_rep_buf)
@@ -243,6 +260,8 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 		keep_imports          = (flags & FLAG_KEEP_IMPORTS) != 0,
 		keep_memory_export    = true,
 		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
+		opt                   = (flags & FLAG_OPT) != 0,
+		reorder_funcs         = (flags & FLAG_REORDER_FUNCS) != 0,
 	}
 
 	out_bytes, rep, serr := wasm.shake_module(&m, opts)
@@ -287,6 +306,13 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 	append_kv_int(&g_rep_buf, "profileHotFuncs", rep.profile_hot_funcs)
 	append_kv_int(&g_rep_buf, "profileColdFuncs", rep.profile_cold_funcs)
 	append_kv_int(&g_rep_buf, "profileColdStubs", rep.profile_cold_stubs)
+	append_kv_int(&g_rep_buf, "optPeepholeEdits", rep.opt_peephole_edits)
+	append_kv_int(&g_rep_buf, "optDaeFuncs", rep.opt_dae_funcs)
+	append_kv_int(&g_rep_buf, "optDaeParams", rep.opt_dae_params)
+	append_kv_int(&g_rep_buf, "optInlinedFuncs", rep.opt_inlined_funcs)
+	append_kv_int(&g_rep_buf, "optInlinedSites", rep.opt_inlined_sites)
+	append_kv_int(&g_rep_buf, "optBytesSaved", rep.opt_bytes_saved)
+	append_kv_bool(&g_rep_buf, "reorderedFuncs", rep.reordered_funcs)
 	append_str(&g_rep_buf, `,"prunedImports":[`)
 
 	first_imp := true
@@ -420,6 +446,8 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 		profile_min_blk_func  = prof.min_block_func,
 		profile_min_blk_arm   = prof.min_block_arm,
 		profile_hot_blocks    = prof.block_hot_sites,
+		opt                   = (flags & FLAG_OPT) != 0,
+		reorder_funcs         = (flags & FLAG_REORDER_FUNCS) != 0,
 	}
 
 	out_bytes, rep, serr := wasm.shake_module(&m, opts)
@@ -441,6 +469,84 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 	append_kv_int(&g_rep_buf, "profileTruncatedTails", rep.profile_truncated_tails)
 	append_kv_int(&g_rep_buf, "compactNopsStripped", rep.compact_nops_stripped)
 	append_kv_int(&g_rep_buf, "compactLocalsRemoved", rep.compact_locals_removed)
+	append_kv_int(&g_rep_buf, "optPeepholeEdits", rep.opt_peephole_edits)
+	append_kv_int(&g_rep_buf, "optDaeFuncs", rep.opt_dae_funcs)
+	append_kv_int(&g_rep_buf, "optDaeParams", rep.opt_dae_params)
+	append_kv_int(&g_rep_buf, "optInlinedFuncs", rep.opt_inlined_funcs)
+	append_kv_int(&g_rep_buf, "optInlinedSites", rep.opt_inlined_sites)
+	append_kv_int(&g_rep_buf, "optBytesSaved", rep.opt_bytes_saved)
+	append_kv_bool(&g_rep_buf, "reorderedFuncs", rep.reordered_funcs)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_expose_globals :: proc "c" (in_len: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, eerr := wasm.expose_globals_module(&m)
+	if eerr != .None { return -i32(eerr) - 100 }
+	g_out_buf = out_bytes
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
+	append_kv_int(&g_rep_buf, "exposedGlobals", rep.exposed_globals)
+	append_kv_bool(&g_rep_buf, "exposedMemory", rep.exposed_memory)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_preinit :: proc "c" (in_len: i32, snap_len: i32, noops_len: i32, preinit_flags: u32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+	if snap_len <= 0 || int(snap_len) > len(g_snap_buf) { return -2 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	noop_list := make([dynamic]string)
+	defer delete(noop_list)
+	if noops_len > 0 && int(noops_len) <= len(g_exp_buf) {
+		raw := string(g_exp_buf[:int(noops_len)])
+		for part in strings.split_iterator(&raw, ",") {
+			t := strings.trim_space(part)
+			if len(t) > 0 { append(&noop_list, t) }
+		}
+	}
+
+	out_bytes, rep, prerr := wasm.preinit_module(&m, wasm.Preinit_Options{
+		snapshot_bytes = g_snap_buf[:int(snap_len)],
+		noop_funcs     = noop_list[:],
+		drop_start     = (preinit_flags & PREINIT_FLAG_DROP_START) != 0,
+	})
+	if prerr != .None { return -i32(prerr) - 100 }
+	g_out_buf = out_bytes
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
+	append_kv_int(&g_rep_buf, "memPages", int(rep.mem_pages))
+	append_kv_int(&g_rep_buf, "patchedGlobals", rep.patched_globals)
+	append_kv_int(&g_rep_buf, "noopedFuncs", rep.nooped_funcs)
+	append_kv_bool(&g_rep_buf, "droppedStart", rep.dropped_start)
+	append_kv_int(&g_rep_buf, "dataSegments", rep.data_segments)
+	append_kv_int(&g_rep_buf, "dataBytes", rep.data_bytes)
 	append(&g_rep_buf, '}')
 	return 0
 }

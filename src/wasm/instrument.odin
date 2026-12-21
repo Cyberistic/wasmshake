@@ -79,10 +79,10 @@ emit_const_i32_fn :: proc(val: i32, allocator := context.allocator) -> []u8 {
 }
 
 // Emit `(word_idx: i32) -> i64` reading `global[base_gidx + word_idx]`.
-// Uses flat `if` for <= 64 words and chunked 64-way `br_table` for larger tables (max depth <= 67).
+// Uses flat `if` for <= 64 words and 2-level 64x64 `br_table` for larger tables (supports up to 4096 words, O(1) dispatch).
 @(private="file")
 emit_get_mask_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allocator) -> []u8 {
-	b := make([dynamic]u8, 0, max(n_words * 12 + 16, 16), allocator)
+	b := make([dynamic]u8, 0, max(n_words * 10 + 32, 32), allocator)
 	write_byte(&b, 0x00) // 0 locals
 	if n_words <= 64 {
 		for w in 0 ..< n_words {
@@ -97,15 +97,21 @@ emit_get_mask_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allo
 	} else {
 		CHUNK :: 64
 		n_chunks := (n_words + CHUNK - 1) / CHUNK
+		write_byte(&b, 0x02); write_byte(&b, 0x40) // block $outer_oob
+		for _ in 0 ..< n_chunks {
+			write_byte(&b, 0x02); write_byte(&b, 0x40)
+		}
+		write_byte(&b, 0x20); write_uleb32(&b, 0)
+		write_byte(&b, 0x41); write_sleb32(&b, 6)
+		write_byte(&b, 0x76) // i32.shr_u
+		write_byte(&b, 0x0E) // br_table
+		write_uleb32(&b, u32(n_chunks))
+		for c in 0 ..< n_chunks { write_uleb32(&b, u32(c)) }
+		write_uleb32(&b, u32(n_chunks)) // default -> $outer_oob
 		for c in 0 ..< n_chunks {
+			write_byte(&b, 0x0B) // end outer block c
 			start_w := c * CHUNK
 			cnt := min(CHUNK, n_words - start_w)
-			write_byte(&b, 0x20); write_uleb32(&b, 0)
-			write_byte(&b, 0x41); write_sleb32(&b, 6)
-			write_byte(&b, 0x76) // i32.shr_u
-			write_byte(&b, 0x41); write_sleb32(&b, i32(c))
-			write_byte(&b, 0x46) // i32.eq
-			write_byte(&b, 0x04); write_byte(&b, 0x40) // if void
 			write_byte(&b, 0x02); write_byte(&b, 0x40) // block $oob
 			for _ in 0 ..< cnt {
 				write_byte(&b, 0x02); write_byte(&b, 0x40)
@@ -115,9 +121,7 @@ emit_get_mask_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allo
 			write_byte(&b, 0x71) // i32.and
 			write_byte(&b, 0x0E) // br_table
 			write_uleb32(&b, u32(cnt))
-			for j in 0 ..< cnt {
-				write_uleb32(&b, u32(j))
-			}
+			for j in 0 ..< cnt { write_uleb32(&b, u32(j)) }
 			write_uleb32(&b, u32(cnt)) // default -> $oob
 			for j in 0 ..< cnt {
 				write_byte(&b, 0x0B) // end block j
@@ -127,8 +131,8 @@ emit_get_mask_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allo
 			write_byte(&b, 0x0B) // end $oob
 			write_byte(&b, 0x42); write_sleb64(&b, 0)
 			write_byte(&b, 0x0F) // return 0
-			write_byte(&b, 0x0B) // end if
 		}
+		write_byte(&b, 0x0B) // end $outer_oob
 	}
 	write_byte(&b, 0x42); write_sleb64(&b, 0) // out-of-range fallback
 	write_byte(&b, 0x0B)
@@ -136,7 +140,7 @@ emit_get_mask_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allo
 }
 
 // Emit O(1) `$__ws_set_data_bit(blk: i32) -> ()` setting bit `(blk & 63)` in `global[base_gidx + (blk >> 6)]`.
-// Uses 2-level 32x32 br_table dispatch (max nesting depth <= 66, supports up to 1024 globals = 65,536 blocks).
+// Uses 2-level 64x64 br_table dispatch (max nesting depth <= 130, supports up to 4096 globals = 262,144 blocks).
 @(private="file")
 emit_set_data_bit_fn :: proc(base_gidx: u32, n_words: int, allocator := context.allocator) -> []u8 {
 	b := make([dynamic]u8, 0, max(n_words * 16 + 64, 64), allocator)
@@ -160,14 +164,14 @@ emit_set_data_bit_fn :: proc(base_gidx: u32, n_words: int, allocator := context.
 	write_byte(&b, 0x86) // i64.shl
 	write_byte(&b, 0x21); write_uleb32(&b, 2)
 
-	emit_group :: proc(b: ^[dynamic]u8, base_gidx: u32, start_w: int, cnt: int, use_mask_31: bool) {
+	emit_group :: proc(b: ^[dynamic]u8, base_gidx: u32, start_w: int, cnt: int, use_mask_63: bool) {
 		write_byte(b, 0x02); write_byte(b, 0x40) // block $oob
 		for _ in 0 ..< cnt {
 			write_byte(b, 0x02); write_byte(b, 0x40)
 		}
 		write_byte(b, 0x20); write_uleb32(b, 1) // local.get word
-		if use_mask_31 {
-			write_byte(b, 0x41); write_sleb32(b, 31)
+		if use_mask_63 {
+			write_byte(b, 0x41); write_sleb32(b, 63)
 			write_byte(b, 0x71) // i32.and
 		}
 		write_byte(b, 0x0E) // br_table
@@ -186,17 +190,17 @@ emit_set_data_bit_fn :: proc(base_gidx: u32, n_words: int, allocator := context.
 		write_byte(b, 0x0B) // end $oob
 	}
 
-	if n_words <= 32 {
+	if n_words <= 64 {
 		emit_group(&b, base_gidx, 0, n_words, false)
 	} else {
-		GROUP :: 32
+		GROUP :: 64
 		n_groups := (n_words + GROUP - 1) / GROUP
 		write_byte(&b, 0x02); write_byte(&b, 0x40) // block $outer_oob
 		for _ in 0 ..< n_groups {
 			write_byte(&b, 0x02); write_byte(&b, 0x40)
 		}
 		write_byte(&b, 0x20); write_uleb32(&b, 1) // word
-		write_byte(&b, 0x41); write_sleb32(&b, 5)
+		write_byte(&b, 0x41); write_sleb32(&b, 6)
 		write_byte(&b, 0x76) // i32.shr_u
 		write_byte(&b, 0x0E) // br_table
 		write_uleb32(&b, u32(n_groups))

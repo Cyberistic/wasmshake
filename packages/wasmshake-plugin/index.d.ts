@@ -44,6 +44,13 @@ export interface WasmshakeReport {
   profileTruncatedTails?: number;
   compactNopsStripped?: number;
   compactLocalsRemoved?: number;
+  optPeepholeEdits?: number;
+  optDaeFuncs?: number;
+  optDaeParams?: number;
+  optInlinedFuncs?: number;
+  optInlinedSites?: number;
+  optBytesSaved?: number;
+  reorderedFuncs?: boolean;
   elapsedMs: number;
   engine?: 'native' | 'wasm';
   prunedImports: PrunedImport[];
@@ -154,6 +161,53 @@ export interface ShakeWasmInProcessOptions {
   profile?: WasmshakeTrace | number[] | string;
   gcDataProfile?: boolean;
   pruneColdBlocks?: boolean;
+  opt?: boolean;
+  reorderFuncs?: boolean;
+}
+
+export interface ExposeGlobalsReport {
+  origBytes: number;
+  outBytes: number;
+  exposedGlobals: number;
+  exposedMemory: boolean;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface PreinitOptions {
+  noopFuncs?: string[];
+  dropStart?: boolean;
+}
+
+export interface PreinitReport {
+  origBytes: number;
+  outBytes: number;
+  memPages: number;
+  patchedGlobals: number;
+  noopedFuncs: number;
+  droppedStart: boolean;
+  dataSegments: number;
+  dataBytes: number;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface CaptureSnapshotOptions {
+  wasmBytes?: Uint8Array;
+  memory?: WebAssembly.Memory;
+}
+
+export interface PreinitInitCallbackResult<T = unknown> {
+  instance: WebAssembly.Instance;
+  memory?: WebAssembly.Memory;
+  result?: T;
+}
+
+export interface PreinitWasmResult<T = unknown> {
+  bytes: Uint8Array;
+  snapshotBytes: Uint8Array;
+  report: PreinitReport;
+  initResult: T;
 }
 
 export interface ShakeWasmInProcessResult {
@@ -211,8 +265,26 @@ export function instrumentWasmInProcess(
 export function splitWasmInProcess(
   wasmBytes: Uint8Array,
   profile: WasmshakeTrace | number[] | string,
-  options?: Omit<ShakeWasmInProcessOptions, 'profile' | 'icf' | 'devirt' | 'devirtUnchecked' | 'trapStub' | 'pruneColdBlocks'>,
+  options?: Omit<ShakeWasmInProcessOptions, 'profile' | 'icf' | 'devirt' | 'devirtUnchecked' | 'trapStub' | 'pruneColdBlocks' | 'opt' | 'reorderFuncs'>,
 ): { primaryBytes: Uint8Array; secondaryBytes: Uint8Array; report: SplitReport; engine: 'wasm' };
+export function exposeGlobalsInProcess(
+  wasmBytes: Uint8Array,
+): { bytes: Uint8Array; report: ExposeGlobalsReport; engine: 'wasm' };
+export function preinitWasmInProcess(
+  wasmBytes: Uint8Array,
+  snapshotBytes: Uint8Array,
+  options?: PreinitOptions,
+): { bytes: Uint8Array; report: PreinitReport; engine: 'wasm' };
+export function parseGlobalValtypes(wasmBytes: Uint8Array): Map<number, number>;
+export function captureSnapshotFromInstance(
+  instance: WebAssembly.Instance,
+  options?: CaptureSnapshotOptions,
+): Uint8Array;
+export function preinitWasm<T = unknown>(
+  wasmBytes: Uint8Array,
+  runInit: (exposedBytes: Uint8Array) => Promise<PreinitInitCallbackResult<T>> | PreinitInitCallbackResult<T>,
+  options?: PreinitOptions,
+): Promise<PreinitWasmResult<T>>;
 export function extractTraceFromInstance(instance: WebAssembly.Instance): WasmshakeTrace;
 export function resetTraceOnInstance(instance: WebAssembly.Instance): void;
 export function isSplitPrimaryModule(mod: WebAssembly.Module): boolean;
