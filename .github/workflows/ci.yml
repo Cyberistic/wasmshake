@@ -42,12 +42,8 @@ jobs:
       - name: Run live V8 proposal & devirt verification
         run: make test-proposals
 
-      - name: Run v0.8 differential fuzzer & tier/auto/PR-action checks
-        run: |
-          node scripts/fuzz_wasmshake.mjs
-          ./wasmshake tier corpus/c_lib.wasm -o /tmp/ci_tier_c --quiet
-          node .github/actions/wasmshake-pr/action.mjs --base=corpus/c_lib.wasm --head=/tmp/ci_tier_c/app.wasm --bin=./wasmshake --top=5 >/dev/null
-          node packages/wasmshake-plugin/cli.mjs inspect corpus/c_lib.wasm --top=3 >/dev/null
+      - name: Run v0.8 1,200-case differential fuzzer
+        run: node scripts/fuzz_wasmshake.mjs
 
       - name: Verify wasmshake-plugin & self-hosted wasmshake.wasm
         working-directory: packages/wasmshake-plugin
@@ -96,3 +92,7 @@ jobs:
             console.log('AST + self-hosted parity + v0.6/v0.7 dts/split/fuse/defrag/to-js/bridge OK:', sh.report.origBytes, '->', sh.bytes.length, 'B | split primary:', sp.primaryBytes.length, 'B');
           "
           npm pack --dry-run
+          # Verify v0.8 tier + PR bloat-diff action + cli.mjs on tracked wasmshake.wasm
+          ../../wasmshake tier ./wasmshake.wasm -o /tmp/ci_tier_self --exports=memory,ws_out_len --quiet
+          node ../../.github/actions/wasmshake-pr/action.mjs --base=./wasmshake.wasm --head=/tmp/ci_tier_self/app.wasm --bin=../../wasmshake --top=5 >/dev/null
+          node ./cli.mjs inspect /tmp/ci_tier_self/app.wasm --top=3 >/dev/null
