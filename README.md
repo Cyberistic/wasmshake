@@ -97,8 +97,10 @@ make test    # odin test tests -vet
 # Autonomous one-command PGO + live parity CLI (v0.8.0 — zero trace boilerplate in workload.mjs!)
 npx wasmshake auto --wasm=app.wasm --run=workload.mjs --out=dist/shaken --split --markdown
 
-# Cloudflare Workers Free-Tier Edge Compiler (v0.9.0 — verifies < 1 MB gz & < 128 MB RAM + emits wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts!)
+# Cloudflare Workers Free-Tier Edge Compiler (v0.10.0 — pre-compiled CF trampoline pool ON by default + verifies < 1 MB gz & < 128 MB RAM + emits wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts!)
 ./wasmshake edge app.wasm -o dist/cf-worker --profile=trace.json --worker-name=my-edge-worker --budget-kb=1024
+# Opt-out or customize trampoline pool: --no-cf-trampolines | --cf-trampolines=vi:8,iii:4
+./wasmshake shake app.wasm -o app.cf.wasm --cf-trampolines=vi:8,iii:4 --opt --superopt --report-json
 
 # Pure-Odin E-Graph Algebraic Superoptimizer & Pure-Wasm Math Import Inliner (v0.9.0)
 ./wasmshake shake app.wasm -o app.opt.wasm --opt --superopt --inline-imports --icf=safe --trim-data-zeros --reorder-funcs
@@ -135,6 +137,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 | `--opt` | **v0.5.0:** pure-Odin post-shake bytecode optimizer (peephole/CFG cleanup, size-guarded Dead-Argument Elimination, size-guarded tiny leaf inlining, dead-local compaction + type dedup) |
 | `--superopt` | **v0.9.0:** pure-Odin union-find E-Graph algebraic superoptimizer (`i32`/`i64` identities, strength reduction, `rotl`/`rotr` synthesis, constant reassociation, pure `select` folding, LEB128-aware extraction) |
 | `--inline-imports` | **v0.9.0:** replace pure `Math.*` imports (`sqrt`/`abs`/`floor`/`ceil`/`trunc`/`min`/`max`/`exp`/`log`/`sin`/`cos`) with pure-Wasm bodies -> 0-import standalone `.wasm` + unlocks `to-js` |
+| `--cf-trampolines[=spec]` | **v0.10.0:** inject pre-compiled Cloudflare Workers callback trampoline pool (`__ws_cb.invoke_<sig>`) at the end of `table 0` (0 slot shift, 0 runtime `WebAssembly.Module()`; **DEFAULT ON** in `wasmshake edge`, opt-out via `--no-cf-trampolines`) |
 | `--keep-funcs=i1,i2,...` | **v0.9.0:** force specific defined function indices hot under `--profile` (emitted by `wasmshake bisect`) |
 | `--attest=<out.json>` | **v0.9.0:** emit deterministic SHA-256 provenance & subset proof manifest (`wasmshake/attest/v1`) verifiable via `wasmshake verify-attest` |
 | `--reorder-funcs` | **v0.5.0:** compression-aware DFS call-graph + 1-byte LEB128 hot-callee function reordering (remaps all code/exports/elems/start/name indices) |
@@ -152,6 +155,22 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 | `--strict-exports` | Error if any requested export name is not found in the module |
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
+
+### v0.10.0 Built-In Cloudflare Workers Zero-`WebAssembly.Module()` Trampolines & Production 5-Codec Edge Image Transformer (`scripts/verify_v010_cf_trampolines.mjs`, `examples/edge-image-transform/`)
+
+**v0.10.0** eliminates the exact Emscripten/Cloudflare Workers runtime Wasm codegen blocker that forced `dot-do/pglite` to fork Postgres from C source — **automatically at the binary + JS-glue level with ZERO source forks (and ON BY DEFAULT in `wasmshake edge`!)** — and hardens the flagship Cloudflare Workers Free-Tier Edge Image Transformer with real 12 MP JPEG, tiled 2048×1536 HEIC, AVIF output, EXIF auto-rotate, center-cropping, redirect SSRF re-validation, and HMAC-SHA256 signed URLs:
+
+1. **Pre-Compiled Cloudflare Workers Callback Trampoline Pool (`src/wasm/trampolines.odin`, `--cf-trampolines[=spec]`, DEFAULT ON in `wasmshake edge`)**:
+   - Inspects `table 0` (`funcref`) and reserves a compact trampoline pool at the **end** of the table (growing `table.min` safely, **0 existing slot shifts**; creates exported `__indirect_function_table` only when explicitly forced on a table-less module).
+   - Default 22-slot pool (`v:2,vi:4,vii:4,viii:2,ii:4,iii:4,iiii:2`) adds only **`+454 B` raw (`+227 B` gz)**: one `__ws_cb.invoke_<sig>(slot_idx, ...)` import per signature + tiny ~8-byte defined trampolines + one active `elem` segment, emitting a `trampolines` slot manifest in `edge-manifest.json` / `--report-json` and auto-wiring strict-TS trampoline runtime into generated `worker.ts`.
+   - **`wasmshake-plugin/cf-workers` (`packages/wasmshake-plugin/cf-workers.mjs`)**: exports `createCfTrampolineRuntime(manifest)` (`imports`, `addFunction`, `removeFunction`, `activeSlots`) and `patchEmscriptenForWorkers(jsSource)` (rewrites unmodified Emscripten `addFunction`/`removeFunction`/`convertJsFunctionToWasm`/`WebAssembly.instantiate`). Verified live in a strict `workerd` lockdown that **throws** on `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`, `WebAssembly.instantiateStreaming`, `WebAssembly.instantiate(ArrayBuffer)`, `eval`, and `new Function`!
+
+2. **Production-Hardened 5-Codec Cloudflare Workers Free-Tier `next-image-transformation` ([`examples/edge-image-transform/`](examples/edge-image-transform/))**:
+   - **All 5 shaken codecs in ONE Free-Tier Worker**: `photon` (`122.1 KiB` gz) + `mozjpeg_dec` (`24.1 KiB` gz) + `webp_enc` (`55.8 KiB` gz) + `libheif` (`157.2 KiB` gz) + **`avif_enc` (`327.0 KiB` gz, down from `1,099.1 KiB` gz!)** + `worker.mjs` (`56.7 KiB` gz) = **`742.8 KiB` gzipped** (`591.5 KiB` brotli) — **72.5%** of the 1,024 KiB Cloudflare Free-Tier cap (**281.2 KiB headroom!**).
+   - **Real High-Res Stress Tests (Strict `workerd` Lockdown)**:
+     - **4000×3000 (12 MP) JPEG** → `800×600` WebP + ThumbHash in **`196.7 ms`** (peak linear RAM **`100.13 MiB`**; MozJPEG uses `47.4 MiB` vs Photon's `170.8 MiB` OOM!).
+     - **2048×1536 Tiled Apple `.heic`** → `800×600` WebP + ThumbHash in **`155.1 ms`**; grand total peak linear RAM across **ALL 5 codecs simultaneously**: **`103.38 MiB / 128 MiB`**!
+   - **Security & Production Extras**: Redirect-hop SSRF re-validation (`fetchWithSafeRedirects`, `redirect: 'manual'`, `302 → 169.254.169.254` blocked with `403`, loop `> 5` hops → `502`), `MAX_INPUT_BYTES` (15 MiB) & `MAX_PIXELS` (20 MP) → `413 Payload Too Large`, zero-dep EXIF Orientation `1..8` (`II`/`MM`) auto-rotate (`exif.ts`), `height` + `fit=cover|contain|scale-down` center-cropping, optional Web Crypto HMAC-SHA256 signed URLs (`env.SIGNING_SECRET` → `401`), and `?format=avif` / `Accept: image/avif` negotiation — **0 Node built-ins**, **0 `WebAssembly.compile`/`Module()`**, strict `tsc` **0 errors**!
 
 ### v0.9.0 Flagship Cloudflare Workers Free-Tier Edge Image Optimizer, E-Graph Superoptimizer, Component Model Shaker, Bisector, Math Inliner & Cryptographic Attestation (`scripts/verify_v09_ecosystem.mjs`)
 

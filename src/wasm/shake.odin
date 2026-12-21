@@ -130,7 +130,6 @@ make_i32_const_expr :: proc(val: i32, allocator := context.allocator) -> []u8 {
 	return buf[:]
 }
 
-@(private="file")
 rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, drop_local_names := false, allocator := context.allocator) -> []u8 {
 	r := reader_init(payload)
 	out := make([dynamic]u8, 0, len(payload), allocator)

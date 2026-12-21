@@ -100,7 +100,8 @@ jobs:
           node ../../.github/actions/wasmshake-pr/action.mjs --base=./wasmshake.wasm --head=/tmp/ci_tier_self/app.wasm --bin=../../wasmshake --top=5 >/dev/null
           node ./cli.mjs inspect /tmp/ci_tier_self/app.wasm --top=3 >/dev/null
 
-      - name: Run v0.9 ecosystem & Cloudflare Workers edge image transform suite
+      - name: Run v0.9 & v0.10 ecosystem, CF trampolines & edge image transform suites
         run: |
           (cd examples/ts-e2e && npm ci)
           node scripts/verify_v09_ecosystem.mjs
+          node scripts/verify_v010_cf_trampolines.mjs

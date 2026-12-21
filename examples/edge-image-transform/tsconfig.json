@@ -12,6 +12,7 @@
   },
   "include": [
     "env.d.ts",
+    "exif.ts",
     "thumbhash.ts",
     "codecs.ts",
     "worker.ts",

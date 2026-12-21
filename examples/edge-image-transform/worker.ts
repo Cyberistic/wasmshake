@@ -1,25 +1,31 @@
 // Drop-In Cloudflare Workers Free-Tier `next-image-transformation` Service
-// Powered by WasmShake v0.9.0 (`photon.wasm` + `webp_enc.wasm` + `libheif.wasm`)
+// Powered by WasmShake v0.10.0 (`photon` + `mozjpeg_dec` + `webp_enc` + `libheif` + `avif_enc`)
 //
 // URL Contract:
 //   GET /healthz
-//   GET /image/<remote_url>?width=400&quality=80&format=webp|png|jpeg|json&thumbhash=1&meta=1
+//   GET /image/<remote_url>?width=400&height=400&fit=cover|contain|scale-down&quality=80&format=avif|webp|png|jpeg|json&thumbhash=1&meta=1[&sig=<hmac-sha256-hex>]
 //
-// Features:
-//   - Input formats:  PNG, JPEG, WebP, Apple `.heic`
-//   - Output formats: WebP (lossy with quality), PNG, JPEG (with quality)
-//   - Automatic `Accept: image/webp` content negotiation
-//   - Strict `env.ALLOWED_REMOTE_DOMAINS` hostname allowlist + SSRF guard (403 Forbidden)
-//   - Response headers: `X-Image-Width`, `X-Image-Height`, `X-Original-Width`, `X-Original-Height`,
-//     optional `X-ThumbHash` (`?thumbhash=1`), `Cache-Control: public, max-age=31536000, immutable`
-//   - Optional `?meta=1` / `?format=json` typed metadata JSON response
-//   - Cloudflare `caches.default` edge caching, ZERO runtime `WebAssembly.compile`, ZERO Node polyfills
+// Production Hardening (v0.10.0):
+//   - Input formats:  PNG, 12 MP JPEG (MozJPEG), WebP, tiled Apple `.heic`
+//   - Output formats: AVIF (shaken libaom), WebP, PNG, JPEG + `Accept: image/avif, image/webp` negotiation
+//   - EXIF Orientation auto-rotate (all 8 orientations 1..8, little-endian II & big-endian MM)
+//   - `height` + `fit=contain|cover|scale-down` exact center-cropping
+//   - Redirect-hop SSRF re-validation (`fetchWithSafeRedirects`, `redirect: 'manual'`, max 5 hops, 403/502)
+//   - Optional HMAC-SHA256 Signed URL verification (`env.SIGNING_SECRET`, Web Crypto `crypto.subtle`, constant-time)
+//   - DoS/OOM guards: `MAX_INPUT_BYTES` (15 MiB) & `MAX_PIXELS` (20 MP) -> `413 Payload Too Large`
+//   - Cloudflare `caches.default`, ZERO runtime `WebAssembly.compile`, ZERO `WebAssembly.Module()`, ZERO Node polyfills
 
-import { decodeAndTransformImage, type OutputFormat } from './codecs';
+import {
+  decodeAndTransformImage,
+  PayloadTooLargeError,
+  type FitMode,
+  type OutputFormat,
+} from './codecs';
 import { bytesToBase64, rgbaToThumbHash } from './thumbhash';
 
 export interface Env {
   readonly ALLOWED_REMOTE_DOMAINS?: string | undefined;
+  readonly SIGNING_SECRET?: string | undefined;
 }
 
 export interface ExecutionContext {
@@ -43,7 +49,9 @@ export interface ImageMetaResponse {
 }
 
 const IMAGE_ROUTE_PREFIX = '/image/';
-const MAX_TARGET_WIDTH = 4096;
+const MAX_TARGET_DIM = 4096;
+export const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MiB input cap
+const MAX_REDIRECT_HOPS = 5;
 
 function getEdgeCache(): CfCache | null {
   const g = globalThis as unknown as { caches?: { default?: CfCache } };
@@ -62,7 +70,6 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
   ) {
     return true;
   }
-  // IPv4 literal checks for RFC1918 / loopback / link-local / CGNAT
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (ipv4 !== null) {
     const a = Number(ipv4[1]);
@@ -73,7 +80,6 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
   }
-  // IPv6 ULA / link-local
   if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
   return false;
 }
@@ -86,7 +92,10 @@ function parseAllowedDomains(env: Env): readonly string[] {
     .filter((s) => s.length > 0);
 }
 
-function isAllowedRemoteUrl(rawUrl: string, env: Env): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly reason: string } {
+export function isAllowedRemoteUrl(
+  rawUrl: string,
+  env: Env,
+): { readonly ok: true; readonly url: URL } | { readonly ok: false; readonly reason: string } {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -118,24 +127,166 @@ function isAllowedRemoteUrl(rawUrl: string, env: Env): { readonly ok: true; read
   return { ok: true, url: parsed };
 }
 
+type SafeFetchResult =
+  | { readonly ok: true; readonly response: Response }
+  | { readonly ok: false; readonly status: 403 | 502; readonly reason: string };
+
+/**
+ * Fetch remote image with `redirect: 'manual'` and re-validate EVERY redirect hop
+ * against `isAllowedRemoteUrl` (preventing open-redirect SSRF to IMDS/RFC1918/internal hosts).
+ */
+async function fetchWithSafeRedirects(
+  initialUrl: URL,
+  env: Env,
+  maxHops = MAX_REDIRECT_HOPS,
+): Promise<SafeFetchResult> {
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    const res = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      headers: { accept: 'image/*' },
+      redirect: 'manual',
+    });
+
+    const isRedirect =
+      res.status === 301 ||
+      res.status === 302 ||
+      res.status === 303 ||
+      res.status === 307 ||
+      res.status === 308;
+
+    if (!isRedirect) {
+      if (!res.ok) {
+        return { ok: false, status: 502, reason: `Upstream fetch failed: ${res.status}` };
+      }
+      return { ok: true, response: res };
+    }
+
+    if (hop >= maxHops) {
+      return { ok: false, status: 502, reason: `Too many redirects (> ${maxHops} hops)` };
+    }
+
+    const location = res.headers.get('location');
+    if (location === null || location.trim() === '') {
+      return { ok: false, status: 502, reason: `Upstream redirect (${res.status}) missing Location header` };
+    }
+
+    let resolved: URL;
+    try {
+      resolved = new URL(location, currentUrl);
+    } catch {
+      return { ok: false, status: 403, reason: 'Invalid redirect Location URL' };
+    }
+
+    const hopCheck = isAllowedRemoteUrl(resolved.toString(), env);
+    if (!hopCheck.ok) {
+      return { ok: false, status: 403, reason: `Redirect hop blocked: ${hopCheck.reason}` };
+    }
+    currentUrl = hopCheck.url;
+  }
+
+  return { ok: false, status: 502, reason: `Too many redirects (> ${maxHops} hops)` };
+}
+
+/** Canonical signing string: pathname + sorted query parameters excluding `sig`. */
+export function buildCanonicalSigningInput(pathname: string, searchParams: URLSearchParams): string {
+  const entries: [string, string][] = [];
+  searchParams.forEach((value, key) => {
+    if (key !== 'sig') entries.push([key, value]);
+  });
+  entries.sort((a, b) => (a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1));
+  if (entries.length === 0) return pathname;
+  const canonicalParams = new URLSearchParams(entries);
+  return `${pathname}?${canonicalParams.toString()}`;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += (bytes[i] ?? 0).toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function hexToBytes(hex: string): Uint8Array | null {
+  if (hex.length === 0 || (hex.length & 1) !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    return null;
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+/** Compute lowercase hex HMAC-SHA256 signature using Web Crypto `crypto.subtle`. */
+export async function signImagePath(pathname: string, searchParams: URLSearchParams, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const payload = enc.encode(buildCanonicalSigningInput(pathname, searchParams));
+  const sigBuf = await crypto.subtle.sign('HMAC', key, payload);
+  return bytesToHex(new Uint8Array(sigBuf));
+}
+
+async function verifySignedUrl(url: URL, secret: string): Promise<boolean> {
+  const provided = url.searchParams.get('sig');
+  if (provided === null) return false;
+  const providedBytes = hexToBytes(provided.trim());
+  if (providedBytes === null || providedBytes.length !== 32) return false;
+
+  const expectedHex = await signImagePath(url.pathname, url.searchParams, secret);
+  const expectedBytes = hexToBytes(expectedHex);
+  if (expectedBytes === null) return false;
+  return timingSafeEqual(providedBytes, expectedBytes);
+}
+
 function negotiateFormat(
   explicitParam: string | null,
   acceptHeader: string | null,
 ): { readonly format: OutputFormat; readonly metaOnly: boolean } {
   const f = (explicitParam ?? '').trim().toLowerCase();
   if (f === 'json') {
-    const fallback: OutputFormat = (acceptHeader ?? '').includes('image/webp') ? 'webp' : 'png';
+    const accept = (acceptHeader ?? '').toLowerCase();
+    const fallback: OutputFormat = accept.includes('image/avif')
+      ? 'avif'
+      : accept.includes('image/webp')
+        ? 'webp'
+        : 'png';
     return { format: fallback, metaOnly: true };
   }
+  if (f === 'avif') return { format: 'avif', metaOnly: false };
   if (f === 'webp') return { format: 'webp', metaOnly: false };
   if (f === 'png') return { format: 'png', metaOnly: false };
   if (f === 'jpeg' || f === 'jpg') return { format: 'jpeg', metaOnly: false };
 
-  // Automatic Accept header negotiation (`image/webp` preferred when accepted!)
   const accept = (acceptHeader ?? '').toLowerCase();
+  if (accept.includes('image/avif')) return { format: 'avif', metaOnly: false };
   if (accept.includes('image/webp')) return { format: 'webp', metaOnly: false };
   if (accept.includes('image/jpeg')) return { format: 'jpeg', metaOnly: false };
   return { format: 'png', metaOnly: false };
+}
+
+function parseFitMode(val: string | null): FitMode {
+  const f = (val ?? '').trim().toLowerCase();
+  if (f === 'cover') return 'cover';
+  if (f === 'contain') return 'contain';
+  return 'scale-down';
 }
 
 function parsePositiveInt(val: string | null, min: number, max: number): number | undefined {
@@ -158,10 +309,20 @@ export default {
         JSON.stringify({
           ok: true,
           service: 'wasmshake-edge-image-transform',
-          version: '0.9.0',
+          version: '0.10.0',
           inputs: ['png', 'jpeg', 'webp', 'heic'],
-          outputs: ['webp', 'png', 'jpeg'],
-          features: ['lanczos3-resize', 'thumbhash', 'meta-json', 'ssrf-guard', 'caches.default'],
+          outputs: ['avif', 'webp', 'png', 'jpeg'],
+          features: [
+            'lanczos3-resize',
+            'exif-auto-rotate',
+            'fit-cover-contain-scale-down',
+            'thumbhash',
+            'meta-json',
+            'redirect-ssrf-guard',
+            'hmac-sha256-signing',
+            'dos-413-limits',
+            'caches.default',
+          ],
         }),
         {
           status: 200,
@@ -174,6 +335,17 @@ export default {
       return new Response('Not Found (use /image/<remote_url>?width=400&quality=80)', { status: 404 });
     }
 
+    // Optional HMAC-SHA256 Signed URL Verification (`env.SIGNING_SECRET`)
+    if (env.SIGNING_SECRET !== undefined && env.SIGNING_SECRET.length > 0) {
+      const valid = await verifySignedUrl(reqUrl, env.SIGNING_SECRET);
+      if (!valid) {
+        return new Response(JSON.stringify({ error: 'Unauthorized', reason: 'Missing or invalid HMAC-SHA256 signature' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+    }
+
     const rawRemote = decodeURIComponent(reqUrl.pathname.slice(IMAGE_ROUTE_PREFIX.length));
     const check = isAllowedRemoteUrl(rawRemote, env);
     if (!check.ok) {
@@ -183,13 +355,15 @@ export default {
       });
     }
 
-    const targetWidth = parsePositiveInt(reqUrl.searchParams.get('width'), 1, MAX_TARGET_WIDTH);
+    const targetWidth = parsePositiveInt(reqUrl.searchParams.get('width'), 1, MAX_TARGET_DIM);
+    const targetHeight = parsePositiveInt(reqUrl.searchParams.get('height'), 1, MAX_TARGET_DIM);
+    const fit = parseFitMode(reqUrl.searchParams.get('fit'));
     const quality = parsePositiveInt(reqUrl.searchParams.get('quality'), 1, 100) ?? 80;
     const neg = negotiateFormat(reqUrl.searchParams.get('format'), request.headers.get('accept'));
     const metaOnly = neg.metaOnly || reqUrl.searchParams.get('meta') === '1';
     const wantThumbhash = metaOnly || reqUrl.searchParams.get('thumbhash') === '1';
 
-    // Key edge cache by canonical URL + negotiated format so WebP vs PNG never collide.
+    // Key edge cache by canonical URL + negotiated format so AVIF vs WebP vs PNG never collide.
     const cacheKeyUrl = new URL(reqUrl.toString());
     cacheKeyUrl.searchParams.set('__neg_fmt', metaOnly ? 'json' : neg.format);
     const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
@@ -203,22 +377,56 @@ export default {
       }
     }
 
-    const upstream = await fetch(check.url.toString(), {
-      method: 'GET',
-      headers: { accept: 'image/*' },
-    });
-    if (!upstream.ok) {
-      return new Response(`Upstream fetch failed: ${upstream.status}`, { status: 502 });
+    const fetched = await fetchWithSafeRedirects(check.url, env, MAX_REDIRECT_HOPS);
+    if (!fetched.ok) {
+      return new Response(
+        JSON.stringify({ error: fetched.status === 403 ? 'Forbidden' : 'Bad Gateway', reason: fetched.reason }),
+        {
+          status: fetched.status,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        },
+      );
     }
-    const upstreamBytes = new Uint8Array(await upstream.arrayBuffer());
 
-    const result = await decodeAndTransformImage({
-      bytes: upstreamBytes,
-      targetWidth,
-      quality,
-      outputFormat: neg.format,
-      needRgbaForThumbhash: wantThumbhash,
-    });
+    const clHeader = fetched.response.headers.get('content-length');
+    if (clHeader !== null) {
+      const declaredBytes = Number.parseInt(clHeader, 10);
+      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_INPUT_BYTES) {
+        return new Response(
+          JSON.stringify({ error: 'Payload Too Large', reason: `Input exceeds ${MAX_INPUT_BYTES} byte limit` }),
+          { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        );
+      }
+    }
+
+    const upstreamBytes = new Uint8Array(await fetched.response.arrayBuffer());
+    if (upstreamBytes.byteLength > MAX_INPUT_BYTES) {
+      return new Response(
+        JSON.stringify({ error: 'Payload Too Large', reason: `Input (${upstreamBytes.byteLength} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
+        { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      );
+    }
+
+    let result;
+    try {
+      result = await decodeAndTransformImage({
+        bytes: upstreamBytes,
+        targetWidth,
+        targetHeight,
+        fit,
+        quality,
+        outputFormat: neg.format,
+        needRgbaForThumbhash: wantThumbhash,
+      });
+    } catch (err: unknown) {
+      if (err instanceof PayloadTooLargeError) {
+        return new Response(JSON.stringify({ error: 'Payload Too Large', reason: err.message }), {
+          status: 413,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      throw err;
+    }
 
     let thumbhashB64 = '';
     if (wantThumbhash && result.rgba !== undefined) {

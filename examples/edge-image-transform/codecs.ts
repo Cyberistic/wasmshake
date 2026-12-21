@@ -1,20 +1,41 @@
-// Cloudflare Workers `workerd`-native Wasm Image Codec Layer
-// - Static `CompiledWasm` module imports ONLY (ZERO runtime WebAssembly.compile!)
+// Cloudflare Workers `workerd`-native Wasm Image Codec Layer (WasmShake v0.10.0)
+// - Static `CompiledWasm` module imports ONLY (ZERO runtime WebAssembly.compile / WebAssembly.Module!)
 // - ZERO Node.js built-ins or polyfills
-// - Supports PNG + JPEG + WebP + Apple `.heic` input -> Lanczos3 resize -> WebP / PNG / JPEG output
+// - Inputs:  PNG, JPEG (12 MP via MozJPEG in ~47 MiB RAM!), WebP, Apple `.heic` (incl. tiled 2048x1536!)
+// - Outputs: AVIF (shaken libaom!), WebP, PNG, JPEG
+// - Features: EXIF Orientation 1..8 auto-rotate, `fit=contain|cover|scale-down` center-crop + separable
+//             Lanczos3/area resampling, `MAX_PIXELS` DoS guard (413 Payload Too Large)
 
 import photonWasm from './wasm/photon.wasm';
+import mozjpegDecWasm from './wasm/mozjpeg_dec.wasm';
 import webpEncWasm from './wasm/webp_enc.wasm';
 import libheifWasm from './wasm/libheif.wasm';
+import avifEncWasm from './wasm/avif_enc.wasm';
+import createMozJpegDec, { type MozJpegDecModule } from './vendor/mozjpeg_dec.mjs';
 import createWebpEnc, { type WebpEncModule, type WebpEncodeOptions } from './vendor/webp_enc.mjs';
 import createLibHeif, { type LibHeifModule } from './vendor/libheif.mjs';
+import createAvifEnc, { type AvifEncModule, type AvifEncodeOptions } from './vendor/avif_enc.mjs';
+import { applyExifOrientationRgba, parseJpegExifOrientation, type ExifOrientation } from './exif';
 
-export type OutputFormat = 'webp' | 'png' | 'jpeg';
+export type OutputFormat = 'avif' | 'webp' | 'png' | 'jpeg';
 export type InputFormat = 'png' | 'jpeg' | 'webp' | 'heic';
+export type FitMode = 'contain' | 'cover' | 'scale-down';
+
+export const MAX_PIXELS = 20_000_000; // 20 MP decoded pixel DoS guard
+
+export class PayloadTooLargeError extends Error {
+  readonly status = 413;
+  constructor(message: string) {
+    super(message);
+    this.name = 'PayloadTooLargeError';
+  }
+}
 
 export interface TransformRequest {
   readonly bytes: Uint8Array;
   readonly targetWidth?: number | undefined;
+  readonly targetHeight?: number | undefined;
+  readonly fit?: FitMode | undefined;
   readonly quality: number;
   readonly outputFormat: OutputFormat;
   readonly needRgbaForThumbhash: boolean;
@@ -28,6 +49,7 @@ export interface TransformResult {
   readonly height: number;
   readonly originalWidth: number;
   readonly originalHeight: number;
+  readonly exifOrientation: ExifOrientation;
   readonly rgba?: Uint8Array | undefined;
   readonly peakMemoryBytes: number;
 }
@@ -44,20 +66,37 @@ interface PhotonExports {
   photonimage_get_raw_pixels(ptr: number): readonly [number, number];
   photonimage_get_bytes(ptr: number): readonly [number, number];
   photonimage_get_bytes_jpeg(ptr: number, quality: number): readonly [number, number];
-  resize(ptr: number, width: number, height: number, samplingFilter: number): number;
 }
 
-const LANCZOS3_FILTER = 5;
-
 let photonPromise: Promise<PhotonExports> | null = null;
+let mozjpegPromise: Promise<MozJpegDecModule> | null = null;
 let webpEncPromise: Promise<WebpEncModule> | null = null;
+let avifEncPromise: Promise<AvifEncModule> | null = null;
 let libheifInstance: LibHeifModule | null = null;
+
+let mozjpegMemoryRef: WebAssembly.Memory | null = null;
 let webpMemoryRef: WebAssembly.Memory | null = null;
 let heifMemoryRef: WebAssembly.Memory | null = null;
+let avifMemoryRef: WebAssembly.Memory | null = null;
+
+function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Imports): WebAssembly.Memory | null {
+  for (const v of Object.values(inst.exports)) {
+    if (v instanceof WebAssembly.Memory) return v;
+  }
+  if (imports !== undefined) {
+    for (const mod of Object.values(imports)) {
+      if (mod !== null && typeof mod === 'object') {
+        for (const v of Object.values(mod)) {
+          if (v instanceof WebAssembly.Memory) return v;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 async function getPhoton(): Promise<PhotonExports> {
   if (photonPromise === null) {
-    // Shaken photon.wasm has ZERO imports — instantiate directly from precompiled WebAssembly.Module!
     photonPromise = WebAssembly.instantiate(photonWasm, {}).then(
       (inst) => inst.exports as unknown as PhotonExports,
     );
@@ -65,13 +104,27 @@ async function getPhoton(): Promise<PhotonExports> {
   return photonPromise;
 }
 
+async function getMozJpegDec(): Promise<MozJpegDecModule> {
+  if (mozjpegPromise === null) {
+    mozjpegPromise = createMozJpegDec({
+      instantiateWasm(imports, receiveInstance) {
+        WebAssembly.instantiate(mozjpegDecWasm, imports).then((inst) => {
+          mozjpegMemoryRef = findMemoryExport(inst, imports);
+          receiveInstance(inst, mozjpegDecWasm);
+        });
+        return {};
+      },
+    });
+  }
+  return mozjpegPromise;
+}
+
 async function getWebpEnc(): Promise<WebpEncModule> {
   if (webpEncPromise === null) {
     webpEncPromise = createWebpEnc({
       instantiateWasm(imports, receiveInstance) {
         WebAssembly.instantiate(webpEncWasm, imports).then((inst) => {
-          const mem = inst.exports['memory'];
-          if (mem instanceof WebAssembly.Memory) webpMemoryRef = mem;
+          webpMemoryRef = findMemoryExport(inst, imports);
           receiveInstance(inst, webpEncWasm);
         });
         return {};
@@ -81,13 +134,27 @@ async function getWebpEnc(): Promise<WebpEncModule> {
   return webpEncPromise;
 }
 
+async function getAvifEnc(): Promise<AvifEncModule> {
+  if (avifEncPromise === null) {
+    avifEncPromise = createAvifEnc({
+      instantiateWasm(imports, receiveInstance) {
+        WebAssembly.instantiate(avifEncWasm, imports).then((inst) => {
+          avifMemoryRef = findMemoryExport(inst, imports);
+          receiveInstance(inst, avifEncWasm);
+        });
+        return {};
+      },
+    });
+  }
+  return avifEncPromise;
+}
+
 function getLibHeif(): LibHeifModule {
   if (libheifInstance === null) {
     libheifInstance = createLibHeif({
       instantiateWasm(imports, receiveInstance) {
         const inst = new WebAssembly.Instance(libheifWasm, imports);
-        const mem = inst.exports['memory'];
-        if (mem instanceof WebAssembly.Memory) heifMemoryRef = mem;
+        heifMemoryRef = findMemoryExport(inst, imports);
         receiveInstance(inst, libheifWasm);
         return inst.exports as Record<string, unknown>;
       },
@@ -103,24 +170,59 @@ export function detectInputFormat(bytes: Uint8Array): InputFormat | null {
   const b1 = bytes[1] ?? 0;
   const b2 = bytes[2] ?? 0;
   const b3 = bytes[3] ?? 0;
-  // PNG: 89 50 4E 47
   if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return 'png';
-  // JPEG: FF D8 FF
   if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return 'jpeg';
-  // WebP: RIFF....WEBP
   if (
     b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46 &&
     bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
   ) {
     return 'webp';
   }
-  // ISO BMFF / Apple HEIC: ....ftyp(heic|heix|hevc|mif1|msf1)
   if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
     const brand = String.fromCharCode(
       bytes[8] ?? 0, bytes[9] ?? 0, bytes[10] ?? 0, bytes[11] ?? 0,
     );
     if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'mif1' || brand === 'msf1') {
       return 'heic';
+    }
+  }
+  return null;
+}
+
+/** Fast pre-decode dimension probe for PNG/JPEG headers to reject pixel-bomb images before allocating RAM. */
+export function probeHeaderDimensions(bytes: Uint8Array, format: InputFormat): { readonly width: number; readonly height: number } | null {
+  if (format === 'png' && bytes.length >= 24) {
+    const w = (((bytes[16] ?? 0) << 24) | ((bytes[17] ?? 0) << 16) | ((bytes[18] ?? 0) << 8) | (bytes[19] ?? 0)) >>> 0;
+    const h = (((bytes[20] ?? 0) << 24) | ((bytes[21] ?? 0) << 16) | ((bytes[22] ?? 0) << 8) | (bytes[23] ?? 0)) >>> 0;
+    if (w > 0 && h > 0) return { width: w, height: h };
+  }
+  if (format === 'jpeg' && bytes.length >= 16) {
+    let pos = 2;
+    while (pos + 9 < bytes.length) {
+      if (bytes[pos] !== 0xff) break;
+      while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+      const marker = bytes[pos] ?? 0;
+      pos += 1;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (pos + 2 > bytes.length) break;
+      const segLen = ((bytes[pos] ?? 0) << 8) | (bytes[pos + 1] ?? 0);
+      if (segLen < 2 || pos + segLen > bytes.length) break;
+      // SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (pos + 7 < bytes.length) {
+          const h = ((bytes[pos + 3] ?? 0) << 8) | (bytes[pos + 4] ?? 0);
+          const w = ((bytes[pos + 5] ?? 0) << 8) | (bytes[pos + 6] ?? 0);
+          if (w > 0 && h > 0) return { width: w, height: h };
+        }
+        break;
+      }
+      pos += segLen;
     }
   }
   return null;
@@ -150,6 +252,9 @@ async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: numb
   }
   const width = first.get_width();
   const height = first.get_height();
+  if (width * height > MAX_PIXELS) {
+    throw new PayloadTooLargeError(`Decoded image ${width}x${height} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+  }
   const clamped = new Uint8ClampedArray(width * height * 4);
   await new Promise<void>((resolve, reject) => {
     first.display({ data: clamped, width, height }, (res) => {
@@ -158,6 +263,203 @@ async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: numb
     });
   });
   return { width, height, rgba: new Uint8Array(clamped.buffer, clamped.byteOffset, clamped.byteLength) };
+}
+
+interface ResizeCropPlan {
+  readonly cropX: number;
+  readonly cropY: number;
+  readonly cropW: number;
+  readonly cropH: number;
+  readonly dstW: number;
+  readonly dstH: number;
+}
+
+export function computeResizeCropPlan(
+  origW: number,
+  origH: number,
+  reqW: number | undefined,
+  reqH: number | undefined,
+  fit: FitMode,
+): ResizeCropPlan {
+  if (reqW === undefined && reqH === undefined) {
+    return { cropX: 0, cropY: 0, cropW: origW, cropH: origH, dstW: origW, dstH: origH };
+  }
+
+  if (fit === 'cover' && reqW !== undefined && reqH !== undefined) {
+    const dstW = Math.max(1, Math.min(origW, reqW));
+    const dstH = Math.max(1, Math.min(origH, reqH));
+    // Largest centered crop inside (origW, origH) matching aspect ratio dstW/dstH
+    const targetAspect = dstW / dstH;
+    const srcAspect = origW / origH;
+    let cropW = origW;
+    let cropH = origH;
+    if (srcAspect > targetAspect) {
+      cropW = Math.max(1, Math.min(origW, Math.round(origH * targetAspect)));
+    } else if (srcAspect < targetAspect) {
+      cropH = Math.max(1, Math.min(origH, Math.round(origW / targetAspect)));
+    }
+    const cropX = Math.floor((origW - cropW) / 2);
+    const cropY = Math.floor((origH - cropH) / 2);
+    return { cropX, cropY, cropW, cropH, dstW, dstH };
+  }
+
+  // `contain` & `scale-down`: preserve aspect ratio, fit within requested box, never upscale beyond original.
+  const maxW = reqW ?? origW;
+  const maxH = reqH ?? origH;
+  const scale = Math.min(1, maxW / origW, maxH / origH);
+  const dstW = Math.max(1, Math.round(origW * scale));
+  const dstH = Math.max(1, Math.round(origH * scale));
+  return { cropX: 0, cropY: 0, cropW: origW, cropH: origH, dstW, dstH };
+}
+
+function clampByte(v: number): number {
+  const r = Math.round(v);
+  return r < 0 ? 0 : r > 255 ? 255 : r;
+}
+
+function lanczos3(x: number): number {
+  const ax = Math.abs(x);
+  if (ax < 1e-8) return 1;
+  if (ax >= 3) return 0;
+  const px = Math.PI * ax;
+  return (Math.sin(px) / px) * (Math.sin(px / 3) / (px / 3));
+}
+
+/**
+ * Zero-Wasm-heap-copy separable RGBA crop + resizer (Lanczos3 / area-box downscale).
+ * Keeps 12 MP (4000x3000 -> 800x600) resize completely out of Wasm linear memory!
+ */
+function cropAndResizeRgba(src: Uint8Array, srcW: number, srcH: number, plan: ResizeCropPlan): Uint8Array {
+  const { cropX, cropY, cropW, cropH, dstW, dstH } = plan;
+  if (cropX === 0 && cropY === 0 && cropW === srcW && cropH === srcH && dstW === srcW && dstH === srcH) {
+    return src;
+  }
+
+  // Fast exact area-box downsampler when downscaling >= 2x (handles 12 MP -> 800x600 in ~20 ms!)
+  if (cropW >= dstW * 2 && cropH >= dstH * 2) {
+    const out = new Uint8Array(dstW * dstH * 4);
+    const xRatio = cropW / dstW;
+    const yRatio = cropH / dstH;
+    for (let dy = 0; dy < dstH; dy += 1) {
+      const sy0 = cropY + Math.floor(dy * yRatio);
+      const sy1 = Math.min(srcH, cropY + Math.max(sy0 - cropY + 1, Math.ceil((dy + 1) * yRatio)));
+      for (let dx = 0; dx < dstW; dx += 1) {
+        const sx0 = cropX + Math.floor(dx * xRatio);
+        const sx1 = Math.min(srcW, cropX + Math.max(sx0 - cropX + 1, Math.ceil((dx + 1) * xRatio)));
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        let count = 0;
+        for (let sy = sy0; sy < sy1; sy += 1) {
+          const rowOff = sy * srcW;
+          for (let sx = sx0; sx < sx1; sx += 1) {
+            const si = (rowOff + sx) * 4;
+            r += src[si] ?? 0;
+            g += src[si + 1] ?? 0;
+            b += src[si + 2] ?? 0;
+            a += src[si + 3] ?? 255;
+            count += 1;
+          }
+        }
+        const inv = count > 0 ? 1 / count : 1;
+        const di = (dy * dstW + dx) * 4;
+        out[di] = clampByte(r * inv);
+        out[di + 1] = clampByte(g * inv);
+        out[di + 2] = clampByte(b * inv);
+        out[di + 3] = clampByte(a * inv);
+      }
+    }
+    return out;
+  }
+
+  // Separable Lanczos3 horizontal pass: [cropW x cropH] -> [dstW x cropH]
+  const tmp = new Float32Array(dstW * cropH * 4);
+  const scaleX = dstW / cropW;
+  const supportX = scaleX < 1 ? 3 / scaleX : 3;
+  const filterScaleX = scaleX < 1 ? scaleX : 1;
+
+  for (let dx = 0; dx < dstW; dx += 1) {
+    const center = (dx + 0.5) / scaleX - 0.5;
+    const left = Math.max(0, Math.floor(center - supportX));
+    const right = Math.min(cropW - 1, Math.ceil(center + supportX));
+    const n = right - left + 1;
+    const weights = new Float32Array(n);
+    let wSum = 0;
+    for (let k = 0; k < n; k += 1) {
+      const w = lanczos3((left + k - center) * filterScaleX);
+      weights[k] = w;
+      wSum += w;
+    }
+    const invSum = wSum !== 0 ? 1 / wSum : 1;
+    for (let k = 0; k < n; k += 1) {
+      weights[k] = (weights[k] ?? 0) * invSum;
+    }
+    for (let y = 0; y < cropH; y += 1) {
+      const srcRow = (cropY + y) * srcW + cropX;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let k = 0; k < n; k += 1) {
+        const w = weights[k] ?? 0;
+        const si = (srcRow + left + k) * 4;
+        r += (src[si] ?? 0) * w;
+        g += (src[si + 1] ?? 0) * w;
+        b += (src[si + 2] ?? 0) * w;
+        a += (src[si + 3] ?? 255) * w;
+      }
+      const ti = (y * dstW + dx) * 4;
+      tmp[ti] = r;
+      tmp[ti + 1] = g;
+      tmp[ti + 2] = b;
+      tmp[ti + 3] = a;
+    }
+  }
+
+  // Separable Lanczos3 vertical pass: [dstW x cropH] -> [dstW x dstH]
+  const out = new Uint8Array(dstW * dstH * 4);
+  const scaleY = dstH / cropH;
+  const supportY = scaleY < 1 ? 3 / scaleY : 3;
+  const filterScaleY = scaleY < 1 ? scaleY : 1;
+
+  for (let dy = 0; dy < dstH; dy += 1) {
+    const center = (dy + 0.5) / scaleY - 0.5;
+    const top = Math.max(0, Math.floor(center - supportY));
+    const bottom = Math.min(cropH - 1, Math.ceil(center + supportY));
+    const n = bottom - top + 1;
+    const weights = new Float32Array(n);
+    let wSum = 0;
+    for (let k = 0; k < n; k += 1) {
+      const w = lanczos3((top + k - center) * filterScaleY);
+      weights[k] = w;
+      wSum += w;
+    }
+    const invSum = wSum !== 0 ? 1 / wSum : 1;
+    for (let k = 0; k < n; k += 1) {
+      weights[k] = (weights[k] ?? 0) * invSum;
+    }
+    for (let dx = 0; dx < dstW; dx += 1) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+      for (let k = 0; k < n; k += 1) {
+        const w = weights[k] ?? 0;
+        const ti = ((top + k) * dstW + dx) * 4;
+        r += (tmp[ti] ?? 0) * w;
+        g += (tmp[ti + 1] ?? 0) * w;
+        b += (tmp[ti + 2] ?? 0) * w;
+        a += (tmp[ti + 3] ?? 255) * w;
+      }
+      const di = (dy * dstW + dx) * 4;
+      out[di] = clampByte(r);
+      out[di + 1] = clampByte(g);
+      out[di + 2] = clampByte(b);
+      out[di + 3] = clampByte(a);
+    }
+  }
+  return out;
 }
 
 function buildWebpEncodeOptions(quality: number): WebpEncodeOptions {
@@ -192,8 +494,26 @@ function buildWebpEncodeOptions(quality: number): WebpEncodeOptions {
   };
 }
 
+function buildAvifEncodeOptions(quality: number): AvifEncodeOptions {
+  return {
+    quality: Math.min(100, Math.max(1, Math.round(quality))),
+    qualityAlpha: -1,
+    denoiseLevel: 0,
+    tileRowsLog2: 0,
+    tileColsLog2: 0,
+    speed: 8,
+    subsample: 1,
+    chromaDeltaQ: false,
+    sharpness: 0,
+    enableSharpYUV: false,
+    tune: 0,
+    bitDepth: 8,
+  };
+}
+
 export function formatToContentType(format: OutputFormat): string {
   switch (format) {
+    case 'avif': return 'image/avif';
     case 'webp': return 'image/webp';
     case 'png': return 'image/png';
     case 'jpeg': return 'image/jpeg';
@@ -206,12 +526,10 @@ export async function getLinearMemorySnapshotBytes(): Promise<number> {
     const ph = await photonPromise;
     total += ph.memory.buffer.byteLength;
   }
-  if (webpMemoryRef !== null) {
-    total += webpMemoryRef.buffer.byteLength;
-  }
-  if (heifMemoryRef !== null) {
-    total += heifMemoryRef.buffer.byteLength;
-  }
+  if (mozjpegMemoryRef !== null) total += mozjpegMemoryRef.buffer.byteLength;
+  if (webpMemoryRef !== null) total += webpMemoryRef.buffer.byteLength;
+  if (heifMemoryRef !== null) total += heifMemoryRef.buffer.byteLength;
+  if (avifMemoryRef !== null) total += avifMemoryRef.buffer.byteLength;
   return total;
 }
 
@@ -221,73 +539,104 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
     throw new Error('Unsupported image format (expected PNG, JPEG, WebP, or HEIC)');
   }
 
-  const ph = await getPhoton();
-  let srcHandle = 0;
-  let workHandle = 0;
+  // Pre-decode pixel bomb guard!
+  const probed = probeHeaderDimensions(req.bytes, inputFormat);
+  if (probed !== null && probed.width * probed.height > MAX_PIXELS) {
+    throw new PayloadTooLargeError(`Image dimensions ${probed.width}x${probed.height} exceed MAX_PIXELS (${MAX_PIXELS})`);
+  }
 
-  try {
-    if (inputFormat === 'heic') {
-      const heic = await decodeHeicRgba(req.bytes);
-      const ptr = photonPassBytes(ph, heic.rgba);
-      srcHandle = ph.photonimage_new(ptr, heic.rgba.length, heic.width, heic.height) >>> 0;
-    } else {
-      const ptr = photonPassBytes(ph, req.bytes);
-      srcHandle = ph.photonimage_new_from_byteslice(ptr, req.bytes.length) >>> 0;
+  let decodedRgba: Uint8Array;
+  let decodedW: number;
+  let decodedH: number;
+  let exifOrientation: ExifOrientation = 1;
+
+  if (inputFormat === 'jpeg') {
+    exifOrientation = parseJpegExifOrientation(req.bytes);
+    const jdec = await getMozJpegDec();
+    const imgData = jdec.decode(req.bytes, false);
+    if (imgData === null) {
+      throw new Error('MozJPEG decode failed');
     }
-
-    const originalWidth = ph.photonimage_get_width(srcHandle) >>> 0;
-    const originalHeight = ph.photonimage_get_height(srcHandle) >>> 0;
-
-    let targetWidth = originalWidth;
-    let targetHeight = originalHeight;
-    if (req.targetWidth !== undefined && req.targetWidth > 0 && req.targetWidth < originalWidth) {
-      targetWidth = req.targetWidth;
-      targetHeight = Math.max(1, Math.round((originalHeight * targetWidth) / originalWidth));
+    decodedW = imgData.width;
+    decodedH = imgData.height;
+    if (decodedW * decodedH > MAX_PIXELS) {
+      throw new PayloadTooLargeError(`Decoded JPEG ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
     }
-
-    if (targetWidth !== originalWidth || targetHeight !== originalHeight) {
-      workHandle = ph.resize(srcHandle, targetWidth, targetHeight, LANCZOS3_FILTER) >>> 0;
-    } else {
-      workHandle = srcHandle;
+    decodedRgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+    if (exifOrientation !== 1) {
+      const oriented = applyExifOrientationRgba(decodedRgba, decodedW, decodedH, exifOrientation);
+      decodedRgba = oriented.rgba;
+      decodedW = oriented.width;
+      decodedH = oriented.height;
     }
-
-    let rgba: Uint8Array | undefined;
-    if (req.outputFormat === 'webp' || req.needRgbaForThumbhash) {
-      rgba = photonReadVec(ph, ph.photonimage_get_raw_pixels(workHandle));
-    }
-
-    let outBytes: Uint8Array;
-    if (req.outputFormat === 'webp') {
-      const enc = await getWebpEnc();
-      const raw = rgba ?? photonReadVec(ph, ph.photonimage_get_raw_pixels(workHandle));
-      const encoded = enc.encode(raw, targetWidth, targetHeight, buildWebpEncodeOptions(req.quality));
-      outBytes = new Uint8Array(encoded);
-    } else if (req.outputFormat === 'png') {
-      outBytes = photonReadVec(ph, ph.photonimage_get_bytes(workHandle));
-    } else {
-      const q = Math.min(100, Math.max(1, Math.round(req.quality)));
-      outBytes = photonReadVec(ph, ph.photonimage_get_bytes_jpeg(workHandle, q));
-    }
-
-    const peakMemoryBytes = await getLinearMemorySnapshotBytes();
-
-    return {
-      bytes: outBytes,
-      format: req.outputFormat,
-      contentType: formatToContentType(req.outputFormat),
-      width: targetWidth,
-      height: targetHeight,
-      originalWidth,
-      originalHeight,
-      rgba,
-      peakMemoryBytes,
-    };
-  } finally {
-    if (workHandle !== 0 && workHandle !== srcHandle) {
-      ph.__wbg_photonimage_free(workHandle, 0);
-    }
-    if (srcHandle !== 0) {
-      ph.__wbg_photonimage_free(srcHandle, 0);
+  } else if (inputFormat === 'heic') {
+    const heic = await decodeHeicRgba(req.bytes);
+    decodedRgba = heic.rgba;
+    decodedW = heic.width;
+    decodedH = heic.height;
+  } else {
+    // PNG or WebP decoded via shaken photon.wasm
+    const ph = await getPhoton();
+    const ptr = photonPassBytes(ph, req.bytes);
+    const handle = ph.photonimage_new_from_byteslice(ptr, req.bytes.length) >>> 0;
+    try {
+      decodedW = ph.photonimage_get_width(handle) >>> 0;
+      decodedH = ph.photonimage_get_height(handle) >>> 0;
+      if (decodedW * decodedH > MAX_PIXELS) {
+        throw new PayloadTooLargeError(`Decoded image ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+      }
+      decodedRgba = photonReadVec(ph, ph.photonimage_get_raw_pixels(handle));
+    } finally {
+      ph.__wbg_photonimage_free(handle, 0);
     }
   }
+
+  const originalWidth = decodedW;
+  const originalHeight = decodedH;
+  const fit: FitMode = req.fit ?? 'scale-down';
+  const plan = computeResizeCropPlan(originalWidth, originalHeight, req.targetWidth, req.targetHeight, fit);
+  const finalRgba = cropAndResizeRgba(decodedRgba, originalWidth, originalHeight, plan);
+
+  let outBytes: Uint8Array;
+  if (req.outputFormat === 'avif') {
+    const aenc = await getAvifEnc();
+    const encoded = aenc.encode(finalRgba, plan.dstW, plan.dstH, buildAvifEncodeOptions(req.quality));
+    if (encoded === null) {
+      throw new Error('AVIF encode failed');
+    }
+    outBytes = new Uint8Array(encoded);
+  } else if (req.outputFormat === 'webp') {
+    const enc = await getWebpEnc();
+    const encoded = enc.encode(finalRgba, plan.dstW, plan.dstH, buildWebpEncodeOptions(req.quality));
+    outBytes = new Uint8Array(encoded);
+  } else {
+    const ph = await getPhoton();
+    const ptr = photonPassBytes(ph, finalRgba);
+    const outHandle = ph.photonimage_new(ptr, finalRgba.length, plan.dstW, plan.dstH) >>> 0;
+    try {
+      if (req.outputFormat === 'png') {
+        outBytes = photonReadVec(ph, ph.photonimage_get_bytes(outHandle));
+      } else {
+        const q = Math.min(100, Math.max(1, Math.round(req.quality)));
+        outBytes = photonReadVec(ph, ph.photonimage_get_bytes_jpeg(outHandle, q));
+      }
+    } finally {
+      ph.__wbg_photonimage_free(outHandle, 0);
+    }
+  }
+
+  const peakMemoryBytes = await getLinearMemorySnapshotBytes();
+
+  return {
+    bytes: outBytes,
+    format: req.outputFormat,
+    contentType: formatToContentType(req.outputFormat),
+    width: plan.dstW,
+    height: plan.dstH,
+    originalWidth,
+    originalHeight,
+    exifOrientation,
+    rgba: req.needRgbaForThumbhash ? finalRgba : undefined,
+    peakMemoryBytes,
+  };
 }

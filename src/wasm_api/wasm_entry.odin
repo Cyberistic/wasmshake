@@ -30,6 +30,7 @@ FLAG_OPT                   :: u32(1 << 14)
 FLAG_REORDER_FUNCS         :: u32(1 << 15)
 FLAG_SUPEROPT              :: u32(1 << 16)
 FLAG_INLINE_IMPORTS        :: u32(1 << 17)
+FLAG_CF_TRAMPOLINES        :: u32(1 << 18)
 
 PREINIT_FLAG_DROP_START    :: u32(1 << 0)
 
@@ -281,6 +282,27 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 	if serr != .None {
 		return -i32(serr) - 100
 	}
+	trep: wasm.Cf_Trampoline_Report
+	defer wasm.cf_trampoline_report_destroy(&trep)
+	if (flags & FLAG_CF_TRAMPOLINES) != 0 {
+		tm, tmerr := wasm.parse_module(out_bytes)
+		if tmerr != .None { delete(out_bytes); return -i32(tmerr) - 120 }
+		tbytes, tr, terr := wasm.inject_cf_trampolines(&tm, wasm.Cf_Trampoline_Options{force_create_table = true})
+		wasm.module_destroy(&tm)
+		if terr != .None {
+			wasm.cf_trampoline_report_destroy(&tr)
+			delete(out_bytes)
+			return -i32(terr) - 130
+		}
+		trep = tr
+		if trep.applied {
+			delete(out_bytes)
+			out_bytes = tbytes
+			rep.out_bytes = len(out_bytes)
+		} else {
+			delete(tbytes)
+		}
+	}
 	g_out_buf = out_bytes
 
 	// Build exact JSON report (matching CLI --report-json schema).
@@ -353,7 +375,13 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 			append(&g_rep_buf, '}')
 		}
 	}
-	append_str(&g_rep_buf, "]}")
+	if trep.applied {
+		append_str(&g_rep_buf, `],"trampolines":`)
+		wasm.write_trampolines_json(&g_rep_buf, &trep)
+		append(&g_rep_buf, '}')
+	} else {
+		append_str(&g_rep_buf, "]}")
+	}
 	return 0
 }
 
@@ -472,6 +500,27 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 
 	out_bytes, rep, serr := wasm.shake_module(&m, opts)
 	if serr != .None { return -i32(serr) - 100 }
+	trep: wasm.Cf_Trampoline_Report
+	defer wasm.cf_trampoline_report_destroy(&trep)
+	if (flags & FLAG_CF_TRAMPOLINES) != 0 {
+		tm, tmerr := wasm.parse_module(out_bytes)
+		if tmerr != .None { delete(out_bytes); return -i32(tmerr) - 120 }
+		tbytes, tr, terr := wasm.inject_cf_trampolines(&tm, wasm.Cf_Trampoline_Options{force_create_table = true})
+		wasm.module_destroy(&tm)
+		if terr != .None {
+			wasm.cf_trampoline_report_destroy(&tr)
+			delete(out_bytes)
+			return -i32(terr) - 130
+		}
+		trep = tr
+		if trep.applied {
+			delete(out_bytes)
+			out_bytes = tbytes
+			rep.out_bytes = len(out_bytes)
+		} else {
+			delete(tbytes)
+		}
+	}
 	g_out_buf = out_bytes
 
 	append(&g_rep_buf, '{')
@@ -499,6 +548,10 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 	append_kv_int(&g_rep_buf, "superoptBytesSaved", rep.superopt_bytes_saved)
 	append_kv_int(&g_rep_buf, "inlinedMathImports", rep.inlined_math_imports)
 	append_kv_bool(&g_rep_buf, "reorderedFuncs", rep.reordered_funcs)
+	if trep.applied {
+		append_str(&g_rep_buf, `,"trampolines":`)
+		wasm.write_trampolines_json(&g_rep_buf, &trep)
+	}
 	append(&g_rep_buf, '}')
 	return 0
 }

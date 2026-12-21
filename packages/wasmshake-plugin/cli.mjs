@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.9.0)
+// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.0)
 // Supports:
 //   wasmshake auto    --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
 //   wasmshake bisect  --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
@@ -34,12 +34,12 @@ function findNativeBinary() {
 }
 
 function printHelp() {
-  console.log(`wasmshake (v0.9.0) — Autonomous WebAssembly Tree-Shaker CLI
+  console.log(`wasmshake (v0.10.0) — Autonomous WebAssembly Tree-Shaker CLI
 
 Usage:
   wasmshake auto          --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
   wasmshake bisect        --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
-  wasmshake edge          <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024]
+  wasmshake edge          <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines]
   wasmshake component     <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs]
   wasmshake attest        <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...]
   wasmshake verify-attest <attest.json> --input=<in.wasm> --output=<out.wasm> [--profile=<trace.json>]
@@ -142,6 +142,7 @@ function runShakeInProcessCli(args) {
     opt: false,
     superopt: false,
     inlineImports: false,
+    cfTrampolines: false,
     reorderFuncs: false,
   };
   for (let i = 0; i < args.length; i++) {
@@ -165,6 +166,7 @@ function runShakeInProcessCli(args) {
     else if (a === '--opt') opts.opt = true;
     else if (a === '--superopt') opts.superopt = true;
     else if (a === '--inline-imports') opts.inlineImports = true;
+    else if (a === '--cf-trampolines') opts.cfTrampolines = true;
     else if (a === '--reorder-funcs') opts.reorderFuncs = true;
     else if (a === '--report-json') reportJson = true;
     else if (a === '--quiet') quiet = true;

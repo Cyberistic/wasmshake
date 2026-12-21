@@ -19,7 +19,7 @@ Usage:
   wasmshake bridge         <in.wasm> -o <bridge.mjs> [--dts-out=<bridge.d.ts>] [--wasm-path=<rel.wasm>] [--quiet] [--report-json]
   wasmshake gpu-lift       <in.wasm> --func=<export_name> -o <shader.wgsl> [--ts-out=<launcher.ts>] [--quiet] [--report-json]
   wasmshake tier           <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>] [--closed-tables] [--keep-custom] [--quiet] [--report-json]
-  wasmshake edge           <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--closed-tables] [--inline-imports] [--quiet] [--report-json]
+  wasmshake edge           <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines] [--closed-tables] [--inline-imports] [--quiet] [--report-json]
   wasmshake component      <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs] [--strip-custom] [--quiet] [--report-json]
   wasmshake attest         <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...] [--leadin-receipt=<file>]
   wasmshake verify-attest  <attest.json> --input=<in.wasm> --output=<out.wasm> [--profile=<trace.json>] [--report-json] [--quiet]
@@ -47,6 +47,7 @@ Shake options:
   --opt                     Post-shake bytecode optimizer (peephole/CFG cleanup, DAE, size-guarded leaf inlining)
   --superopt                Pure-Odin union-find E-Graph algebraic superoptimizer (i32/i64 identities, rotl/rotr, bit-hacks)
   --inline-imports          Replace imported pure Math.* functions with compact pure-Wasm implementations
+  --cf-trampolines[=spec]   Inject pre-compiled Cloudflare Workers callback trampoline pool (default ON in 'edge')
   --keep-funcs=i1,i2,...    Force defined function indices hot under --profile (emitted by 'wasmshake bisect')
   --attest=<out.json>       Emit deterministic SHA-256 provenance & subset attestation manifest (wasmshake/attest/v1)
   --leadin-receipt=<file>   Attach SHA-256 of a formal verification receipt to --attest
@@ -360,6 +361,8 @@ cmd_shake :: proc(args: []string) -> int {
 	defer delete(cluster_trace_paths)
 	quiet := false
 	report_json := false
+	cf_trampolines := false
+	cf_trampolines_spec := ""
 	opts := wasm.Shake_Options{keep_memory_export = true}
 	exports_list := make([dynamic]string)
 	defer delete(exports_list)
@@ -427,6 +430,11 @@ cmd_shake :: proc(args: []string) -> int {
 			opts.superopt = true
 		} else if arg == "--inline-imports" {
 			opts.inline_imports = true
+		} else if arg == "--cf-trampolines" {
+			cf_trampolines = true
+		} else if strings.has_prefix(arg, "--cf-trampolines=") {
+			cf_trampolines = true
+			cf_trampolines_spec = arg[len("--cf-trampolines="):]
 		} else if strings.has_prefix(arg, "--keep-funcs=") {
 			raw := arg[len("--keep-funcs="):]
 			for part in strings.split_iterator(&raw, ",") {
@@ -739,6 +747,34 @@ cmd_shake :: proc(args: []string) -> int {
 	}
 	defer delete(out_bytes)
 
+	trep: wasm.Cf_Trampoline_Report
+	defer wasm.cf_trampoline_report_destroy(&trep)
+	if cf_trampolines {
+		tm, tmerr := wasm.parse_module(out_bytes)
+		if tmerr != .None {
+			fmt.eprintf("error: failed to parse shaken output for --cf-trampolines: %v\n", tmerr)
+			return 1
+		}
+		tbytes, tr, terr := wasm.inject_cf_trampolines(&tm, wasm.Cf_Trampoline_Options{
+			spec               = cf_trampolines_spec,
+			force_create_table = true,
+		})
+		wasm.module_destroy(&tm)
+		if terr != .None {
+			wasm.cf_trampoline_report_destroy(&tr)
+			fmt.eprintf("error: --cf-trampolines failed: %v\n", terr)
+			return 1
+		}
+		trep = tr
+		if trep.applied {
+			delete(out_bytes)
+			out_bytes = tbytes
+			rep.out_bytes = len(out_bytes)
+		} else {
+			delete(tbytes)
+		}
+	}
+
 	werr := os.write_entire_file(out_path, out_bytes)
 	if werr != nil {
 		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
@@ -838,7 +874,14 @@ cmd_shake :: proc(args: []string) -> int {
 				fmt.print("}")
 			}
 		}
-		fmt.println("]}")
+		if trep.applied {
+			tbuf := make([dynamic]u8, 0, 256)
+			defer delete(tbuf)
+			wasm.write_trampolines_json(&tbuf, &trep)
+			fmt.printf(`],"trampolines":%s}` + "\n", string(tbuf[:]))
+		} else {
+			fmt.println("]}")
+		}
 	} else if !quiet {
 		saved := rep.orig_bytes - rep.out_bytes
 		pct := 0.0
@@ -894,6 +937,10 @@ cmd_shake :: proc(args: []string) -> int {
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
 				rep.devirt_sigs, rep.devirt_sites)
+		}
+		if trep.applied {
+			fmt.printf("  CF-Tramp:   %d pre-compiled callback slots at table[0]+%d (%d sigs, +%d B, 0 WebAssembly.Module())\n",
+				trep.total_slots, trep.base_slot, trep.added_imports, trep.out_bytes - trep.orig_bytes)
 		}
 	}
 	return 0
@@ -2028,6 +2075,13 @@ cmd_edge :: proc(args: []string) -> int {
 			}
 		} else if arg == "--closed-tables" { opts.closed_tables = true }
 		else if arg == "--inline-imports" { opts.inline_imports = true }
+		else if arg == "--cf-trampolines" { opts.force_cf_trampolines = true; opts.no_cf_trampolines = false }
+		else if strings.has_prefix(arg, "--cf-trampolines=") {
+			opts.force_cf_trampolines = true
+			opts.no_cf_trampolines = false
+			opts.cf_trampolines_spec = arg[len("--cf-trampolines="):]
+		}
+		else if arg == "--no-cf-trampolines" { opts.no_cf_trampolines = true; opts.force_cf_trampolines = false }
 		else if arg == "--quiet" { quiet = true }
 		else if arg == "--report-json" { report_json = true }
 		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
@@ -2124,6 +2178,10 @@ cmd_edge :: proc(args: []string) -> int {
 			rep.total_gz_bytes, rep.budget_bytes, 100.0 * f64(rep.total_gz_bytes) / f64(rep.budget_bytes), rep.budget_ok)
 		fmt.printf("  CF Memory:   %d pages (%.2f MiB / 128 MiB cap) | ok=%v\n",
 			rep.initial_mem_pages, f64(rep.initial_mem_bytes) / (1024.0 * 1024.0), rep.ram_ok)
+		if rep.cf_trampolines_applied {
+			fmt.printf("  CF Tramps:   %d pre-compiled slots at table[0]+%d (0 runtime WebAssembly.Module())\n",
+				rep.cf_trampolines_total_slots, rep.cf_trampolines_base_slot)
+		}
 		fmt.printf("  Emitted:     wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts, edge-manifest.json\n")
 	}
 

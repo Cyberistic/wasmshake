@@ -2693,3 +2693,114 @@ test_v09_edge_bundle_and_budget_enforcement :: proc(t: ^testing.T) {
 	defer wasm.edge_output_destroy(&eout_big)
 	testing.expect(t, !eout_big.report.ram_ok, "expected 128 MiB initial memory to fail Cloudflare RAM contract")
 }
+
+@(test)
+test_v010_cf_trampolines_pool_and_edge_default :: proc(t: ^testing.T) {
+	// 1. Module WITH an existing funcref table (min=4, existing slot 1 = f4) — verify 0 slot shift!
+	raw := build_synthetic_module()
+	defer delete(raw)
+	m, perr := wasm.parse_module(raw)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&m)
+
+	tbytes, trep, terr := wasm.inject_cf_trampolines(&m, wasm.Cf_Trampoline_Options{
+		spec               = "vi:3,iii:2",
+		force_create_table = false,
+	})
+	testing.expect_value(t, terr, wasm.Error.None)
+	defer delete(tbytes)
+	defer wasm.cf_trampoline_report_destroy(&trep)
+
+	testing.expect(t, trep.applied, "expected trampolines to be applied when table 0 exists")
+	testing.expect(t, !trep.created_table, "must not create a new table when table 0 exists")
+	testing.expect_value(t, trep.base_slot, u32(4)) // existing table.min == 4 -> 0 shift!
+	testing.expect_value(t, trep.total_slots, u32(5))
+	testing.expect_value(t, trep.added_imports, 2)
+	testing.expect_value(t, trep.added_funcs, 5)
+	testing.expect_value(t, len(trep.ranges), 2)
+	testing.expect_value(t, trep.ranges[0].sig, "vi")
+	testing.expect_value(t, trep.ranges[0].base_slot, u32(4))
+	testing.expect_value(t, trep.ranges[0].count, u32(3))
+	testing.expect_value(t, trep.ranges[1].sig, "iii")
+	testing.expect_value(t, trep.ranges[1].base_slot, u32(7))
+	testing.expect_value(t, trep.ranges[1].count, u32(2))
+
+	// Parse output and verify table grew safely to 9, existing elem at offset=1 preserved, new elem at offset=4 added!
+	om, operr := wasm.parse_module(tbytes)
+	testing.expect_value(t, operr, wasm.Error.None)
+	defer wasm.module_destroy(&om)
+
+	testing.expect_value(t, len(om.tables), 1)
+	testing.expect_value(t, om.tables[0].min, u64(9))
+	testing.expect_value(t, om.n_func_imports, m.n_func_imports + 2)
+	testing.expect_value(t, len(om.codes), len(m.codes) + 5)
+	testing.expect_value(t, len(om.elems), len(m.elems) + 1)
+	// Existing active elem segment offset MUST still be 1 (0 shift!)
+	orig_off, orig_ok := wasm.eval_const_i32_expr(om.elems[0].offset_expr)
+	testing.expect(t, orig_ok && orig_off == 1, "existing table elem offset must stay 1")
+	// Appended trampoline elem segment offset MUST be 4 with 5 trampoline funcs
+	tramp_off, tramp_ok := wasm.eval_const_i32_expr(om.elems[len(om.elems) - 1].offset_expr)
+	testing.expect(t, tramp_ok && tramp_off == 4, "trampoline elem offset must be 4")
+	testing.expect_value(t, len(om.elems[len(om.elems) - 1].func_indices), 5)
+
+	// 2. Edge bundle on a module WITH table -> trampolines ON by default, opt-out via no_cf_trampolines!
+	e_on, eerr1 := wasm.edge_bundle_module(&m, wasm.Edge_Options{
+		exports     = []string{"memory", "run"},
+		worker_name = "tramp-edge",
+		budget_kb   = 1024,
+	})
+	testing.expect_value(t, eerr1, wasm.Error.None)
+	defer wasm.edge_output_destroy(&e_on)
+	testing.expect(t, e_on.report.cf_trampolines_applied, "edge must enable CF trampolines by default when table exists")
+	testing.expect_value(t, e_on.report.cf_trampolines_total_slots, u32(22))
+	testing.expect(t, strings.contains(e_on.manifest_json, `"trampolines":`), "manifest must include trampolines map")
+	testing.expect(t, strings.contains(e_on.worker_ts, "TRAMPOLINE_MANIFEST"), "worker.ts must wire trampoline pool")
+	testing.expect(t, strings.contains(e_on.worker_ts, "cfTrampolines.imports"), "worker.ts must pass __ws_cb imports")
+
+	e_off, eerr2 := wasm.edge_bundle_module(&m, wasm.Edge_Options{
+		exports           = []string{"memory", "run"},
+		worker_name       = "tramp-edge-off",
+		budget_kb         = 1024,
+		no_cf_trampolines = true,
+	})
+	testing.expect_value(t, eerr2, wasm.Error.None)
+	defer wasm.edge_output_destroy(&e_off)
+	testing.expect(t, !e_off.report.cf_trampolines_applied, "--no-cf-trampolines must disable trampoline injection")
+	testing.expect(t, !strings.contains(e_off.manifest_json, `"trampolines":`), "manifest must omit trampolines when disabled")
+
+	// 3. Module WITHOUT a table: auto skips; force_create_table creates exported `__indirect_function_table`!
+	m_notbl: wasm.Module
+	defer wasm.module_destroy(&m_notbl)
+	append(&m_notbl.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m_notbl.func_types, 0)
+	append(&m_notbl.codes, []u8{0x00, 0x0B})
+	append(&m_notbl.exports, wasm.Export{name = "noop", kind = .Func, index = 0})
+
+	b_skip, r_skip, err_skip := wasm.inject_cf_trampolines(&m_notbl, wasm.Cf_Trampoline_Options{force_create_table = false})
+	testing.expect_value(t, err_skip, wasm.Error.None)
+	defer delete(b_skip)
+	defer wasm.cf_trampoline_report_destroy(&r_skip)
+	testing.expect(t, !r_skip.applied, "auto mode must skip table-less module")
+
+	b_force, r_force, err_force := wasm.inject_cf_trampolines(&m_notbl, wasm.Cf_Trampoline_Options{
+		spec               = "vi:2",
+		force_create_table = true,
+	})
+	testing.expect_value(t, err_force, wasm.Error.None)
+	defer delete(b_force)
+	defer wasm.cf_trampoline_report_destroy(&r_force)
+	testing.expect(t, r_force.applied && r_force.created_table, "forced mode must create __indirect_function_table")
+	testing.expect_value(t, r_force.base_slot, u32(1))
+	mf, mferr := wasm.parse_module(b_force)
+	testing.expect_value(t, mferr, wasm.Error.None)
+	defer wasm.module_destroy(&mf)
+	testing.expect_value(t, len(mf.tables), 1)
+	testing.expect_value(t, mf.tables[0].min, u64(3)) // slot 0 null + 2 trampoline slots
+	found_tbl_exp := false
+	for ex in mf.exports {
+		if ex.name == "__indirect_function_table" && ex.kind == .Table && ex.index == 0 {
+			found_tbl_exp = true
+		}
+	}
+	testing.expect(t, found_tbl_exp, "created table must be exported as __indirect_function_table")
+}

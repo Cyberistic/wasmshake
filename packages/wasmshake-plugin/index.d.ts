@@ -53,6 +53,7 @@ export interface WasmshakeReport {
   superoptRuns?: number;
   superoptBytesSaved?: number;
   inlinedMathImports?: number;
+  trampolines?: CfTrampolineManifest;
   reorderedFuncs?: boolean;
   elapsedMs: number;
   engine?: 'native' | 'wasm';
@@ -306,6 +307,9 @@ export interface ShakeWasmInProcessOptions {
   gcDataProfile?: boolean;
   pruneColdBlocks?: boolean;
   opt?: boolean;
+  superopt?: boolean;
+  inlineImports?: boolean;
+  cfTrampolines?: boolean;
   reorderFuncs?: boolean;
 }
 
@@ -560,6 +564,35 @@ export interface BisectResult {
 }
 
 export function runBisect(options: BisectOptions): BisectResult;
+
+export interface CfTrampolineSigRange {
+  readonly baseSlot: number;
+  readonly count: number;
+}
+
+export interface CfTrampolineManifest {
+  readonly baseSlot: number;
+  readonly totalSlots: number;
+  readonly createdTable?: boolean | undefined;
+  readonly sigs: Readonly<Record<string, CfTrampolineSigRange>>;
+}
+
+export type CfTrampolineManifestInput =
+  | CfTrampolineManifest
+  | { readonly trampolines: CfTrampolineManifest }
+  | Readonly<Record<string, CfTrampolineSigRange>>;
+
+export interface CfTrampolineRuntime {
+  readonly imports: {
+    readonly __ws_cb: Readonly<Record<string, (slot: number, ...args: never[]) => unknown>>;
+  };
+  addFunction(fn: (...args: any[]) => unknown, sig: string): number;
+  removeFunction(slot: number): void;
+  activeSlots(): number[];
+}
+
+export function createCfTrampolineRuntime(manifest: CfTrampolineManifestInput): CfTrampolineRuntime;
+export function patchEmscriptenForWorkers(jsSource: string): string;
 
 export function wasmshakeEsbuildPlugin(options: WasmshakeEsbuildOptions): {
   name: string;

@@ -10,7 +10,8 @@ export interface NextImageLoaderProps {
 
 export interface EdgeLoaderOptions {
   readonly baseUrl: string;
-  readonly format?: 'webp' | 'png' | 'jpeg' | undefined;
+  readonly format?: 'avif' | 'webp' | 'png' | 'jpeg' | undefined;
+  readonly fit?: 'contain' | 'cover' | 'scale-down' | undefined;
   readonly thumbhash?: boolean | undefined;
 }
 

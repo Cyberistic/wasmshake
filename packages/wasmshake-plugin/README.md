@@ -39,6 +39,26 @@ export default defineConfig({
 });
 ```
 
+### v0.10.0 Highlights: Default Cloudflare Workers Zero-`WebAssembly.Module()` Trampolines (`wasmshake-plugin/cf-workers`) & Production 5-Codec Edge Image Worker
+
+- **Eliminates the `dot-do/pglite` Cloudflare Workers Blocker With Zero Source Forks (`wasmshake-plugin/cf-workers`)**:
+  - `wasmshake edge` now injects a compact pre-compiled callback trampoline pool (`--cf-trampolines`, opt-out with `--no-cf-trampolines`) **by default** whenever a module has an indirect `funcref` table (`table 0`) — growing `table.min` at the end with **0 slot shifts** (`+454 B` raw / `+227 B` gz for 22 slots across `v`, `vi`, `vii`, `viii`, `ii`, `iii`, `iiii`).
+  - `createCfTrampolineRuntime(manifest)` provides `{ imports: { __ws_cb }, addFunction(fn, sig), removeFunction(slot), activeSlots() }` with **ZERO `WebAssembly.Module()` / `WebAssembly.compile()` / `eval` / `new Function` calls!**
+  - `patchEmscriptenForWorkers(jsSource)` automatically rewrites unmodified Emscripten JS glue (`addFunction`, `removeFunction`, `convertJsFunctionToWasm`, `WebAssembly.instantiate(bytes, imports)`) to delegate to `Module.__wsAddFunction` / `Module.__wsRemoveFunction` and static `Module.wasmModule`.
+  ```js
+  import wasmModule from './shaken.wasm';
+  import manifest from './edge-manifest.json';
+  import { createCfTrampolineRuntime } from 'wasmshake-plugin/cf-workers';
+
+  const rt = createCfTrampolineRuntime(manifest);
+  const inst = await WebAssembly.instantiate(wasmModule, rt.imports);
+  const cbSlot = rt.addFunction((ptr, len) => ptr + len, 'iii'); // ZERO WebAssembly.Module()!
+  inst.exports.run_callback(cbSlot, 10, 32); // -> 42
+  rt.removeFunction(cbSlot); // freed for reuse
+  ```
+- **Production-Hardened 5-Codec Cloudflare Workers Free-Tier Edge Image Transformer (`examples/edge-image-transform/`)**:
+  - Real **4000×3000 (12 MP) JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `196.7 ms`), **2048×1536 tiled Apple `.heic`** (`155.1 ms`), **AVIF output** (shaken `@jsquash/avif`, `327.0 KiB` gz), EXIF Orientation `1..8` auto-rotate, `fit=cover|contain|scale-down`, redirect-hop SSRF re-validation (`403`/`502`), HMAC-SHA256 signed URLs (`401`), and `413` DoS limits — all in **`742.8 KiB` gzipped** (`< 1,024 KiB` Free Tier) and **`103.38 MiB` peak linear RAM** (`< 128 MiB`)!
+
 ### v0.9.0 Highlights: `npx wasmshake bisect`, `--superopt`, `--inline-imports`, `edge`, `component`, & `attest`
 
 - **Automatic `O(log N)` Binary Bisector (`npx wasmshake bisect`, `wasmshake-plugin/bisect`)**:

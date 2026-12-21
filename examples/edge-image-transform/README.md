@@ -1,31 +1,47 @@
-# Drop-In Cloudflare Workers Free-Tier `next-image-transformation`
+# Drop-In Cloudflare Workers Free-Tier `next-image-transformation` (v0.10.0)
 
-Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a **zero-Docker, native Cloudflare Workers Free-Tier** Edge Image Transformer powered by **WasmShake v0.9.0**.
+Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a **production-hardened, zero-Docker Cloudflare Workers Free-Tier** Edge Image Transformer powered by **WasmShake v0.10.0**.
 
-- **Deployable bundle**: **`336.6 KiB` gzipped** (`275.8 KiB` brotli) — **32.9%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**687.4 KiB headroom!**)
-- **Peak Wasm linear RAM**: **`33.75 MiB`** across all 3 codecs — **26.4%** of the **128 MiB** Cloudflare Workers RAM limit!
-- **Inputs**: PNG, JPEG, **WebP**, and **Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
-- **Outputs**: Resized **WebP** (lossy with `quality=1..100`), **PNG**, and **JPEG** (with `quality=1..100`)
-- **Features**:
-  - Exact `next-image-transformation` URL contract: `GET /image/<remote_url>?width=400&quality=80&format=webp|png|jpeg|json&thumbhash=1&meta=1`
-  - Automatic `Accept: image/webp` content negotiation + `Cache-Control: public, max-age=31536000, immutable` + `caches.default` edge caching
-  - Dimensions headers on every response: `X-Image-Width`, `X-Image-Height`, `X-Original-Width`, `X-Original-Height`
-  - Optional Evan Wallace **ThumbHash** (`?thumbhash=1` → `X-ThumbHash: <base64>` header, or `?meta=1` / `?format=json` → typed JSON)
-  - Strict `ALLOWED_REMOTE_DOMAINS` allowlist + SSRF guard (blocks RFC1918, loopback, cloud IMDS `169.254.169.254`, `*.internal` with `403 Forbidden`)
-  - **ZERO runtime `WebAssembly.compile`**, **ZERO Node.js polyfills** — uses Cloudflare Workers static `CompiledWasm` module imports (`[[rules]] type = "CompiledWasm"`)
+- **Deployable 5-codec bundle**: **`742.8 KiB` gzipped** (`591.5 KiB` brotli) — **72.5%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**281.2 KiB headroom**, including a full shaken libaom AVIF encoder + MozJPEG + LibWebP + Apple HEIC/H.265 + Photon!)
+- **Peak Wasm linear RAM**: **`103.38 MiB` / `128 MiB`** across **ALL 5 codecs simultaneously**, even after live-transforming a real **4000×3000 (12 MP) JPEG** + **2048×1536 tiled Apple `.heic`**!
+- **Inputs**: PNG, **12 MP JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `82 ms` / `47.4 MiB` RAM), WebP, and **tiled Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
+- **Outputs**: **AVIF** (real libaom AV1 via shaken `@jsquash/avif`!), **WebP**, **PNG**, and **JPEG** (`quality=1..100`)
+- **Production Features (v0.10.0)**:
+  - URL contract: `GET /image/<remote_url>?width=800&height=600&fit=cover|contain|scale-down&quality=80&format=avif|webp|png|jpeg|json&thumbhash=1&meta=1[&sig=<hmac-sha256-hex>]`
+  - Automatic `Accept: image/avif, image/webp` content negotiation + `Cache-Control: public, max-age=31536000, immutable` + `caches.default` edge caching
+  - **EXIF Orientation Auto-Rotate (`exif.ts`)**: zero-dep JPEG APP1 EXIF Orientation (`0x0112`, both little-endian `II` & big-endian `MM`) parser + exact RGBA transform for all 8 orientations (`1..8`, swapping width↔height on `5..8`)
+  - **`height` + `fit=contain|cover|scale-down` Center-Cropping**: exact aspect-preserving scale + center-crop (`fit=cover`), box fit (`fit=contain`), and no-upscale (`fit=scale-down`)
+  - **Redirect-Hop SSRF Re-Validation (`fetchWithSafeRedirects`)**: `redirect: 'manual'` up to 5 hops; resolves relative `Location` and re-validates EVERY hop with `isAllowedRemoteUrl()` (blocks IMDS `169.254.169.254`, RFC1918, loopback, IPv6 ULA, disallowed domains with **`403 Forbidden`**, loops `> 5` hops with **`502 Bad Gateway`**)
+  - **Optional HMAC-SHA256 Signed URL Verification (`env.SIGNING_SECRET`)**: Web Crypto `crypto.subtle` HMAC-SHA256 over canonical path + sorted query params (excluding `sig`) with constant-time comparison (`401 Unauthorized` on missing/tampered `sig`)
+  - **DoS/OOM Safety Guards**: `MAX_INPUT_BYTES = 15 MiB` & `MAX_PIXELS = 20_000_000` (20 MP pre-decode header probe + post-decode check → **`413 Payload Too Large`**)
+  - **Dimensions & ThumbHash**: `X-Image-Width`, `X-Image-Height`, `X-Original-Width`, `X-Original-Height`, optional `X-ThumbHash` (`?thumbhash=1`) & `?meta=1` JSON
+  - **ZERO runtime `WebAssembly.compile`**, **ZERO `WebAssembly.Module()`**, **ZERO Node.js polyfills** — static `CompiledWasm` module imports ONLY (`[[rules]] type = "CompiledWasm"`)
 
-## Side-by-Side Codec Stack Comparison (Shaken by WasmShake v0.9.0)
+## Shaken 5-Codec Bundle Size Breakdown (WasmShake v0.10.0)
 
-| Stack | Supported Pipeline | Original Raw | Original Gzip | Shaken Raw | Shaken Gzip | Shaken Brotli | Fits CF Free Tier (`< 1,024 KiB` gz)? |
-|---|---|---:|---:|---:|---:|---:|---|
-| **Deployed Modular Edge Stack** (`photon` + `webp_enc` + `libheif` + `worker.mjs`) | **PNG + JPEG + WebP + Apple `.heic` → Lanczos3 Resize → WebP / PNG / JPEG + ThumbHash** | 3,654.9 KiB | 1,294.3 KiB | **838.9 KiB** | **336.6 KiB** | **275.8 KiB** | **YES (32.9% of cap!)** |
-| **Shaken FFmpeg (`@ffmpeg/core` 30.64 MiB)** | PNG + JPEG → scale → WebP (100% byte-identical parity!) | 31,375.4 KiB | 9,984.0 KiB | **996.5 KiB** (`-96.82%`) | **443.5 KiB** (`-95.56%`) | **369.6 KiB** (`-95.46%`) | **YES (43.3% of cap!)** |
-| **Docker `next-image-transformation` (`sharp`/`libvips`)** | PNG/JPEG/WebP/HEIC → resize → WebP | ~210,000 KiB | ~75,000 KiB | N/A (container) | N/A | N/A | No (requires VPS/Docker) |
+| Asset | Original Raw | Shaken Raw | Shaken Gzip | Shaken Brotli | Role |
+|---|---:|---:|---:|---:|---|
+| `worker.mjs` (bundled + minified) | — | 168.2 KiB | 56.7 KiB | 44.4 KiB | Worker + EXIF + fit + HMAC + ThumbHash + vendor glue |
+| `wasm/photon.wasm` | 1,837.5 KiB | 299.6 KiB | 122.1 KiB | 99.8 KiB | PNG + WebP decode, PNG + JPEG encode |
+| `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 63.1 KiB | 24.1 KiB | 20.6 KiB | 12 MP MozJPEG decode (47 MiB RAM vs Photon's 171 MiB!) |
+| `wasm/webp_enc.wasm` | 274.7 KiB | 137.3 KiB | 55.8 KiB | 45.0 KiB | Lossy LibWebP encoder |
+| `wasm/libheif.wasm` | 1,422.7 KiB | 426.3 KiB | 157.2 KiB | 124.1 KiB | Apple `.heic` / H.265 HEVC decoder (incl. tiled 2048×1536) |
+| `wasm/avif_enc.wasm` | 3,404.2 KiB | 899.6 KiB | 327.0 KiB | 257.7 KiB | Real libaom AV1 / AVIF encoder (`1,099.1 KiB` gz unshaken!) |
+| **TOTAL DEPLOYABLE WORKER** | **7,101.7 KiB** (Wasm) | **1,994.1 KiB** | **742.8 KiB** | **591.5 KiB** | **72.5% of 1,024 KiB CF Free-Tier cap (281.2 KiB headroom!)** |
+
+## Live High-Res Photo Benchmarks (Strict `workerd` Lockdown Sandbox)
+
+| Input Photo | Operation | Output | Wall Latency | Peak Linear RAM (Cumulative) |
+|---|---|---|---:|---:|
+| **4000×3000 (12 MP) JPEG** (`689.0 KiB`) | `?width=800&quality=80&thumbhash=1` → WebP | `800×600` WebP (`49.3 KiB`) + valid ThumbHash | **196.7 ms** | **100.13 MiB / 128 MiB** |
+| **2048×1536 Tiled Apple `.heic`** (`39.5 KiB`) | `?width=800&quality=80&thumbhash=1` → WebP | `800×600` WebP (`4.4 KiB`) + valid ThumbHash | **155.1 ms** | **103.38 MiB / 128 MiB** |
 
 ## Quickstart
 
 ```bash
-# 1. Verify TypeScript strictness, esbuild workerd bundle, all 4 image formats, ThumbHash, SSRF 403, caches.default, & CF Free-Tier budgets:
+# 1. Run full strict TypeScript, esbuild workerd bundle, 12 MP JPEG + 2K HEIC stress test,
+#    AVIF/WebP/PNG/JPEG, EXIF auto-rotate, fit=cover/contain, redirect SSRF 403/502,
+#    HMAC-SHA256 signing, 413 DoS guards, caches.default, & < 1,024 KiB gz / < 128 MiB RAM checks:
 node examples/edge-image-transform/verify_edge_worker.mjs
 
 # 2. Deploy directly to Cloudflare Workers Free Tier:
