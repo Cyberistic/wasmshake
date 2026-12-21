@@ -1,6 +1,6 @@
 {
   "name": "wasmshake-plugin",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Autonomous WebAssembly tree-shaker CLI & bundler plugin (with bundled zero-install wasmshake.wasm) for Vite, Rollup, Rolldown, and esbuild",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,7 @@
   "files": [
     "cli.mjs",
     "auto.mjs",
+    "bisect.mjs",
     "index.mjs",
     "ast-extract.mjs",
     "split-runtime.mjs",
@@ -43,6 +44,10 @@
     "./auto": {
       "types": "./index.d.ts",
       "import": "./auto.mjs"
+    },
+    "./bisect": {
+      "types": "./index.d.ts",
+      "import": "./bisect.mjs"
     },
     "./vite": {
       "types": "./index.d.ts",

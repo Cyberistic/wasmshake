@@ -2388,3 +2388,308 @@ test_to_js_f32_convert_i64_single_rounding :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(js, "_f32FromS64("), "expected exact single-rounding _f32FromS64 helper")
 	testing.expect(t, strings.contains(js, "_f32FromU64("), "expected exact single-rounding _f32FromU64 helper")
 }
+
+@(test)
+test_v09_egraph_superopt_identities_and_rotl :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+
+	// func 0: (x + 0) + (x - x) -> x
+	b_ident := []u8{
+		0x00,
+		0x20, 0x00, 0x41, 0x00, 0x6A, // x + 0
+		0x20, 0x00, 0x20, 0x00, 0x6B, // x - x
+		0x6A,                         // add
+		0x0B,
+	}
+	// func 1: (x << 5) | (x >>> 27) -> i32.rotl(x, 5)
+	b_rotl := []u8{
+		0x00,
+		0x20, 0x00, 0x41, 0x05, 0x74, // x << 5
+		0x20, 0x00, 0x41, 0x1B, 0x76, // x >>> 27
+		0x72,                         // i32.or
+		0x0B,
+	}
+	// func 2: (x * 1024) + 0; double-not ((x ^ -1) ^ -1) -> x; select(x, x, x & 7) -> x
+	b_multi := []u8{
+		0x00,
+		0x20, 0x00, 0x41, 0x80, 0x08, 0x6C, // x * 1024 (41 80 08 is 1024 in sleb32) -> x << 10
+		0x41, 0x7F, 0x73,                   // ^ -1
+		0x41, 0x7F, 0x73,                   // ^ -1
+		0x0B,
+	}
+	// func 3: select(x, x, x & 1) -> x
+	b_sel := []u8{
+		0x00,
+		0x20, 0x00,
+		0x20, 0x00,
+		0x20, 0x00, 0x41, 0x01, 0x71,
+		0x1B,
+		0x0B,
+	}
+
+	append(&m.func_types, 0, 0, 0, 0)
+	append(&m.codes, b_ident, b_rotl, b_multi, b_sel)
+	append(&m.exports,
+		wasm.Export{name = "f_ident", kind = .Func, index = 0},
+		wasm.Export{name = "f_rotl", kind = .Func, index = 1},
+		wasm.Export{name = "f_multi", kind = .Func, index = 2},
+		wasm.Export{name = "f_sel", kind = .Func, index = 3},
+	)
+
+	out_bytes, rep, err := wasm.superopt_module(&m)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(out_bytes)
+
+	testing.expect(t, rep.funcs_rewritten == 4, "expected all 4 functions rewritten by E-Graph superoptimizer")
+	testing.expect(t, rep.bytes_saved >= 20, "expected >= 20 bytes saved across identities, rotl, double-not, select")
+
+	om, perr := wasm.parse_module(out_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&om)
+
+	// f_ident should be exact `0x00 0x20 0x00 0x0B` (local.get 0; end)
+	testing.expect(t, len(om.codes[0]) == 4 && om.codes[0][1] == 0x20 && om.codes[0][2] == 0x00, "expected f_ident -> local.get 0")
+	// f_rotl should contain i32.rotl (0x77)
+	found_rotl := false
+	for b in om.codes[1] { if b == 0x77 { found_rotl = true } }
+	testing.expect(t, found_rotl, "expected i32.rotl (0x77) synthesized for (x<<5)|(x>>>27)")
+	// f_sel should be exact `0x00 0x20 0x00 0x0B`
+	testing.expect(t, len(om.codes[3]) == 4 && om.codes[3][1] == 0x20, "expected select(x,x,c) -> x")
+}
+
+@(test)
+test_v09_inline_math_imports_zero_imports :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7C, 0x01, 0x7C}, params = []u8{0x7C}, results = []u8{0x7C}})
+	names := [7]string{"sqrt", "abs", "floor", "exp", "log", "sin", "cos"}
+	for nm in names {
+		append(&m.imports, wasm.Import{module_name = "Math", field_name = nm, kind = .Func, type_idx = 0})
+		append(&m.imp_func_types, 0)
+	}
+	m.n_func_imports = 7
+
+	// Exported defined func calling all 7 math imports: cos(sin(log(exp(floor(abs(sqrt(x)))))))
+	body := []u8{
+		0x00,
+		0x20, 0x00,
+		0x10, 0x00,
+		0x10, 0x01,
+		0x10, 0x02,
+		0x10, 0x03,
+		0x10, 0x04,
+		0x10, 0x05,
+		0x10, 0x06,
+		0x0B,
+	}
+	append(&m.func_types, 0)
+	append(&m.codes, body)
+	append(&m.exports, wasm.Export{name = "combo", kind = .Func, index = 7})
+
+	out_bytes, rep, err := wasm.shake_module(&m, wasm.Shake_Options{
+		inline_imports = true,
+		opt            = true,
+		strip_custom   = true,
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(out_bytes)
+
+	testing.expect_value(t, rep.inlined_math_imports, 7)
+	testing.expect_value(t, rep.kept_func_imports, 0)
+
+	om, perr := wasm.parse_module(out_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&om)
+	testing.expect_value(t, len(om.imports), 0)
+	testing.expect_value(t, len(om.exports), 1)
+}
+
+@(test)
+test_v09_component_model_shake :: proc(t: ^testing.T) {
+	// Build a core module with 2 exported functions (`keep_fn` and `dead_fn`) + 1 dead internal helper.
+	cm: wasm.Module
+	defer wasm.module_destroy(&cm)
+	append(&cm.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&cm.func_types, 0, 0, 0)
+	append(&cm.codes,
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B},
+		[]u8{0x00, 0x20, 0x00, 0x10, 0x02, 0x0B},
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x2A, 0x6C, 0x0B},
+	)
+	append(&cm.exports,
+		wasm.Export{name = "keep_fn", kind = .Func, index = 0},
+		wasm.Export{name = "dead_fn", kind = .Func, index = 1},
+	)
+	core_bytes := wasm.encode_module(&cm)
+	defer delete(core_bytes)
+
+	// Assemble a minimal valid WebAssembly Component wrapping `core_bytes`:
+	//   Sec 1: Core Module (core_bytes)
+	//   Sec 2: Core Instance (instantiate mod 0, 0 args)
+	//   Sec 6: Alias (core func keep_fn, core func dead_fn)
+	//   Sec 7: Component Type (func (param "x" s32) (result s32))
+	//   Sec 8: Canon (lift core_func 0, lift core_func 1)
+	//   Sec 11: Export ("keep_fn" -> func 0, "dead_fn" -> func 1)
+	comp := make([dynamic]u8)
+	defer delete(comp)
+	append(&comp, 0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00)
+	// Sec 1: Core Module
+	append(&comp, 1)
+	wasm.write_uleb32(&comp, u32(len(core_bytes)))
+	append(&comp, ..core_bytes)
+	// Sec 2: Core Instance
+	sec2 := []u8{1, 0x00, 0x00, 0x00}
+	append(&comp, 2, u8(len(sec2)))
+	append(&comp, ..sec2)
+	// Sec 6: Alias (2 core func aliases)
+	sec6 := make([dynamic]u8)
+	defer delete(sec6)
+	append(&sec6, 2)
+	append(&sec6, 0x00, 0x00, 0x01, 0x00); wasm.write_name(&sec6, "keep_fn")
+	append(&sec6, 0x00, 0x00, 0x01, 0x00); wasm.write_name(&sec6, "dead_fn")
+	append(&comp, 6); wasm.write_uleb32(&comp, u32(len(sec6))); append(&comp, ..sec6[:])
+	// Sec 7: Component Type (1 func type: 0x40, params=[("x", 0x7A s32)], result=0x00 0x7A)
+	sec7 := []u8{1, 0x40, 1, 1, 'x', 0x7A, 0x00, 0x7A}
+	append(&comp, 7, u8(len(sec7))); append(&comp, ..sec7)
+	// Sec 8: Canon (2 lifts: core func 0 -> type 0, core func 1 -> type 0)
+	sec8 := []u8{2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00}
+	append(&comp, 8, u8(len(sec8))); append(&comp, ..sec8)
+	// Sec 11: Component Export ("keep_fn" -> func 0, "dead_fn" -> func 1)
+	sec11 := make([dynamic]u8)
+	defer delete(sec11)
+	append(&sec11, 2)
+	append(&sec11, 0x00); wasm.write_name(&sec11, "keep_fn"); append(&sec11, 0x01, 0x00, 0x00)
+	append(&sec11, 0x00); wasm.write_name(&sec11, "dead_fn"); append(&sec11, 0x01, 0x01, 0x00)
+	append(&comp, 11); wasm.write_uleb32(&comp, u32(len(sec11))); append(&comp, ..sec11[:])
+
+	shaken_comp, rep, err := wasm.shake_component(comp[:], wasm.Component_Shake_Options{
+		exports       = []string{"keep_fn"},
+		opt           = true,
+		superopt      = true,
+		reorder_funcs = true,
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(shaken_comp)
+
+	testing.expect(t, wasm.is_component_binary(shaken_comp), "output must have valid Component Model header")
+	testing.expect_value(t, rep.core_modules, 1)
+	testing.expect_value(t, rep.orig_component_exports, 2)
+	testing.expect_value(t, rep.kept_component_exports, 1)
+	testing.expect_value(t, rep.pruned_component_exports, 1)
+	testing.expect_value(t, rep.orig_core_funcs, 3)
+	testing.expect_value(t, rep.kept_core_funcs, 1)
+	testing.expect(t, rep.out_bytes < rep.orig_bytes, "expected component binary to shrink")
+}
+
+@(test)
+test_v09_attest_and_tamper_rejection :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 0)
+	append(&m.codes,
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x00, 0x6A, 0x0B},
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x63, 0x6C, 0x0B},
+	)
+	append(&m.exports,
+		wasm.Export{name = "live", kind = .Func, index = 0},
+		wasm.Export{name = "dead", kind = .Func, index = 1},
+	)
+	in_bytes := wasm.encode_module(&m)
+	defer delete(in_bytes)
+
+	sopts := wasm.Shake_Options{
+		exports            = []string{"live"},
+		opt                = true,
+		superopt           = true,
+		strip_custom       = true,
+		keep_memory_export = true,
+	}
+	out_bytes, _, serr := wasm.shake_module(&m, sopts)
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(out_bytes)
+
+	att_json, aerr := wasm.generate_attestation_json(in_bytes, out_bytes, sopts, wasm.Attest_Extra{
+		leadin_receipt_sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	})
+	testing.expect_value(t, aerr, wasm.Error.None)
+	defer delete(att_json)
+
+	// 1. Clean verification must succeed and prove byte-for-byte reproducibility!
+	v_ok := wasm.verify_attestation(transmute([]u8)att_json, in_bytes, out_bytes)
+	defer wasm.attest_verify_result_destroy(&v_ok)
+	testing.expect(t, v_ok.ok && v_ok.reproducible && v_ok.subset_verified, "clean attestation must verify 100%")
+
+	// 2. Flip 1 byte in output -> MUST fail closed!
+	tampered_out := make([]u8, len(out_bytes))
+	defer delete(tampered_out)
+	copy(tampered_out, out_bytes)
+	tampered_out[len(tampered_out) - 1] ~= 0x01
+	v_bad_out := wasm.verify_attestation(transmute([]u8)att_json, in_bytes, tampered_out)
+	defer wasm.attest_verify_result_destroy(&v_bad_out)
+	testing.expect(t, !v_bad_out.ok && !v_bad_out.output_hash_match, "1-byte output tamper must fail closed")
+
+	// 3. Flip 1 byte in input -> MUST fail closed!
+	tampered_in := make([]u8, len(in_bytes))
+	defer delete(tampered_in)
+	copy(tampered_in, in_bytes)
+	tampered_in[len(tampered_in) - 1] ~= 0x01
+	v_bad_in := wasm.verify_attestation(transmute([]u8)att_json, tampered_in, out_bytes)
+	defer wasm.attest_verify_result_destroy(&v_bad_in)
+	testing.expect(t, !v_bad_in.ok && !v_bad_in.input_hash_match, "1-byte input tamper must fail closed")
+}
+
+@(test)
+test_v09_edge_bundle_and_budget_enforcement :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 0)
+	append(&m.codes,
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x00, 0x6A, 0x0B},
+		[]u8{0x00, 0x20, 0x00, 0x41, 0x07, 0x6C, 0x0B},
+	)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x10} // 16 pages = 1 MiB
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "live", kind = .Func, index = 0},
+		wasm.Export{name = "dead", kind = .Func, index = 1},
+	)
+
+	eout, err := wasm.edge_bundle_module(&m, wasm.Edge_Options{
+		exports     = []string{"memory", "live"},
+		worker_name = "test-edge-worker",
+		budget_kb   = 1024,
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.edge_output_destroy(&eout)
+
+	testing.expect(t, eout.report.budget_ok && eout.report.ram_ok, "expected edge worker within CF Free-Tier budget & RAM")
+	testing.expect_value(t, eout.report.kept_funcs, 1)
+	testing.expect(t, strings.contains(eout.worker_ts, "import wasmModule from './shaken.wasm';"), "expected static CompiledWasm import")
+	testing.expect(t, !strings.contains(eout.worker_ts, "WebAssembly.compile"), "must never emit runtime WebAssembly.compile")
+	testing.expect(t, strings.contains(eout.wrangler_toml, `type = "CompiledWasm"`), "expected CompiledWasm rule in wrangler.toml")
+
+	// Verify RAM limit fail-closed on a module declaring 2048 pages (128 MiB).
+	m_big: wasm.Module
+	defer wasm.module_destroy(&m_big)
+	append(&m_big.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m_big.func_types, 0)
+	append(&m_big.codes, []u8{0x00, 0x0B})
+	m_big.has_memory = true
+	m_big.memory_raw = []u8{0x01, 0x00, 0x80, 0x10} // 2048 pages (128 MiB == limit, NOT strictly under!)
+	// Put an active data segment near 128 MiB so defrag cannot shrink memory[0].min below 2048 pages!
+	off_big := make([dynamic]u8)
+	defer delete(off_big)
+	append(&off_big, 0x41); wasm.write_sleb32(&off_big, 2047 * 65536); append(&off_big, 0x0B)
+	append(&m_big.datas, wasm.Data_Segment{flags = 0, offset_expr = off_big[:], bytes = []u8{1, 2, 3, 4}})
+	append(&m_big.exports, wasm.Export{name = "memory", kind = .Memory, index = 0}, wasm.Export{name = "f", kind = .Func, index = 0})
+
+	eout_big, err_big := wasm.edge_bundle_module(&m_big, wasm.Edge_Options{budget_kb = 1024})
+	testing.expect_value(t, err_big, wasm.Error.None)
+	defer wasm.edge_output_destroy(&eout_big)
+	testing.expect(t, !eout_big.report.ram_ok, "expected 128 MiB initial memory to fail Cloudflare RAM contract")
+}

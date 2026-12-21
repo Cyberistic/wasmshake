@@ -50,6 +50,9 @@ export interface WasmshakeReport {
   optInlinedFuncs?: number;
   optInlinedSites?: number;
   optBytesSaved?: number;
+  superoptRuns?: number;
+  superoptBytesSaved?: number;
+  inlinedMathImports?: number;
   reorderedFuncs?: boolean;
   elapsedMs: number;
   engine?: 'native' | 'wasm';
@@ -530,6 +533,33 @@ export interface AutoReport {
 
 export function runAuto(options: AutoOptions): { report: AutoReport; markdown: string };
 export function formatAutoMarkdown(report: AutoReport): string;
+
+export interface BisectOptions {
+  wasm: string;
+  profile: string;
+  test: string;
+  mode?: 'funcs' | 'blocks' | 'data';
+  out?: string;
+  bin?: string;
+  extraFlags?: string[];
+  timeoutMs?: number;
+  verbose?: boolean;
+}
+
+export interface BisectResult {
+  mode: 'funcs' | 'blocks' | 'data';
+  culprits: number[];
+  steps: number;
+  coldPoolSize: number;
+  keepFuncsFlag: string;
+  patchedTrace: WasmshakeTrace;
+  outPath?: string | null;
+  verifiedPass: boolean;
+  alreadyPassing: boolean;
+  elapsedMs: number;
+}
+
+export function runBisect(options: BisectOptions): BisectResult;
 
 export function wasmshakeEsbuildPlugin(options: WasmshakeEsbuildOptions): {
   name: string;

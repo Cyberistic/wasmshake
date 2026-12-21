@@ -1,0 +1,11 @@
+name = "wasmshake-edge-image-transform"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_REMOTE_DOMAINS = "cdn.example.com,images.unsplash.com"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true

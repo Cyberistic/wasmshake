@@ -1335,10 +1335,10 @@ async function runCase(idx, tmpDir) {
   const stats = { shake: 0, spec: 0, fuse: 0, toJs: 0, trapsMatched: 0 };
   for (const r of origRuns) if (r.threw) stats.trapsMatched++;
 
-  // 1. Shake with FULL optimization pipeline
+  // 1. Shake with FULL optimization pipeline (incl. v0.9 --superopt E-Graph superoptimizer!)
   await execFileAsync(BIN, [
     'shake', inPath, '-o', shakePath,
-    '--prune-indirect-by-sig', '--devirt', '--icf=safe', '--opt', '--trim-data-zeros', '--reorder-funcs', '--quiet',
+    '--prune-indirect-by-sig', '--devirt', '--icf=safe', '--opt', '--superopt', '--trim-data-zeros', '--reorder-funcs', '--quiet',
   ]);
   const shakenBytes = fs.readFileSync(shakePath);
   if (!WebAssembly.validate(shakenBytes)) {

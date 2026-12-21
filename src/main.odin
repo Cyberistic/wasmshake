@@ -19,6 +19,10 @@ Usage:
   wasmshake bridge         <in.wasm> -o <bridge.mjs> [--dts-out=<bridge.d.ts>] [--wasm-path=<rel.wasm>] [--quiet] [--report-json]
   wasmshake gpu-lift       <in.wasm> --func=<export_name> -o <shader.wgsl> [--ts-out=<launcher.ts>] [--quiet] [--report-json]
   wasmshake tier           <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>] [--closed-tables] [--keep-custom] [--quiet] [--report-json]
+  wasmshake edge           <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--closed-tables] [--inline-imports] [--quiet] [--report-json]
+  wasmshake component      <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs] [--strip-custom] [--quiet] [--report-json]
+  wasmshake attest         <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...] [--leadin-receipt=<file>]
+  wasmshake verify-attest  <attest.json> --input=<in.wasm> --output=<out.wasm> [--profile=<trace.json>] [--report-json] [--quiet]
   wasmshake expose-globals <in.wasm> -o <exposed.wasm> [--quiet] [--report-json]
   wasmshake preinit        <in.wasm> --snapshot=<snap.bin> [--noop=fn1,fn2,...] [--drop-start] -o <preinit.wasm> [--quiet] [--report-json]
   wasmshake dts            <in.wasm> [-o <out.d.ts>] [--module-name=<name>] [--split-manifest=<manifest.json>] [--quiet]
@@ -41,6 +45,11 @@ Shake options:
   --gc-data-profile         Prune untouched linear-memory .data blocks using data_trace from --profile
   --prune-cold-blocks       Replace cold if/else/switch arms with 1B unreachable using block_trace from --profile
   --opt                     Post-shake bytecode optimizer (peephole/CFG cleanup, DAE, size-guarded leaf inlining)
+  --superopt                Pure-Odin union-find E-Graph algebraic superoptimizer (i32/i64 identities, rotl/rotr, bit-hacks)
+  --inline-imports          Replace imported pure Math.* functions with compact pure-Wasm implementations
+  --keep-funcs=i1,i2,...    Force defined function indices hot under --profile (emitted by 'wasmshake bisect')
+  --attest=<out.json>       Emit deterministic SHA-256 provenance & subset attestation manifest (wasmshake/attest/v1)
+  --leadin-receipt=<file>   Attach SHA-256 of a formal verification receipt to --attest
   --reorder-funcs           Compression-aware DFS call-graph & hot-LEB function reordering
   --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
@@ -343,6 +352,9 @@ cmd_shake :: proc(args: []string) -> int {
 	split_out_path := ""
 	split_dir := ""
 	dts_out_path := ""
+	attest_out_path := ""
+	leadin_receipt_path := ""
+	leadin_receipt_sha256 := ""
 	clusters := 0
 	cluster_trace_paths := make([dynamic]string)
 	defer delete(cluster_trace_paths)
@@ -353,6 +365,8 @@ cmd_shake :: proc(args: []string) -> int {
 	defer delete(exports_list)
 	closed_table_list := make([dynamic]u32)
 	defer delete(closed_table_list)
+	keep_funcs_list := make([dynamic]u32)
+	defer delete(keep_funcs_list)
 
 	i := 0
 	for i < len(args) {
@@ -409,6 +423,28 @@ cmd_shake :: proc(args: []string) -> int {
 			opts.prune_cold_blocks = true
 		} else if arg == "--opt" {
 			opts.opt = true
+		} else if arg == "--superopt" {
+			opts.superopt = true
+		} else if arg == "--inline-imports" {
+			opts.inline_imports = true
+		} else if strings.has_prefix(arg, "--keep-funcs=") {
+			raw := arg[len("--keep-funcs="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) == 0 { continue }
+				if n, ok := strconv.parse_uint(t); ok {
+					append(&keep_funcs_list, u32(n))
+				} else {
+					fmt.eprintf("error: invalid func index %q in %s\n", t, arg)
+					return 2
+				}
+			}
+		} else if strings.has_prefix(arg, "--attest=") {
+			attest_out_path = arg[len("--attest="):]
+		} else if strings.has_prefix(arg, "--leadin-receipt=") {
+			leadin_receipt_path = arg[len("--leadin-receipt="):]
+		} else if strings.has_prefix(arg, "--leadin-receipt-sha256=") {
+			leadin_receipt_sha256 = arg[len("--leadin-receipt-sha256="):]
 		} else if arg == "--reorder-funcs" {
 			opts.reorder_funcs = true
 		} else if arg == "--prune-indirect-by-sig" {
@@ -498,16 +534,19 @@ cmd_shake :: proc(args: []string) -> int {
 
 	opts.exports = exports_list[:]
 	opts.closed_table_indices = closed_table_list[:]
+	opts.keep_funcs = keep_funcs_list[:]
 
 	prof_data: wasm.Profile_Data
 	defer wasm.profile_data_destroy(&prof_data)
+	raw_prof_bytes: []u8
+	defer delete(raw_prof_bytes)
 	if profile_path != "" {
 		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
 		if pferr != nil {
 			fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, pferr)
 			return 1
 		}
-		defer delete(pdata)
+		raw_prof_bytes = pdata
 		pserr: wasm.Error
 		prof_data, pserr = wasm.parse_profile_data(pdata, len(m.codes))
 		if pserr != .None {
@@ -723,6 +762,34 @@ cmd_shake :: proc(args: []string) -> int {
 			return 1
 		}
 	}
+	if attest_out_path != "" {
+		lr_sha := leadin_receipt_sha256
+		lr_sha_owned := false
+		defer if lr_sha_owned { delete(lr_sha) }
+		if leadin_receipt_path != "" && lr_sha == "" {
+			lr_bytes, lerr := os.read_entire_file(leadin_receipt_path, context.allocator)
+			if lerr != nil {
+				fmt.eprintf("error: failed to read leadin receipt %s: %v\n", leadin_receipt_path, lerr)
+				return 1
+			}
+			lr_sha = wasm.sha256_hex(lr_bytes)
+			lr_sha_owned = true
+			delete(lr_bytes)
+		}
+		att_json, aerr := wasm.generate_attestation_json(data, out_bytes, opts, wasm.Attest_Extra{
+			profile_bytes         = raw_prof_bytes,
+			leadin_receipt_sha256 = lr_sha,
+		})
+		if aerr != .None {
+			fmt.eprintf("error: attestation generation failed: %v\n", aerr)
+			return 1
+		}
+		defer delete(att_json)
+		if werr3 := os.write_entire_file(attest_out_path, transmute([]u8)att_json); werr3 != nil {
+			fmt.eprintf("error: failed to write attestation %s: %v\n", attest_out_path, werr3)
+			return 1
+		}
+	}
 	elapsed_ms := time.duration_milliseconds(time.since(t0))
 
 	if report_json {
@@ -738,7 +805,7 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"profileDataZeroedBytes":%d,"profilePrunedBlocks":%d,"profileFoldedColdCalls":%d,"profileTruncatedTails":%d,"compactNopsStripped":%d,"compactLocalsRemoved":%d,"optPeepholeEdits":%d,"optDaeFuncs":%d,"optDaeParams":%d,"optInlinedFuncs":%d,"optInlinedSites":%d,"optBytesSaved":%d,"reorderedFuncs":%v,"elapsedMs":%.2f,"prunedImports":[`,
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"origFuncImports":%d,"keptFuncImports":%d,"origTags":%d,"keptTags":%d,"origTypes":%d,"keptTypes":%d,"origGlobals":%d,"keptGlobals":%d,"origExports":%d,"keptExports":%d,"origTableSlots":%d,"liveTableSlots":%d,"prunedTableSlots":%d,"origDataBytes":%d,"keptDataBytes":%d,"dataZeroBytesTrimmed":%d,"relocTableApplied":%v,"relocDeadDataSyms":%d,"relocZeroedDataBytes":%d,"icfFoldedFuncs":%d,"icfSavedCodeBytes":%d,"devirtSigs":%d,"devirtSites":%d,"profileApplied":%v,"profileHotFuncs":%d,"profileColdFuncs":%d,"profileColdStubs":%d,"profileDataZeroedBytes":%d,"profilePrunedBlocks":%d,"profileFoldedColdCalls":%d,"profileTruncatedTails":%d,"compactNopsStripped":%d,"compactLocalsRemoved":%d,"optPeepholeEdits":%d,"optDaeFuncs":%d,"optDaeParams":%d,"optInlinedFuncs":%d,"optInlinedSites":%d,"optBytesSaved":%d,"superoptRuns":%d,"superoptBytesSaved":%d,"inlinedMathImports":%d,"reorderedFuncs":%v,"elapsedMs":%.2f,"prunedImports":[`,
 			rep.orig_bytes, rep.out_bytes,
 			rep.orig_funcs, rep.kept_funcs,
 			rep.orig_func_imports, rep.kept_func_imports,
@@ -755,7 +822,8 @@ cmd_shake :: proc(args: []string) -> int {
 			rep.profile_data_zeroed_bytes, rep.profile_pruned_blocks, rep.profile_folded_cold_calls,
 			rep.profile_truncated_tails, rep.compact_nops_stripped, rep.compact_locals_removed,
 			rep.opt_peephole_edits, rep.opt_dae_funcs, rep.opt_dae_params,
-			rep.opt_inlined_funcs, rep.opt_inlined_sites, rep.opt_bytes_saved, rep.reordered_funcs,
+			rep.opt_inlined_funcs, rep.opt_inlined_sites, rep.opt_bytes_saved,
+			rep.superopt_runs, rep.superopt_bytes_saved, rep.inlined_math_imports, rep.reordered_funcs,
 			elapsed_ms,
 		)
 		first := true
@@ -813,6 +881,12 @@ cmd_shake :: proc(args: []string) -> int {
 			fmt.printf("  Opt:        %d peephole edits | %d DAE funcs (-%d params) | %d leaves inlined (%d sites) | -%d B\n",
 				rep.opt_peephole_edits, rep.opt_dae_funcs, rep.opt_dae_params,
 				rep.opt_inlined_funcs, rep.opt_inlined_sites, rep.opt_bytes_saved)
+		}
+		if rep.superopt_runs > 0 {
+			fmt.printf("  Superopt:   %d E-Graph runs rewritten (-%d B)\n", rep.superopt_runs, rep.superopt_bytes_saved)
+		}
+		if rep.inlined_math_imports > 0 {
+			fmt.printf("  MathInline: %d pure Math.* imports replaced with pure-Wasm bodies\n", rep.inlined_math_imports)
 		}
 		if rep.reordered_funcs {
 			fmt.println("  Reorder:    compression-aware DFS + hot-LEB function ordering applied")
@@ -1910,6 +1984,333 @@ cmd_tier :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_edge :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: edge requires <in.wasm> -o <out_dir>")
+		return 2
+	}
+	in_path := ""
+	out_dir := ""
+	profile_path := ""
+	preinit_snap_path := ""
+	quiet := false
+	report_json := false
+	opts := wasm.Edge_Options{budget_kb = wasm.CLOUDFLARE_FREE_BUDGET_KB}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output directory"); return 2 }
+			out_dir = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_dir = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_dir = arg[6:] }
+		else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if strings.has_prefix(arg, "--profile=") { profile_path = arg[len("--profile="):] }
+		else if strings.has_prefix(arg, "--preinit-snap=") { preinit_snap_path = arg[len("--preinit-snap="):] }
+		else if strings.has_prefix(arg, "--worker-name=") { opts.worker_name = arg[len("--worker-name="):] }
+		else if strings.has_prefix(arg, "--budget-kb=") {
+			if n, ok := strconv.parse_int(arg[len("--budget-kb="):]); ok && n > 0 {
+				opts.budget_kb = n
+			} else {
+				fmt.eprintf("error: invalid --budget-kb value: %s\n", arg)
+				return 2
+			}
+		} else if arg == "--closed-tables" { opts.closed_tables = true }
+		else if arg == "--inline-imports" { opts.inline_imports = true }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown edge option: %s\n", arg); return 2 }
+		i += 1
+	}
+
+	if in_path == "" || out_dir == "" {
+		fmt.eprintln("error: edge requires <in.wasm> and -o <out_dir>")
+		return 2
+	}
+	opts.exports = exports_list[:]
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	snap_bytes: []u8
+	defer delete(snap_bytes)
+	if preinit_snap_path != "" {
+		serr: os.Error
+		snap_bytes, serr = os.read_entire_file(preinit_snap_path, context.allocator)
+		if serr != nil { fmt.eprintf("error: failed to read preinit snapshot %s: %v\n", preinit_snap_path, serr); return 1 }
+		opts.preinit_snap = snap_bytes
+	}
+
+	prof_data: wasm.Profile_Data
+	defer wasm.profile_data_destroy(&prof_data)
+	if profile_path != "" {
+		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
+		if pferr != nil { fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, pferr); return 1 }
+		defer delete(pdata)
+		pserr: wasm.Error
+		prof_data, pserr = wasm.parse_profile_data(pdata, len(m.codes))
+		if pserr != .None { fmt.eprintf("error: invalid profile %s: %v\n", profile_path, pserr); return 1 }
+		opts.has_profile = true
+		opts.profile_hot_defs = prof_data.hot_defs
+		if prof_data.has_data {
+			opts.profile_data_min = prof_data.data_min
+			opts.profile_data_block = prof_data.data_block_size
+			opts.profile_hot_data = prof_data.data_hot_blocks
+		}
+		if prof_data.has_blocks {
+			opts.profile_min_blk_func = prof_data.min_block_func
+			opts.profile_min_blk_arm = prof_data.min_block_arm
+			opts.profile_hot_blocks = prof_data.block_hot_sites
+		}
+		if prof_data.has_mem_hwm {
+			opts.has_mem_hwm = true
+			opts.profile_mem_hwm = prof_data.mem_hwm_max_addr
+		}
+	}
+
+	eout, eerr := wasm.edge_bundle_module(&m, opts)
+	if eerr != .None { fmt.eprintf("error: edge failed: %v\n", eerr); return 1 }
+	defer wasm.edge_output_destroy(&eout)
+
+	_ = os.make_directory_all(out_dir)
+	if werr := os.write_entire_file(fmt.tprintf("%s/shaken.wasm", out_dir), eout.wasm_bytes); werr != nil {
+		fmt.eprintf("error: failed to write shaken.wasm: %v\n", werr); return 1
+	}
+	if werr := os.write_entire_file(fmt.tprintf("%s/shaken.d.ts", out_dir), transmute([]u8)eout.dts); werr != nil {
+		fmt.eprintf("error: failed to write shaken.d.ts: %v\n", werr); return 1
+	}
+	env_dts := "declare module '*.wasm' {\n  const wasmModule: WebAssembly.Module;\n  export default wasmModule;\n}\n"
+	if werr := os.write_entire_file(fmt.tprintf("%s/env.d.ts", out_dir), transmute([]u8)env_dts); werr != nil {
+		fmt.eprintf("error: failed to write env.d.ts: %v\n", werr); return 1
+	}
+	if werr := os.write_entire_file(fmt.tprintf("%s/worker.ts", out_dir), transmute([]u8)eout.worker_ts); werr != nil {
+		fmt.eprintf("error: failed to write worker.ts: %v\n", werr); return 1
+	}
+	if werr := os.write_entire_file(fmt.tprintf("%s/wrangler.toml", out_dir), transmute([]u8)eout.wrangler_toml); werr != nil {
+		fmt.eprintf("error: failed to write wrangler.toml: %v\n", werr); return 1
+	}
+	if werr := os.write_entire_file(fmt.tprintf("%s/edge-manifest.json", out_dir), transmute([]u8)eout.manifest_json); werr != nil {
+		fmt.eprintf("error: failed to write edge-manifest.json: %v\n", werr); return 1
+	}
+
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+	rep := eout.report
+	if report_json {
+		fmt.print(eout.manifest_json)
+	} else if !quiet {
+		fmt.printf("wasmshake edge: %s -> %s/ in %.2f ms\n", in_path, out_dir, elapsed_ms)
+		fmt.printf("  shaken.wasm: %d B -> %d B (%d B gz) | funcs %d -> %d | superopt -%d B\n",
+			rep.orig_bytes, rep.shaken_wasm_bytes, rep.shaken_wasm_gz_bytes,
+			rep.orig_funcs, rep.kept_funcs, rep.superopt_saved_bytes)
+		fmt.printf("  CF Budget:   %d B / %d B gz (%.1f%% of cap) | ok=%v\n",
+			rep.total_gz_bytes, rep.budget_bytes, 100.0 * f64(rep.total_gz_bytes) / f64(rep.budget_bytes), rep.budget_ok)
+		fmt.printf("  CF Memory:   %d pages (%.2f MiB / 128 MiB cap) | ok=%v\n",
+			rep.initial_mem_pages, f64(rep.initial_mem_bytes) / (1024.0 * 1024.0), rep.ram_ok)
+		fmt.printf("  Emitted:     wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts, edge-manifest.json\n")
+	}
+
+	if !rep.budget_ok || !rep.ram_ok {
+		fmt.eprintf("error: Cloudflare Workers compatibility contract failed: %s\n", eout.fail_reason)
+		return 1
+	}
+	return 0
+}
+
+cmd_component :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: component requires <in.wasm> -o <out.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	quiet := false
+	report_json := false
+	opts := wasm.Component_Shake_Options{
+		prune_indirect_by_sig = true,
+		trim_data_zeros       = true,
+		icf_mode              = .Safe,
+		opt                   = true,
+		reorder_funcs         = true,
+	}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if arg == "--opt" { opts.opt = true }
+		else if arg == "--no-opt" { opts.opt = false }
+		else if arg == "--superopt" { opts.superopt = true }
+		else if arg == "--inline-imports" { opts.inline_imports = true }
+		else if arg == "--icf" || arg == "--icf=safe" { opts.icf_mode = .Safe }
+		else if arg == "--icf=all" { opts.icf_mode = .All }
+		else if arg == "--icf=none" { opts.icf_mode = .None }
+		else if arg == "--trim-data-zeros" { opts.trim_data_zeros = true }
+		else if arg == "--reorder-funcs" { opts.reorder_funcs = true }
+		else if arg == "--closed-tables" { opts.closed_tables = true }
+		else if arg == "--strip-custom" { opts.strip_custom = true }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown component option: %s\n", arg); return 2 }
+		i += 1
+	}
+
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: component requires <in.wasm> and -o <out.wasm>")
+		return 2
+	}
+	opts.exports = exports_list[:]
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	out_bytes, rep, cerr := wasm.shake_component(data, opts)
+	if cerr != .None { fmt.eprintf("error: component shake failed: %v\n", cerr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr); return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(`"origBytes":%d,"outBytes":%d,"coreModules":%d,"nestedComponents":%d,"origComponentExports":%d,"keptComponentExports":%d,"prunedComponentExports":%d,"origCoreFuncs":%d,"keptCoreFuncs":%d,"origCoreBytes":%d,"keptCoreBytes":%d,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_bytes, rep.core_modules, rep.nested_components,
+			rep.orig_component_exports, rep.kept_component_exports, rep.pruned_component_exports,
+			rep.orig_core_funcs, rep.kept_core_funcs, rep.orig_core_bytes, rep.kept_core_bytes, elapsed_ms)
+		fmt.println("}")
+	} else if !quiet {
+		saved := rep.orig_bytes - rep.out_bytes
+		pct := 100.0 * f64(saved) / f64(rep.orig_bytes) if rep.orig_bytes > 0 else 0.0
+		fmt.printf("wasmshake component: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B (saved %d B, -%.2f%%)\n", rep.orig_bytes, rep.out_bytes, saved, pct)
+		fmt.printf("  Component:  %d core modules | %d -> %d component exports (-%d)\n",
+			rep.core_modules, rep.orig_component_exports, rep.kept_component_exports, rep.pruned_component_exports)
+		fmt.printf("  Core Funcs: %d -> %d | core bytes %d -> %d B\n",
+			rep.orig_core_funcs, rep.kept_core_funcs, rep.orig_core_bytes, rep.kept_core_bytes)
+	}
+	return 0
+}
+
+cmd_attest :: proc(args: []string) -> int {
+	// Convenience alias for `wasmshake shake ... --attest=<path>`: requires `--attest=<path>`.
+	has_attest := false
+	for a in args {
+		if strings.has_prefix(a, "--attest=") { has_attest = true; break }
+	}
+	if !has_attest {
+		fmt.eprintln("error: attest requires <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...]")
+		return 2
+	}
+	return cmd_shake(args)
+}
+
+cmd_verify_attest :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: verify-attest requires <attest.json> --input=<in.wasm> --output=<out.wasm>")
+		return 2
+	}
+	attest_path := ""
+	in_path := ""
+	out_path := ""
+	profile_path := ""
+	quiet := false
+	report_json := false
+
+	for arg in args {
+		if strings.has_prefix(arg, "--input=") { in_path = arg[len("--input="):] }
+		else if strings.has_prefix(arg, "--output=") { out_path = arg[len("--output="):] }
+		else if strings.has_prefix(arg, "--profile=") { profile_path = arg[len("--profile="):] }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && attest_path == "" { attest_path = arg }
+		else { fmt.eprintf("error: unknown verify-attest option: %s\n", arg); return 2 }
+	}
+
+	if attest_path == "" || in_path == "" || out_path == "" {
+		fmt.eprintln("error: verify-attest requires <attest.json> --input=<in.wasm> --output=<out.wasm>")
+		return 2
+	}
+
+	att_bytes, aerr := os.read_entire_file(attest_path, context.allocator)
+	if aerr != nil { fmt.eprintf("error: failed to read %s: %v\n", attest_path, aerr); return 1 }
+	defer delete(att_bytes)
+
+	in_bytes, ierr := os.read_entire_file(in_path, context.allocator)
+	if ierr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, ierr); return 1 }
+	defer delete(in_bytes)
+
+	out_bytes, oerr := os.read_entire_file(out_path, context.allocator)
+	if oerr != nil { fmt.eprintf("error: failed to read %s: %v\n", out_path, oerr); return 1 }
+	defer delete(out_bytes)
+
+	prof_bytes: []u8
+	defer delete(prof_bytes)
+	if profile_path != "" {
+		perr: os.Error
+		prof_bytes, perr = os.read_entire_file(profile_path, context.allocator)
+		if perr != nil { fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, perr); return 1 }
+	}
+
+	res := wasm.verify_attestation(att_bytes, in_bytes, out_bytes, prof_bytes)
+	defer wasm.attest_verify_result_destroy(&res)
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(`"ok":%v,"inputHashMatch":%v,"outputHashMatch":%v,"profileHashMatch":%v,"subsetVerified":%v,"reproducible":%v,"computedInputSha256":%q,"computedOutputSha256":%q,"regeneratedSha256":%q,"reason":%q`,
+			res.ok, res.input_hash_match, res.output_hash_match, res.profile_hash_match,
+			res.subset_verified, res.reproducible,
+			res.computed_input_sha256, res.computed_output_sha256, res.regenerated_sha256, res.reason)
+		fmt.println("}")
+	} else if !quiet {
+		if res.ok {
+			fmt.printf("REPRODUCIBLE & VERIFIED: %s\n", attest_path)
+			fmt.printf("  input_sha256:  %s\n", res.computed_input_sha256)
+			fmt.printf("  output_sha256: %s\n", res.computed_output_sha256)
+			fmt.printf("  regen_sha256:  %s (byte-for-byte identical)\n", res.regenerated_sha256)
+		} else {
+			fmt.eprintf("VERIFICATION FAILED: %s (%s)\n", attest_path, res.reason)
+		}
+	}
+	return 0 if res.ok else 1
+}
+
 main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
@@ -1935,6 +2336,14 @@ main :: proc() {
 		code = cmd_gpu_lift(rest)
 	case "tier":
 		code = cmd_tier(rest)
+	case "edge":
+		code = cmd_edge(rest)
+	case "component":
+		code = cmd_component(rest)
+	case "attest":
+		code = cmd_attest(rest)
+	case "verify-attest":
+		code = cmd_verify_attest(rest)
 	case "expose-globals":
 		code = cmd_expose_globals(rest)
 	case "preinit":

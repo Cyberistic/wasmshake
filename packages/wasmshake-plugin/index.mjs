@@ -49,6 +49,8 @@ const FLAG_GC_DATA_PROFILE = 1 << 12;
 const FLAG_PRUNE_COLD_BLOCKS = 1 << 13;
 const FLAG_OPT = 1 << 14;
 const FLAG_REORDER_FUNCS = 1 << 15;
+const FLAG_SUPEROPT = 1 << 16;
+const FLAG_INLINE_IMPORTS = 1 << 17;
 
 const PREINIT_FLAG_DROP_START = 1 << 0;
 
@@ -112,6 +114,8 @@ export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
     stripCustom: Boolean(flags.stripCustom),
     keepImports: Boolean(flags.keepImports),
     opt: Boolean(flags.opt),
+    superopt: Boolean(flags.superopt),
+    inlineImports: Boolean(flags.inlineImports),
     reorderFuncs: Boolean(flags.reorderFuncs),
   }));
   h.update('\0');
@@ -148,6 +152,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
     gcDataProfile = false,
     pruneColdBlocks = false,
     opt = false,
+    superopt = false,
+    inlineImports = false,
     reorderFuncs = false,
   } = options;
 
@@ -181,6 +187,8 @@ export function shakeWasmInProcess(wasmBytes, options = {}) {
   if (gcDataProfile) flags |= FLAG_GC_DATA_PROFILE;
   if (pruneColdBlocks) flags |= FLAG_PRUNE_COLD_BLOCKS;
   if (opt) flags |= FLAG_OPT;
+  if (superopt) flags |= FLAG_SUPEROPT;
+  if (inlineImports) flags |= FLAG_INLINE_IMPORTS;
   if (reorderFuncs) flags |= FLAG_REORDER_FUNCS;
   const icfMode = normalizeIcf(icf);
   if (icfMode === 'safe') flags |= FLAG_ICF_SAFE;

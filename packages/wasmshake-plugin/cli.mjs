@@ -1,7 +1,12 @@
 #!/usr/bin/env node
-// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.8.0)
+// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.9.0)
 // Supports:
 //   wasmshake auto    --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
+//   wasmshake bisect  --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
+//   wasmshake edge    <in.wasm> -o <out_dir> [--profile=<trace.json>] [--budget-kb=1024] [...]
+//   wasmshake component <in.wasm> -o <out.wasm> [--exports=a,b] [...]
+//   wasmshake attest  <in.wasm> -o <out.wasm> --attest=<attest.json> [...]
+//   wasmshake verify-attest <attest.json> --input=<in.wasm> --output=<out.wasm> [...]
 //   wasmshake inspect <in.wasm> [...]
 //   wasmshake bloat   <in.wasm> [...]
 //   wasmshake dts     <in.wasm> [-o <out.d.ts>] [...]
@@ -14,6 +19,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants as zconst } from 'node:zlib';
 import { runAuto } from './auto.mjs';
+import { runBisect } from './bisect.mjs';
 import {
   generateDtsInProcess,
   shakeWasmInProcess,
@@ -28,15 +34,51 @@ function findNativeBinary() {
 }
 
 function printHelp() {
-  console.log(`wasmshake (v0.8.0) — Autonomous WebAssembly Tree-Shaker CLI
+  console.log(`wasmshake (v0.9.0) — Autonomous WebAssembly Tree-Shaker CLI
 
 Usage:
-  wasmshake auto    --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
-  wasmshake inspect <in.wasm> [--top=N] [--per-export]
-  wasmshake bloat   <in.wasm> [--exports=a,b] [--top=20] [...]
-  wasmshake dts     <in.wasm> [-o <out.d.ts>] [--module-name=<name>]
-  wasmshake shake   <in.wasm> -o <out.wasm> [options]
-  wasmshake tier    <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>]`);
+  wasmshake auto          --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
+  wasmshake bisect        --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
+  wasmshake edge          <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024]
+  wasmshake component     <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs]
+  wasmshake attest        <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...]
+  wasmshake verify-attest <attest.json> --input=<in.wasm> --output=<out.wasm> [--profile=<trace.json>]
+  wasmshake inspect       <in.wasm> [--top=N] [--per-export]
+  wasmshake bloat         <in.wasm> [--exports=a,b] [--top=20] [...]
+  wasmshake dts           <in.wasm> [-o <out.d.ts>] [--module-name=<name>]
+  wasmshake shake         <in.wasm> -o <out.wasm> [options]
+  wasmshake tier          <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>]`);
+}
+
+function parseBisectArgs(args) {
+  const opts = { mode: 'funcs', json: false, verbose: false, extraFlags: [] };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const next = () => {
+      if (i + 1 >= args.length) throw new Error(`${a} requires a value`);
+      return args[++i];
+    };
+    if (a.startsWith('--wasm=')) opts.wasm = a.slice(7);
+    else if (a === '--wasm') opts.wasm = next();
+    else if (a.startsWith('--profile=')) opts.profile = a.slice(10);
+    else if (a === '--profile') opts.profile = next();
+    else if (a.startsWith('--test=')) opts.test = a.slice(7);
+    else if (a === '--test') opts.test = next();
+    else if (a.startsWith('--mode=')) opts.mode = a.slice(7);
+    else if (a === '--mode') opts.mode = next();
+    else if (a.startsWith('--out=')) opts.out = a.slice(6);
+    else if (a === '--out' || a === '-o') opts.out = next();
+    else if (a.startsWith('--bin=')) opts.bin = a.slice(6);
+    else if (a === '--json') opts.json = true;
+    else if (a === '--verbose') opts.verbose = true;
+    else if (a === '--closed-tables' || a === '--opt' || a === '--superopt' || a === '--strip-custom') opts.extraFlags.push(a);
+    else if (a === '--help' || a === '-h') { printHelp(); process.exit(0); }
+    else throw new Error(`Unknown bisect option: ${a}`);
+  }
+  if (!opts.wasm || !opts.profile || !opts.test) {
+    throw new Error('wasmshake bisect requires --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs>');
+  }
+  return opts;
 }
 
 function parseAutoArgs(args) {
@@ -98,6 +140,8 @@ function runShakeInProcessCli(args) {
     keepImports: false,
     strictExports: false,
     opt: false,
+    superopt: false,
+    inlineImports: false,
     reorderFuncs: false,
   };
   for (let i = 0; i < args.length; i++) {
@@ -119,6 +163,8 @@ function runShakeInProcessCli(args) {
     else if (a === '--keep-imports') opts.keepImports = true;
     else if (a === '--strict-exports') opts.strictExports = true;
     else if (a === '--opt') opts.opt = true;
+    else if (a === '--superopt') opts.superopt = true;
+    else if (a === '--inline-imports') opts.inlineImports = true;
     else if (a === '--reorder-funcs') opts.reorderFuncs = true;
     else if (a === '--report-json') reportJson = true;
     else if (a === '--quiet') quiet = true;
@@ -156,6 +202,20 @@ try {
     const { report, markdown } = runAuto(opts);
     if (opts.json) console.log(JSON.stringify(report, null, 2));
     else console.log(markdown);
+    process.exit(0);
+  }
+
+  if (cmd === 'bisect') {
+    const opts = parseBisectArgs(rest);
+    const res = runBisect(opts);
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`wasmshake bisect (--mode=${res.mode}): pinpointed ${res.culprits.length} culprit(s) in ${res.steps} steps (pool=${res.coldPoolSize}, ${res.elapsedMs} ms)`);
+      console.log(`  Culprits: [${res.culprits.join(', ')}]`);
+      if (res.keepFuncsFlag) console.log(`  Flag:     ${res.keepFuncsFlag}`);
+      if (res.outPath) console.log(`  Patched:  ${res.outPath}`);
+    }
     process.exit(0);
   }
 

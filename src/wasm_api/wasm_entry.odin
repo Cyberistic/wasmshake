@@ -28,6 +28,8 @@ FLAG_GC_DATA_PROFILE       :: u32(1 << 12)
 FLAG_PRUNE_COLD_BLOCKS     :: u32(1 << 13)
 FLAG_OPT                   :: u32(1 << 14)
 FLAG_REORDER_FUNCS         :: u32(1 << 15)
+FLAG_SUPEROPT              :: u32(1 << 16)
+FLAG_INLINE_IMPORTS        :: u32(1 << 17)
 
 PREINIT_FLAG_DROP_START    :: u32(1 << 0)
 
@@ -270,6 +272,8 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 		keep_memory_export    = true,
 		strict_exports        = (flags & FLAG_STRICT_EXPORTS) != 0,
 		opt                   = (flags & FLAG_OPT) != 0,
+		superopt              = (flags & FLAG_SUPEROPT) != 0,
+		inline_imports        = (flags & FLAG_INLINE_IMPORTS) != 0,
 		reorder_funcs         = (flags & FLAG_REORDER_FUNCS) != 0,
 	}
 
@@ -321,6 +325,9 @@ ws_shake :: proc "c" (in_len: i32, exports_len: i32, flags: u32) -> i32 {
 	append_kv_int(&g_rep_buf, "optInlinedFuncs", rep.opt_inlined_funcs)
 	append_kv_int(&g_rep_buf, "optInlinedSites", rep.opt_inlined_sites)
 	append_kv_int(&g_rep_buf, "optBytesSaved", rep.opt_bytes_saved)
+	append_kv_int(&g_rep_buf, "superoptRuns", rep.superopt_runs)
+	append_kv_int(&g_rep_buf, "superoptBytesSaved", rep.superopt_bytes_saved)
+	append_kv_int(&g_rep_buf, "inlinedMathImports", rep.inlined_math_imports)
 	append_kv_bool(&g_rep_buf, "reorderedFuncs", rep.reordered_funcs)
 	append_str(&g_rep_buf, `,"prunedImports":[`)
 
@@ -458,6 +465,8 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 		profile_min_blk_arm   = prof.min_block_arm,
 		profile_hot_blocks    = prof.block_hot_sites,
 		opt                   = (flags & FLAG_OPT) != 0,
+		superopt              = (flags & FLAG_SUPEROPT) != 0,
+		inline_imports        = (flags & FLAG_INLINE_IMPORTS) != 0,
 		reorder_funcs         = (flags & FLAG_REORDER_FUNCS) != 0,
 	}
 
@@ -486,6 +495,9 @@ ws_shake_profile :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, f
 	append_kv_int(&g_rep_buf, "optInlinedFuncs", rep.opt_inlined_funcs)
 	append_kv_int(&g_rep_buf, "optInlinedSites", rep.opt_inlined_sites)
 	append_kv_int(&g_rep_buf, "optBytesSaved", rep.opt_bytes_saved)
+	append_kv_int(&g_rep_buf, "superoptRuns", rep.superopt_runs)
+	append_kv_int(&g_rep_buf, "superoptBytesSaved", rep.superopt_bytes_saved)
+	append_kv_int(&g_rep_buf, "inlinedMathImports", rep.inlined_math_imports)
 	append_kv_bool(&g_rep_buf, "reorderedFuncs", rep.reordered_funcs)
 	append(&g_rep_buf, '}')
 	return 0

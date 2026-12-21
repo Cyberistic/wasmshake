@@ -38,6 +38,10 @@ Shake_Options :: struct {
 	// v0.5.0 Post-shake optimizer & compression-aware function reordering:
 	opt:                   bool,     // Peephole/CFG cleanup + DAE + size-guarded tiny leaf inlining
 	reorder_funcs:         bool,     // Compression-aware DFS call-graph + hot-LEB function reordering
+	// v0.9.0 E-Graph algebraic superoptimizer, pure-Wasm Math import inliner, & bisector keep-funcs:
+	superopt:              bool,     // Union-find E-Graph algebraic superoptimization
+	inline_imports:        bool,     // Replace pure Math.* imports with pure-Wasm implementations
+	keep_funcs:            []u32,    // Force specific defined func indices hot under --profile
 }
 
 Shake_Report :: struct {
@@ -95,6 +99,10 @@ Shake_Report :: struct {
 	opt_inlined_sites:         int,
 	opt_bytes_saved:           int,
 	reordered_funcs:           bool,
+	// v0.9.0 superoptimizer & math import inliner stats:
+	superopt_runs:             int,
+	superopt_bytes_saved:      int,
+	inlined_math_imports:      int,
 }
 
 Table_Open_Flag :: enum {
@@ -753,8 +761,55 @@ analyze_reachability :: proc(m: ^Module, opts: Shake_Options) -> (Reachability, 
 }
 
 // Shake `m` according to `opts` and return a newly encoded `.wasm` binary + detailed report.
-shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.allocator) -> ([]u8, Shake_Report, Error) {
+shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.allocator) -> ([]u8, Shake_Report, Error) {
 	context.allocator = allocator
+	opts := raw_opts
+
+	// v0.9.0 Pure-Wasm Math import inliner pre-pass (`--inline-imports`).
+	if opts.inline_imports {
+		inl_bytes, inl_rep, ierr := inline_math_imports_module(m)
+		if ierr != .None { return nil, {}, ierr }
+		defer delete(inl_bytes)
+		if inl_rep.inlined_count > 0 {
+			m_inl, perr := parse_module(inl_bytes)
+			if perr != .None { return nil, {}, perr }
+			defer module_destroy(&m_inl)
+
+			sub_opts := opts
+			sub_opts.inline_imports = false
+			ext_hot: []bool
+			defer delete(ext_hot)
+			if sub_opts.has_profile && len(sub_opts.profile_hot_defs) > 0 {
+				ext_hot = make([]bool, len(m_inl.codes))
+				copy(ext_hot[:min(len(ext_hot), len(sub_opts.profile_hot_defs))], sub_opts.profile_hot_defs)
+				for k in len(m.codes) ..< len(m_inl.codes) {
+					ext_hot[k] = true
+				}
+				sub_opts.profile_hot_defs = ext_hot
+			}
+			out_b, sub_rep, serr := shake_module(&m_inl, sub_opts, allocator)
+			if serr != .None { return nil, sub_rep, serr }
+			sub_rep.orig_bytes = m.total_bytes
+			sub_rep.orig_func_imports = int(m.n_func_imports)
+			sub_rep.inlined_math_imports = inl_rep.inlined_count
+			return out_b, sub_rep, .None
+		}
+	}
+
+	// v0.9.0 `--keep-funcs` override under `--profile` (emitted by `wasmshake bisect`).
+	merged_hot_defs: []bool
+	defer delete(merged_hot_defs)
+	if opts.has_profile && len(opts.keep_funcs) > 0 && len(opts.profile_hot_defs) > 0 {
+		merged_hot_defs = make([]bool, len(opts.profile_hot_defs))
+		copy(merged_hot_defs, opts.profile_hot_defs)
+		for kf in opts.keep_funcs {
+			if int(kf) < len(merged_hot_defs) {
+				merged_hot_defs[kf] = true
+			}
+		}
+		opts.profile_hot_defs = merged_hot_defs
+	}
+
 	report := Shake_Report{
 		orig_bytes        = m.total_bytes,
 		orig_funcs        = len(m.codes),
@@ -1825,6 +1880,26 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		report.opt_inlined_funcs = orep.inlined_funcs
 		report.opt_inlined_sites = orep.inlined_sites
 		report.opt_bytes_saved = orep.bytes_saved
+		report.out_bytes = len(out_bytes)
+	}
+
+	// v0.9.0 Pure-Odin E-Graph Algebraic Superoptimizer (`--superopt`).
+	if opts.superopt {
+		m_sup, perr := parse_module(out_bytes)
+		if perr != .None {
+			delete(out_bytes)
+			return nil, report, perr
+		}
+		sup_bytes, srep, serr := superopt_module(&m_sup, allocator)
+		module_destroy(&m_sup)
+		if serr != .None {
+			delete(out_bytes)
+			return nil, report, serr
+		}
+		delete(out_bytes)
+		out_bytes = sup_bytes
+		report.superopt_runs = srep.runs_rewritten
+		report.superopt_bytes_saved = srep.bytes_saved
 		report.out_bytes = len(out_bytes)
 	}
 

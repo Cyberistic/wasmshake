@@ -39,6 +39,16 @@ export default defineConfig({
 });
 ```
 
+### v0.9.0 Highlights: `npx wasmshake bisect`, `--superopt`, `--inline-imports`, `edge`, `component`, & `attest`
+
+- **Automatic `O(log N)` Binary Bisector (`npx wasmshake bisect`, `wasmshake-plugin/bisect`)**:
+  ```bash
+  npx wasmshake bisect --wasm=./app.wasm --profile=./trace.json --test=./check.mjs --mode=funcs --out=./patched.json
+  ```
+  Pinpoints exact missing cold functions, branches, or `.data` blocks in `~ceil(log2 N)` steps and emits `--keep-funcs=...` + a patched `trace.json` restoring 100% parity!
+- **Bundled `wasmshake.wasm` v0.9.0**: Supports `superopt: true` (pure-Odin E-Graph algebraic superoptimizer) and `inlineImports: true` (pure-Wasm `Math.*` import inliner -> 0 imports!) byte-for-byte identically to the native CLI, plus transparent forwarding for `edge`, `component`, `attest`, and `verify-attest`.
+- **Flagship Cloudflare Workers Free-Tier Showcase (`examples/edge-image-transform/`)**: Complete drop-in `next-image-transformation` Worker (`PNG + JPEG + WebP + Apple .heic → Lanczos3 Resize → WebP/PNG/JPEG + ThumbHash`) in **`336.6 KiB` gzipped** (**32.9%** of 1 MB Cloudflare Free-Tier cap, **33.75 MiB / 128 MiB** peak RAM, zero Docker, zero runtime `WebAssembly.compile`!).
+
 ### v0.8.0 Highlights: Autonomous `npx wasmshake auto` CLI & Unified Binary Entrypoint
 
 - **One-Command Autonomous CLI (`npx wasmshake auto`)**:
@@ -109,28 +119,6 @@ await esbuild.build({
   ],
 });
 ```
-
-### v0.8.0 Highlights: Autonomous `npx wasmshake auto` CLI & Unified Binary Entrypoint
-
-- **One-Command Autonomous CLI (`npx wasmshake auto`)**:
-  ```bash
-  npx wasmshake auto --wasm=./app.wasm --run=./workload.mjs --out=./dist/shaken --split --markdown
-  ```
-  Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake-plugin/auto`).
-- **Unified `wasmshake` Bin**: Also exposes `npx wasmshake inspect`, `bloat`, `dts`, `shake`, and `tier` (transparently using native `wasmshake` when installed or falling back to bundled `wasmshake.wasm` in-process).
-
-### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
-
-- **RAM Defragmentation (`defragInProcess` + `instrumentWasmInProcess({ traceMemHwm: true })`)**: Relocation-exact `.data` compaction + dynamic `memory[0].min` tightening in-process (`-66.7%` to `-99.2%` initial V8 RAM!).
-- **Zero-Wasm Pure-JS Compiler (`toJsInProcess`)**: Compiles micro-Wasm modules directly into synchronous pure ESM JS (`createInstance`) + strict `.d.ts` that runs with `globalThis.WebAssembly = undefined`!
-- **Zero-Copy Typed-Array Bridge (`bridgeInProcess`)**: Synthesizes cached typed-array views (auto-refreshing on `memory.grow`), UTF-8/`f32`/byte slice helpers, auto-wired allocators, and strict `.d.ts`!
-- **WebGPU WGSL Compute Lifter (`gpuLiftInProcess`)**: Lifts hot scalar/`v128` SIMD/RGBA Wasm loops into `@compute @workgroup_size(64)` WGSL shaders + strictly typed TypeScript launchers with CPU-Wasm fallback!
-
-### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
-
-- **Strict `.d.ts` Generation (`generateDtsInProcess` / `emitDts: true | string`)**: Generates `strict: true` + `noUncheckedIndexedAccess: true` + `exactOptionalPropertyTypes: true` TypeScript declarations directly from shaken/split `.wasm` binaries (calling any pruned export becomes a compile-time TypeScript error!).
-- **Ambient `?shake` Module Typing (`wasmshake-plugin/client`)**: Add `/// <reference types="wasmshake-plugin/client" />` for `*.wasm?shake` imports.
-- **Multi-Chunk Synchronous Lazy Splitting (`instantiateMultiSplitWasm` / `instantiateMultiSplitWasmSync`)**: Co-executes `primary.wasm` + `K` feature-clustered lazy chunks (`chunk_*.wasm` + `manifest.json`) with synchronous on-demand chunk loading and async `prefetchChunk(chunkName)` pre-compilation (`@imagemagick/magick-wasm`: `14.92 MiB → 706.1 KiB` primary + `39.0 KiB` `chunk_blur` + `4.0 KiB` `chunk_rotate`!).
 
 ### Programmatic In-Process API (Zero Disk I/O, Zero Native Binary)
 

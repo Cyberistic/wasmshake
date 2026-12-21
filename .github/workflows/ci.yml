@@ -42,7 +42,7 @@ jobs:
       - name: Run live V8 proposal & devirt verification
         run: make test-proposals
 
-      - name: Run v0.8 1,200-case differential fuzzer
+      - name: Run v0.8/v0.9 1,200-case differential fuzzer (incl. --superopt)
         run: node scripts/fuzz_wasmshake.mjs
 
       - name: Verify wasmshake-plugin & self-hosted wasmshake.wasm
@@ -56,9 +56,9 @@ jobs:
             const r = extractWasmExportsFromAst('import * as w from \"./m.wasm\"; class C { constructor(){w.init();} used(){w.used();} dead(){w.dead();} } export function go(){const c=new C(); c.used();}');
             if (JSON.stringify(r.exports) !== JSON.stringify(['init','used'])) { console.error('Bad AST exports:', r); process.exit(1); }
             const selfBin = fs.readFileSync('./wasmshake.wasm');
-            const sh = shakeWasmInProcess(selfBin, { exportsList: ['memory', 'ws_out_len'], pruneIndirectBySig: true, trimDataZeros: true, icf: 'safe', opt: true, reorderFuncs: true, stripCustom: true });
+            const sh = shakeWasmInProcess(selfBin, { exportsList: ['memory', 'ws_out_len'], pruneIndirectBySig: true, trimDataZeros: true, icf: 'safe', opt: true, superopt: true, reorderFuncs: true, stripCustom: true });
             if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs > 2 || sh.bytes.length >= 120000) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
-            execFileSync('../../wasmshake', ['shake', './wasmshake.wasm', '-o', '/tmp/ci_nat.wasm', '--exports=memory,ws_out_len', '--prune-indirect-by-sig', '--trim-data-zeros', '--icf=safe', '--opt', '--reorder-funcs', '--strip-custom']);
+            execFileSync('../../wasmshake', ['shake', './wasmshake.wasm', '-o', '/tmp/ci_nat.wasm', '--exports=memory,ws_out_len', '--prune-indirect-by-sig', '--trim-data-zeros', '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom']);
             if (Buffer.compare(sh.bytes, fs.readFileSync('/tmp/ci_nat.wasm')) !== 0) { console.error('wasmshake.wasm != native binary!'); process.exit(1); }
             const dtsWasm = generateDtsInProcess(sh.bytes);
             const dtsCli = execFileSync('../../wasmshake', ['dts', '/tmp/ci_nat.wasm'], { encoding: 'utf8' });
@@ -89,10 +89,18 @@ jobs:
             if (!tjRes.js.includes('export function createInstance') || !tjRes.dts.includes('SyncMemory')) { console.error('Bad toJsInProcess'); process.exit(1); }
             const brRes = bridgeInProcess(sh.bytes, { wasmPath: './sh.wasm' });
             if (!brRes.mjs.includes('export function wrapInstance') || !brRes.dts.includes('WasmBridge')) { console.error('Bad bridgeInProcess'); process.exit(1); }
-            console.log('AST + self-hosted parity + v0.6/v0.7 dts/split/fuse/defrag/to-js/bridge OK:', sh.report.origBytes, '->', sh.bytes.length, 'B | split primary:', sp.primaryBytes.length, 'B');
+            console.log('AST + self-hosted parity + v0.6-v0.9 dts/split/fuse/defrag/to-js/bridge/superopt OK:', sh.report.origBytes, '->', sh.bytes.length, 'B | split primary:', sp.primaryBytes.length, 'B');
           "
           npm pack --dry-run
-          # Verify v0.8 tier + PR bloat-diff action + cli.mjs on tracked wasmshake.wasm
+          # Verify v0.8 tier + PR bloat-diff action + cli.mjs + v0.9 edge/attest on tracked wasmshake.wasm
           ../../wasmshake tier ./wasmshake.wasm -o /tmp/ci_tier_self --exports=memory,ws_out_len --quiet
+          ../../wasmshake edge ./wasmshake.wasm -o /tmp/ci_edge_self --exports=memory,ws_out_len --budget-kb=1024 --quiet
+          ../../wasmshake attest ./wasmshake.wasm -o /tmp/ci_att.wasm --attest=/tmp/ci_att.json --exports=memory,ws_out_len --opt --superopt --quiet
+          ../../wasmshake verify-attest /tmp/ci_att.json --input=./wasmshake.wasm --output=/tmp/ci_att.wasm --quiet
           node ../../.github/actions/wasmshake-pr/action.mjs --base=./wasmshake.wasm --head=/tmp/ci_tier_self/app.wasm --bin=../../wasmshake --top=5 >/dev/null
           node ./cli.mjs inspect /tmp/ci_tier_self/app.wasm --top=3 >/dev/null
+
+      - name: Run v0.9 ecosystem & Cloudflare Workers edge image transform suite
+        run: |
+          (cd examples/ts-e2e && npm ci)
+          node scripts/verify_v09_ecosystem.mjs
