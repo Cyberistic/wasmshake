@@ -1,9 +1,11 @@
 // Rollup / Vite / Rolldown plugin for post-AST-tree-shaking WebAssembly tree-shaking.
 // Runs in `generateBundle` AFTER the bundler's own AST tree-shaker has removed dead JS/TS code!
 
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
   extractWasmExportsFromAst,
+  generateDtsInProcess,
   getWasmModuleExports,
   shakeWasmCached,
   stripDeadWasmImportStubs,
@@ -33,6 +35,7 @@ export function wasmshakeVitePlugin(options) {
     stripCustom = true,
     keepImports = false,
     stripDeadImportStubs = false,
+    emitDts = false,
     onReport = null,
   } = options;
 
@@ -103,6 +106,21 @@ export function wasmshakeVitePlugin(options) {
         source: result.bytes,
       });
 
+      let dtsOutput = null;
+      if (emitDts) {
+        dtsOutput = generateDtsInProcess(result.bytes);
+        if (typeof emitDts === 'string') {
+          mkdirSync(dirname(emitDts), { recursive: true });
+          writeFileSync(emitDts, dtsOutput, 'utf8');
+        } else {
+          this.emitFile({
+            type: 'asset',
+            fileName: `${assetName}.d.ts`,
+            source: dtsOutput,
+          });
+        }
+      }
+
       if (typeof onReport === 'function') {
         onReport({
           bundler: 'rollup',
@@ -112,6 +130,7 @@ export function wasmshakeVitePlugin(options) {
           facadesAnalyzed,
           extractedExports: exportsList,
           strippedImportStubs: strippedStubs,
+          dtsEmitted: Boolean(emitDts),
           ...result,
         });
       }

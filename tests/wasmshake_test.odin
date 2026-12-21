@@ -2,6 +2,7 @@ package wasmshake_tests
 
 import "core:bytes"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import wasm "../src/wasm"
 
@@ -1750,6 +1751,280 @@ test_v05_reorder_funcs_and_name_section :: proc(t: ^testing.T) {
 	testing.expect_value(t, mo.func_names[mo.start_func], "fn_start")
 	testing.expect_value(t, mo.func_names[mo.exports[0].index], "fn_entry")
 	for body in mo.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}
+
+@(test)
+test_v06_dts_generation_and_local_names :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	// Types:
+	// 0: (i32, i64, f32, funcref, externref) -> (i32, i64)
+	// 1: (i32) -> ()
+	append(&m.types, wasm.Func_Type{
+		raw     = []u8{0x60, 0x05, 0x7F, 0x7E, 0x7D, 0x70, 0x6F, 0x02, 0x7F, 0x7E},
+		params  = []u8{0x7F, 0x7E, 0x7D, 0x70, 0x6F},
+		results = []u8{0x7F, 0x7E},
+	})
+	append(&m.types, wasm.Func_Type{
+		raw     = []u8{0x60, 0x01, 0x7F, 0x00},
+		params  = []u8{0x7F},
+		results = nil,
+	})
+	append(&m.imports, wasm.Import{module_name = "env", field_name = "log", kind = .Func, type_idx = 1})
+	append(&m.imp_func_types, 1)
+	m.n_func_imports = 1
+	append(&m.func_types, 0)
+	append(&m.codes, []u8{0x00, 0x20, 0x00, 0x20, 0x01, 0x0B})
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&m.globals,
+		wasm.Global_Def{valtype = []u8{0x7F}, mutable = 0, init_expr = []u8{0x41, 0x07, 0x0B}},
+		wasm.Global_Def{valtype = []u8{0x7E}, mutable = 1, init_expr = []u8{0x42, 0x09, 0x0B}},
+	)
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "compute", kind = .Func, index = 1},
+		wasm.Export{name = "g_const", kind = .Global, index = 0},
+		wasm.Export{name = "g_mut", kind = .Global, index = 1},
+	)
+
+	// Attach custom "name" section subsection 2 with local parameter names for func 1 ("width", "default", "scale").
+	name_payload := make([dynamic]u8)
+	defer delete(name_payload)
+	sub2 := make([dynamic]u8)
+	defer delete(sub2)
+	wasm.write_uleb32(&sub2, 1) // 1 func
+	wasm.write_uleb32(&sub2, 1) // func idx 1
+	wasm.write_uleb32(&sub2, 3) // 3 named params
+	wasm.write_uleb32(&sub2, 0); wasm.write_name(&sub2, "width")
+	wasm.write_uleb32(&sub2, 1); wasm.write_name(&sub2, "default") // reserved keyword -> sanitized to default_
+	wasm.write_uleb32(&sub2, 2); wasm.write_name(&sub2, "scale")
+	wasm.write_byte(&name_payload, 2)
+	wasm.write_uleb32(&name_payload, u32(len(sub2)))
+	wasm.write_bytes(&name_payload, sub2[:])
+	append(&m.customs, wasm.Custom_Section{name = "name", payload = name_payload[:]})
+
+	dts, err := wasm.generate_dts(&m)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(dts)
+
+	testing.expect(t, strings.contains(dts, "export interface WasmImports"), "missing WasmImports")
+	testing.expect(t, strings.contains(dts, "readonly log: (arg0: number) => void;"), "missing log import")
+	testing.expect(t, strings.contains(dts, "readonly compute: (width: number, default_: bigint, scale: number, arg3: Function | null, arg4: unknown) => readonly [number, bigint];"), "missing multi-value named compute sig")
+	testing.expect(t, strings.contains(dts, `readonly g_const: Readonly<WebAssembly.Global<"i32">>;`), "missing readonly global")
+	testing.expect(t, strings.contains(dts, `readonly g_mut: WebAssembly.Global<"i64">;`), "missing mutable global")
+
+	// Also verify --module-name + --split-manifest emission.
+	manifest := `{"version":1,"primary":"primary.wasm","hotExports":["memory","compute"],"chunks":[{"id":0,"name":"chunk_blur","file":"chunk_blur.wasm","exports":["compute"]}]}`
+	dts2, err2 := wasm.generate_dts(&m, wasm.Dts_Options{
+		module_name         = "my-wasm",
+		split_manifest_json = transmute([]u8)manifest,
+	})
+	testing.expect_value(t, err2, wasm.Error.None)
+	defer delete(dts2)
+	testing.expect(t, strings.contains(dts2, `declare module "my-wasm"`), "missing module wrapper")
+	testing.expect(t, strings.contains(dts2, `export type ChunkName = "chunk_blur";`), "missing ChunkName")
+	testing.expect(t, strings.contains(dts2, "export interface SplitWasmInstance"), "missing SplitWasmInstance")
+}
+
+@(test)
+test_v06_specialize_ro_data_and_br_table :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	// Types:
+	// 0: (i32, i32) -> (i32)  -- dispatch(x, mode)
+	// 1: (i32) -> (i32)       -- kernel_0, kernel_1, kernel_2
+	append(&m.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F}, params = []u8{0x7F, 0x7F}, results = []u8{0x7F}},
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}},
+	)
+	append(&m.func_types, 1, 1, 1, 0)
+	// Read-only memory with 4-byte i32 LUT at offset 16: [10, 20, 30]
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&m.datas, wasm.Data_Segment{
+		flags       = 0,
+		offset_expr = []u8{0x41, 0x10, 0x0B},
+		bytes       = []u8{10, 0, 0, 0, 20, 0, 0, 0, 30, 0, 0, 0},
+	})
+	// f0 = kernel_0(x): x + 1
+	// f1 = kernel_1(x): x + 2
+	// f2 = kernel_2(x): x + i32.load(16 + 8) = x + 30
+	// f3 = dispatch(x, mode): br_table over mode -> f0 / f1 / f2!
+	f0 := []u8{0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B}
+	f1 := []u8{0x00, 0x20, 0x00, 0x41, 0x02, 0x6A, 0x0B}
+	f2 := []u8{0x00, 0x20, 0x00, 0x41, 0x18, 0x28, 0x02, 0x00, 0x6A, 0x0B}
+	f3 := []u8{
+		0x00,
+		0x02, 0x40,       // block $c2
+		0x02, 0x40,       // block $c1
+		0x02, 0x40,       // block $c0
+		0x20, 0x01,       // local.get mode
+		0x0E, 0x02, 0x00, 0x01, 0x02, // br_table 0 1 2
+		0x0B,             // end $c0
+		0x20, 0x00, 0x10, 0x00, 0x0F, // return f0(x)
+		0x0B,             // end $c1
+		0x20, 0x00, 0x10, 0x01, 0x0F, // return f1(x)
+		0x0B,             // end $c2
+		0x20, 0x00, 0x10, 0x02, 0x0F, // return f2(x)
+		0x0B,
+	}
+	append(&m.codes, f0, f1, f2, f3)
+	append(&m.exports, wasm.Export{name = "dispatch", kind = .Func, index = 3})
+
+	sargs := []wasm.Spec_Arg{{arg_idx = 1, raw_val = "2"}}
+	tgts := []wasm.Spec_Target{{export_name = "dispatch", args = sargs}}
+	out_bytes, rep, serr := wasm.specialize_module(&m, wasm.Specialize_Options{
+		targets        = tgts,
+		keep_signature = false,
+		run_opt        = true,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(out_bytes)
+
+	testing.expect(t, rep.ro_memory_enabled, "expected ro_memory_enabled")
+	testing.expect_value(t, rep.switches_folded, 1)
+	testing.expect(t, rep.dead_arms_eliminated >= 2, "expected dead switch arms eliminated")
+
+	mo, perr := wasm.parse_module(out_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mo)
+	// f0 and f1 must be completely eliminated! Only specialized dispatch (+ f2 if not inlined) survive!
+	testing.expect(t, len(mo.codes) <= 2, "expected dead kernels f0 & f1 eliminated")
+	// Signature of `dispatch` must be narrowed to 1 param (i32)->(i32)!
+	ti, ok := wasm.func_type_index(&mo, mo.exports[0].index)
+	testing.expect(t, ok, "export type lookup failed")
+	testing.expect_value(t, len(mo.types[ti].params), 1)
+	for body in mo.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+}
+
+@(test)
+test_v06_multi_chunk_split_traces_and_clusters :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	// 5 functions: f0=hot, f1=cold_a (calls f3 shared), f2=cold_b (calls f3 shared), f3=shared, f4=rest
+	append(&m.func_types, 0, 0, 0, 0, 0)
+	append(&m.codes,
+		[]u8{0x00, 0x41, 0x01, 0x0B},       // f0 hot
+		[]u8{0x00, 0x10, 0x03, 0x0B},       // f1 -> call f3
+		[]u8{0x00, 0x10, 0x03, 0x0B},       // f2 -> call f3
+		[]u8{0x00, 0x41, 0x2A, 0x0B},       // f3 shared
+		[]u8{0x00, 0x41, 0x63, 0x0B},       // f4 rest
+	)
+	append(&m.exports,
+		wasm.Export{name = "hot", kind = .Func, index = 0},
+		wasm.Export{name = "feat_a", kind = .Func, index = 1},
+		wasm.Export{name = "feat_b", kind = .Func, index = 2},
+		wasm.Export{name = "rest", kind = .Func, index = 4},
+	)
+
+	hot_defs := []bool{true, false, false, false, false}
+	tr_a := []bool{false, true, false, true, false}
+	tr_b := []bool{false, false, true, true, false}
+	ctraces := []wasm.Cluster_Trace_Input{
+		{name = "chunk_a", hot_defs = tr_a},
+		{name = "chunk_b", hot_defs = tr_b},
+	}
+
+	ms, err := wasm.split_module_multi(&m, wasm.Multi_Split_Options{
+		shake          = wasm.Shake_Options{has_profile = true, profile_hot_defs = hot_defs, cold_policy = .Split},
+		cluster_traces = ctraces,
+		primary_name   = "primary.wasm",
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.multi_split_output_destroy(&ms)
+
+	// Expect 4 chunks: chunk_a, chunk_b, chunk_shared, chunk_rest!
+	testing.expect_value(t, len(ms.chunks), 4)
+	pm, perr := wasm.parse_module(ms.primary_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&pm)
+	for ch in ms.chunks {
+		cm, cerr := wasm.parse_module(ch.bytes)
+		testing.expect_value(t, cerr, wasm.Error.None)
+		wasm.module_destroy(&cm)
+	}
+
+	// Verify automatic --clusters=2 mode too!
+	ms2, err2 := wasm.split_module_multi(&m, wasm.Multi_Split_Options{
+		shake        = wasm.Shake_Options{has_profile = true, profile_hot_defs = hot_defs, cold_policy = .Split},
+		clusters     = 2,
+		primary_name = "primary.wasm",
+	})
+	testing.expect_value(t, err2, wasm.Error.None)
+	defer wasm.multi_split_output_destroy(&ms2)
+	testing.expect(t, len(ms2.chunks) >= 1 && len(ms2.chunks) <= 2, "expected 1..2 auto clusters")
+}
+
+@(test)
+test_v06_fuse_multi_memory_and_table :: proc(t: ^testing.T) {
+	// Module A: mem 0 (data "AA" at 0), export memory + read_a() -> i32.load(0), import env.ping
+	ma: wasm.Module
+	defer wasm.module_destroy(&ma)
+	append(&ma.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}},
+		wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}},
+	)
+	append(&ma.imports, wasm.Import{module_name = "env", field_name = "ping", kind = .Func, type_idx = 0})
+	append(&ma.imp_func_types, 0)
+	ma.n_func_imports = 1
+	append(&ma.func_types, 1)
+	append(&ma.codes, []u8{0x00, 0x10, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x0B}) // call ping; i32.load(0)
+	ma.has_memory = true
+	ma.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&ma.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x00, 0x0B}, bytes = []u8{0x11, 0x22, 0x33, 0x44}})
+	append(&ma.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "read_val", kind = .Func, index = 1},
+	)
+
+	// Module B: mem 0 (data at 0), export memory + read_val() -> i32.load(0), SAME import env.ping!
+	mb: wasm.Module
+	defer wasm.module_destroy(&mb)
+	append(&mb.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}},
+		wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}},
+	)
+	append(&mb.imports, wasm.Import{module_name = "env", field_name = "ping", kind = .Func, type_idx = 0})
+	append(&mb.imp_func_types, 0)
+	mb.n_func_imports = 1
+	append(&mb.func_types, 1)
+	append(&mb.codes, []u8{0x00, 0x10, 0x00, 0x41, 0x00, 0x28, 0x02, 0x00, 0x0B})
+	mb.has_memory = true
+	mb.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&mb.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x00, 0x0B}, bytes = []u8{0x55, 0x66, 0x77, 0x88}})
+	append(&mb.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "read_val", kind = .Func, index = 1},
+	)
+
+	mods := []^wasm.Module{&ma, &mb}
+	prefixes := []string{"a_", "b_"}
+	fused, rep, ferr := wasm.fuse_modules(mods, wasm.Fuse_Options{prefixes = prefixes, run_opt = true})
+	testing.expect_value(t, ferr, wasm.Error.None)
+	defer delete(fused)
+
+	testing.expect_value(t, rep.total_memories, 2)
+	testing.expect_value(t, rep.deduped_imports, 1)
+	testing.expect_value(t, rep.exports_count, 4)
+
+	fm, perr := wasm.parse_module(fused)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&fm)
+	testing.expect_value(t, len(fm.imports), 1) // deduped env.ping!
+	testing.expect_value(t, len(fm.datas), 2)
+	testing.expect_value(t, fm.datas[1].flags, u32(2))
+	testing.expect_value(t, fm.datas[1].mem_idx, u32(1))
+	for body in fm.codes {
 		refs: wasm.Expr_Refs
 		defer wasm.expr_refs_destroy(&refs)
 		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)

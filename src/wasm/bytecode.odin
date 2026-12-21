@@ -53,6 +53,8 @@ Index_Remap :: struct {
 	tag_map:      []u32,             // old tagidx -> new tagidx
 	data_map:     []u32,             // old dataidx -> new dataidx
 	elem_map:     []u32,             // old elemidx -> new elemidx
+	mem_map:      []u32,             // old memidx -> new memidx (multi-memory)
+	table_map:    []u32,             // old tableidx -> new tableidx (multi-table)
 	canon_type:   []u32,             // old typeidx -> canonical type ID (for devirt lookup)
 	devirt:       [][]Devirt_Target, // [table_idx][canon_type_id]
 	devirt_sites: ^int,              // optional counter of rewritten call_indirect sites
@@ -85,6 +87,17 @@ read_memarg :: proc(r: ^Reader) -> (Memarg, Error) {
 	if oerr != .None { return ma, oerr }
 	ma.offset = off
 	return ma, .None
+}
+
+write_memarg :: proc(out: ^[dynamic]u8, ma: Memarg) {
+	base_align := ma.align & ~u32(0x40)
+	if ma.mem_idx != 0 {
+		write_uleb32(out, base_align | 0x40)
+		write_uleb32(out, ma.mem_idx)
+	} else {
+		write_uleb32(out, base_align)
+	}
+	write_uleb64(out, ma.offset)
 }
 
 @(private="file")
@@ -379,10 +392,10 @@ walk_expr :: proc(
 						rewritten = true
 					}
 				}
-				if !did_devirt && len(remap.type_map) > 0 {
+				if !did_devirt && (len(remap.type_map) > 0 || len(remap.table_map) > 0) {
 					write_byte(out, op)
 					write_uleb32(out, map_idx(remap.type_map, tidx))
-					write_uleb32(out, tbl)
+					write_uleb32(out, map_idx(remap.table_map, tbl))
 					rewritten = true
 				}
 			}
@@ -444,14 +457,30 @@ walk_expr :: proc(
 			tbl, tberr := read_uleb32(r)
 			if tberr != .None { return tberr }
 			if refs != nil { append(&refs.table_escapes, tbl) }
+			if out != nil && remap != nil && len(remap.table_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.table_map, tbl))
+				rewritten = true
+			}
 
 		case 0x28 ..= 0x3E: // memory loads & stores
-			err = skip_memarg(r)
-			if err != .None { return err }
+			ma, merr := read_memarg(r)
+			if merr != .None { return merr }
+			if out != nil && remap != nil && len(remap.mem_map) > 0 {
+				ma.mem_idx = map_idx(remap.mem_map, ma.mem_idx)
+				write_byte(out, op)
+				write_memarg(out, ma)
+				rewritten = true
+			}
 
 		case 0x3F, 0x40: // memory.size, memory.grow
-			_, err = read_uleb32(r)
-			if err != .None { return err }
+			mi, merr := read_uleb32(r)
+			if merr != .None { return merr }
+			if out != nil && remap != nil && len(remap.mem_map) > 0 {
+				write_byte(out, op)
+				write_uleb32(out, map_idx(remap.mem_map, mi))
+				rewritten = true
+			}
 
 		case 0x41: // i32.const
 			_, err = read_sleb32(r)
@@ -506,11 +535,11 @@ walk_expr :: proc(
 				midx, merr := read_uleb32(r)
 				if merr != .None { return merr }
 				if refs != nil { append(&refs.data_refs, didx) }
-				if out != nil && remap != nil && len(remap.data_map) > 0 {
+				if out != nil && remap != nil && (len(remap.data_map) > 0 || len(remap.mem_map) > 0) {
 					write_byte(out, 0xFC)
 					write_uleb32(out, sub)
 					write_uleb32(out, map_idx(remap.data_map, didx))
-					write_uleb32(out, midx)
+					write_uleb32(out, map_idx(remap.mem_map, midx))
 					rewritten = true
 				}
 			case 9: // data.drop dataidx
@@ -524,13 +553,26 @@ walk_expr :: proc(
 					rewritten = true
 				}
 			case 10: // memory.copy dst src
-				_, err = read_uleb32(r)
-				if err != .None { return err }
-				_, err = read_uleb32(r)
-				if err != .None { return err }
+				dst, derr := read_uleb32(r)
+				if derr != .None { return derr }
+				src, serr2 := read_uleb32(r)
+				if serr2 != .None { return serr2 }
+				if out != nil && remap != nil && len(remap.mem_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.mem_map, dst))
+					write_uleb32(out, map_idx(remap.mem_map, src))
+					rewritten = true
+				}
 			case 11: // memory.fill memidx
-				_, err = read_uleb32(r)
-				if err != .None { return err }
+				mi, merr := read_uleb32(r)
+				if merr != .None { return merr }
+				if out != nil && remap != nil && len(remap.mem_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.mem_map, mi))
+					rewritten = true
+				}
 			case 12: // table.init elemidx tableidx
 				eidx, eerr := read_uleb32(r)
 				if eerr != .None { return eerr }
@@ -540,11 +582,11 @@ walk_expr :: proc(
 					append(&refs.elem_refs, eidx)
 					append(&refs.table_inits, Table_Init_Ref{elem_idx = eidx, table_idx = tidx})
 				}
-				if out != nil && remap != nil && len(remap.elem_map) > 0 {
+				if out != nil && remap != nil && (len(remap.elem_map) > 0 || len(remap.table_map) > 0) {
 					write_byte(out, 0xFC)
 					write_uleb32(out, sub)
 					write_uleb32(out, map_idx(remap.elem_map, eidx))
-					write_uleb32(out, tidx)
+					write_uleb32(out, map_idx(remap.table_map, tidx))
 					rewritten = true
 				}
 			case 13: // elem.drop elemidx
@@ -566,11 +608,24 @@ walk_expr :: proc(
 					append(&refs.table_escapes, dst)
 					append(&refs.table_escapes, src)
 				}
+				if out != nil && remap != nil && len(remap.table_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.table_map, dst))
+					write_uleb32(out, map_idx(remap.table_map, src))
+					rewritten = true
+				}
 			case 15, 16, 17: // table.grow, table.size, table.fill
 				tbl, terr := read_uleb32(r)
 				if terr != .None { return terr }
 				if refs != nil && (sub == 15 || sub == 17) {
 					append(&refs.table_escapes, tbl)
+				}
+				if out != nil && remap != nil && len(remap.table_map) > 0 {
+					write_byte(out, 0xFC)
+					write_uleb32(out, sub)
+					write_uleb32(out, map_idx(remap.table_map, tbl))
+					rewritten = true
 				}
 			case:
 				return .Unsupported_Opcode
@@ -581,8 +636,15 @@ walk_expr :: proc(
 			if serr != .None { return serr }
 			switch sub {
 			case 0x00 ..= 0x0B, 0x5C, 0x5D:
-				err = skip_memarg(r)
-				if err != .None { return err }
+				ma, merr := read_memarg(r)
+				if merr != .None { return merr }
+				if out != nil && remap != nil && len(remap.mem_map) > 0 {
+					ma.mem_idx = map_idx(remap.mem_map, ma.mem_idx)
+					write_byte(out, 0xFD)
+					write_uleb32(out, sub)
+					write_memarg(out, ma)
+					rewritten = true
+				}
 			case 0x0C, 0x0D: // v128.const, i8x16.shuffle
 				_, err = read_bytes(r, 16)
 				if err != .None { return err }
@@ -590,10 +652,18 @@ walk_expr :: proc(
 				_, err = read_byte(r)
 				if err != .None { return err }
 			case 0x54 ..= 0x5B: // v128.load/store_lane
-				err = skip_memarg(r)
-				if err != .None { return err }
-				_, err = read_byte(r)
-				if err != .None { return err }
+				ma, merr := read_memarg(r)
+				if merr != .None { return merr }
+				lane, lerr := read_byte(r)
+				if lerr != .None { return lerr }
+				if out != nil && remap != nil && len(remap.mem_map) > 0 {
+					ma.mem_idx = map_idx(remap.mem_map, ma.mem_idx)
+					write_byte(out, 0xFD)
+					write_uleb32(out, sub)
+					write_memarg(out, ma)
+					write_byte(out, lane)
+					rewritten = true
+				}
 			case 0x0E ..= 0x14, 0x23 ..= 0x53, 0x5E ..= 0x114:
 				// No immediates.
 			case:
@@ -608,8 +678,15 @@ walk_expr :: proc(
 				_, err = read_byte(r)
 				if err != .None { return err }
 			case 0x00 ..= 0x02, 0x10 ..= 0x4E:
-				err = skip_memarg(r)
-				if err != .None { return err }
+				ma, merr := read_memarg(r)
+				if merr != .None { return merr }
+				if out != nil && remap != nil && len(remap.mem_map) > 0 {
+					ma.mem_idx = map_idx(remap.mem_map, ma.mem_idx)
+					write_byte(out, 0xFE)
+					write_uleb32(out, sub)
+					write_memarg(out, ma)
+					rewritten = true
+				}
 			case:
 				return .Unsupported_Opcode
 			}

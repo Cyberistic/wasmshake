@@ -16,6 +16,10 @@ Usage:
   wasmshake instrument     <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--quiet] [--report-json]
   wasmshake expose-globals <in.wasm> -o <exposed.wasm> [--quiet] [--report-json]
   wasmshake preinit        <in.wasm> --snapshot=<snap.bin> [--noop=fn1,fn2,...] [--drop-start] -o <preinit.wasm> [--quiet] [--report-json]
+  wasmshake dts            <in.wasm> [-o <out.d.ts>] [--module-name=<name>] [--split-manifest=<manifest.json>] [--quiet]
+  wasmshake specialize     <in.wasm> --spec=<exp>:<idx>=<val>[,...] [--keep-signature] -o <out.wasm> [--dts-out=<out.d.ts>] [--no-opt] [--strip-custom] [--quiet] [--report-json]
+  wasmshake split          <in.wasm> --profile=<hot.json> [--clusters=<K>] [--cluster-traces=a.json,b.json,...] --split-dir=<dir> [-o <dir>/primary.wasm] [--dts-out=<out.d.ts>]
+  wasmshake fuse           <a.wasm> <b.wasm> [<c.wasm>...] [--prefixes=a_,b_,...] -o <fused.wasm> [--dts-out=<out.d.ts>] [--no-opt] [--strip-custom] [--quiet] [--report-json]
   wasmshake shake          <in.wasm> -o <out.wasm> [options]
   wasmshake check          <in.wasm>
 
@@ -23,8 +27,12 @@ Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
   --from-js=<entry.js>      Statically extract required Wasm exports from a JS/TS file
   --profile=<trace.json>    Profile-guided tree-shaking from an execution trace (from 'wasmshake instrument')
-  --on-cold=trap|split      Cold-function policy for --profile (default: trap; split emits primary + secondary)
-  --split-out=<sec.wasm>    Output path for lazy-loaded secondary module when --on-cold=split
+  --on-cold=trap|split      Cold-function policy for --profile (default: trap; split emits primary + secondary/chunks)
+  --split-out=<sec.wasm>    Output path for 2-way lazy-loaded secondary module when --on-cold=split
+  --split-dir=<dir>         Output directory for multi-chunk lazy split (primary + chunks + manifest.json)
+  --clusters=<K>            Automatic call-graph community clustering into K lazy chunks
+  --cluster-traces=a,b,...  Explicit feature trace JSONs defining named lazy chunks (+ chunk_shared/chunk_rest)
+  --dts-out=<out.d.ts>      Emit strict TypeScript declarations for the output .wasm
   --gc-data-profile         Prune untouched linear-memory .data blocks using data_trace from --profile
   --prune-cold-blocks       Replace cold if/else/switch arms with 1B unreachable using block_trace from --profile
   --opt                     Post-shake bytecode optimizer (peephole/CFG cleanup, DAE, size-guarded leaf inlining)
@@ -326,6 +334,11 @@ cmd_shake :: proc(args: []string) -> int {
 	from_js_path := ""
 	profile_path := ""
 	split_out_path := ""
+	split_dir := ""
+	dts_out_path := ""
+	clusters := 0
+	cluster_trace_paths := make([dynamic]string)
+	defer delete(cluster_trace_paths)
 	quiet := false
 	report_json := false
 	opts := wasm.Shake_Options{keep_memory_export = true}
@@ -366,6 +379,23 @@ cmd_shake :: proc(args: []string) -> int {
 			opts.cold_policy = .Split
 		} else if strings.has_prefix(arg, "--split-out=") {
 			split_out_path = arg[len("--split-out="):]
+		} else if strings.has_prefix(arg, "--split-dir=") {
+			split_dir = arg[len("--split-dir="):]
+		} else if strings.has_prefix(arg, "--clusters=") {
+			if n, ok := strconv.parse_int(arg[len("--clusters="):]); ok && n >= 1 {
+				clusters = n
+			} else {
+				fmt.eprintf("error: invalid --clusters value: %s\n", arg)
+				return 2
+			}
+		} else if strings.has_prefix(arg, "--cluster-traces=") {
+			raw := arg[len("--cluster-traces="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&cluster_trace_paths, t) }
+			}
+		} else if strings.has_prefix(arg, "--dts-out=") {
+			dts_out_path = arg[len("--dts-out="):]
 		} else if arg == "--gc-data-profile" {
 			opts.gc_data_profile = true
 		} else if arg == "--prune-cold-blocks" {
@@ -495,8 +525,126 @@ cmd_shake :: proc(args: []string) -> int {
 	}
 
 	if opts.has_profile && opts.cold_policy == .Split {
+		is_multi := clusters > 0 || len(cluster_trace_paths) > 0 || split_dir != ""
+		if is_multi {
+			if split_dir == "" {
+				fmt.eprintln("error: multi-chunk split requires --split-dir=<dir>")
+				return 2
+			}
+			_ = os.make_directory_all(split_dir)
+
+			// Parse optional explicit feature trace files.
+			ct_profs := make([dynamic]wasm.Profile_Data)
+			defer {
+				for &p in ct_profs { wasm.profile_data_destroy(&p) }
+				delete(ct_profs)
+			}
+			ct_inputs := make([dynamic]wasm.Cluster_Trace_Input)
+			defer delete(ct_inputs)
+			ct_names := make([dynamic]string)
+			defer {
+				for nm in ct_names { delete(nm) }
+				delete(ct_names)
+			}
+			for tpath in cluster_trace_paths {
+				tdata, terr := os.read_entire_file(tpath, context.allocator)
+				if terr != nil {
+					fmt.eprintf("error: failed to read cluster trace %s: %v\n", tpath, terr)
+					return 1
+				}
+				pd, pderr := wasm.parse_profile_data(tdata, len(m.codes))
+				delete(tdata)
+				if pderr != .None {
+					fmt.eprintf("error: invalid cluster trace %s: %v\n", tpath, pderr)
+					return 1
+				}
+				append(&ct_profs, pd)
+				cname := derive_chunk_name_from_path(tpath)
+				append(&ct_names, cname)
+				append(&ct_inputs, wasm.Cluster_Trace_Input{
+					name            = cname,
+					hot_defs        = ct_profs[len(ct_profs) - 1].hot_defs,
+					data_hot_blocks = ct_profs[len(ct_profs) - 1].data_hot_blocks,
+				})
+			}
+
+			// Extract basename of out_path for manifest.json primary field.
+			prim_base := "primary.wasm"
+			if out_path != "" {
+				slash := strings.last_index_any(out_path, "/\\")
+				if slash >= 0 && slash + 1 < len(out_path) {
+					prim_base = out_path[slash + 1:]
+				} else {
+					prim_base = out_path
+				}
+			}
+
+			ms_out, mserr := wasm.split_module_multi(&m, wasm.Multi_Split_Options{
+				shake          = opts,
+				clusters       = clusters,
+				cluster_traces = ct_inputs[:],
+				primary_name   = prim_base,
+			})
+			if mserr != .None {
+				fmt.eprintf("error: multi-chunk split failed: %v\n", mserr)
+				return 1
+			}
+			defer wasm.multi_split_output_destroy(&ms_out)
+
+			if werr := os.write_entire_file(out_path, ms_out.primary_bytes); werr != nil {
+				fmt.eprintf("error: failed to write primary %s: %v\n", out_path, werr)
+				return 1
+			}
+			for ch in ms_out.chunks {
+				cpath := fmt.tprintf("%s/%s", split_dir, ch.file)
+				if werr := os.write_entire_file(cpath, ch.bytes); werr != nil {
+					fmt.eprintf("error: failed to write chunk %s: %v\n", cpath, werr)
+					return 1
+				}
+			}
+			manifest_path := fmt.tprintf("%s/manifest.json", split_dir)
+			if werr := os.write_entire_file(manifest_path, ms_out.manifest_json); werr != nil {
+				fmt.eprintf("error: failed to write manifest %s: %v\n", manifest_path, werr)
+				return 1
+			}
+			if dts_out_path != "" {
+				pm, perr2 := wasm.parse_module(ms_out.primary_bytes)
+				if perr2 != .None {
+					fmt.eprintf("error: failed to parse primary for dts: %v\n", perr2)
+					return 1
+				}
+				defer wasm.module_destroy(&pm)
+				dts_str, derr := wasm.generate_dts(&pm, wasm.Dts_Options{split_manifest_json = ms_out.manifest_json})
+				if derr != .None {
+					fmt.eprintf("error: dts generation failed: %v\n", derr)
+					return 1
+				}
+				defer delete(dts_str)
+				if werr := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr != nil {
+					fmt.eprintf("error: failed to write dts %s: %v\n", dts_out_path, werr)
+					return 1
+				}
+			}
+
+			elapsed_ms := time.duration_milliseconds(time.since(t0))
+			if report_json {
+				fmt.println(string(ms_out.manifest_json))
+			} else if !quiet {
+				saved := ms_out.orig_bytes - len(ms_out.primary_bytes)
+				pct := 100.0 * f64(saved) / f64(ms_out.orig_bytes) if ms_out.orig_bytes > 0 else 0.0
+				fmt.printf("wasmshake (multi-split, %d chunks): %s -> %s (+ %s/manifest.json) in %.2f ms\n",
+					len(ms_out.chunks), in_path, out_path, split_dir, elapsed_ms)
+				fmt.printf("  Primary:    %d B -> %d B (initial saved %d B, -%.2f%%)\n",
+					ms_out.orig_bytes, len(ms_out.primary_bytes), saved, pct)
+				for ch in ms_out.chunks {
+					fmt.printf("  %-14s %d B (%d funcs, %d trampolines)\n", ch.file, len(ch.bytes), ch.func_count, ch.trampoline_count)
+				}
+			}
+			return 0
+		}
+
 		if split_out_path == "" {
-			fmt.eprintln("error: --on-cold=split requires --split-out=<secondary.wasm>")
+			fmt.eprintln("error: --on-cold=split requires --split-out=<secondary.wasm> or --split-dir=<dir>")
 			return 2
 		}
 		sout, serr := wasm.split_module(&m, opts)
@@ -549,6 +697,24 @@ cmd_shake :: proc(args: []string) -> int {
 	if werr != nil {
 		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
 		return 1
+	}
+	if dts_out_path != "" {
+		om, oerr2 := wasm.parse_module(out_bytes)
+		if oerr2 != .None {
+			fmt.eprintf("error: failed to parse output for dts: %v\n", oerr2)
+			return 1
+		}
+		defer wasm.module_destroy(&om)
+		dts_str, derr := wasm.generate_dts(&om)
+		if derr != .None {
+			fmt.eprintf("error: dts generation failed: %v\n", derr)
+			return 1
+		}
+		defer delete(dts_str)
+		if werr2 := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr2 != nil {
+			fmt.eprintf("error: failed to write dts %s: %v\n", dts_out_path, werr2)
+			return 1
+		}
 	}
 	elapsed_ms := time.duration_milliseconds(time.since(t0))
 
@@ -796,6 +962,391 @@ cmd_preinit :: proc(args: []string) -> int {
 	return 0
 }
 
+derive_chunk_name_from_path :: proc(path: string, allocator := context.allocator) -> string {
+	base := path
+	if slash := strings.last_index_any(base, "/\\"); slash >= 0 {
+		base = base[slash + 1:]
+	}
+	if dot := strings.last_index_byte(base, '.'); dot > 0 {
+		base = base[:dot]
+	}
+	buf := make([dynamic]u8, 0, len(base) + 8, allocator)
+	if !strings.has_prefix(base, "chunk_") {
+		append(&buf, ..transmute([]u8)string("chunk_"))
+	}
+	for i in 0 ..< len(base) {
+		ch := base[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			append(&buf, ch)
+		} else {
+			append(&buf, '_')
+		}
+	}
+	return string(buf[:])
+}
+
+cmd_dts :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: dts requires <in.wasm> [-o <out.d.ts>]")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	mod_name := ""
+	manifest_path := ""
+	quiet := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--module-name=") { mod_name = arg[len("--module-name="):] }
+		else if strings.has_prefix(arg, "--split-manifest=") { manifest_path = arg[len("--split-manifest="):] }
+		else if arg == "--quiet" { quiet = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown dts option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" {
+		fmt.eprintln("error: dts requires <in.wasm>")
+		return 2
+	}
+
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	manifest_bytes: []u8
+	defer delete(manifest_bytes)
+	if manifest_path != "" {
+		merr: os.Error
+		manifest_bytes, merr = os.read_entire_file(manifest_path, context.allocator)
+		if merr != nil { fmt.eprintf("error: failed to read manifest %s: %v\n", manifest_path, merr); return 1 }
+	}
+
+	dts_str, derr := wasm.generate_dts(&m, wasm.Dts_Options{
+		module_name         = mod_name,
+		split_manifest_json = manifest_bytes,
+	})
+	if derr != .None { fmt.eprintf("error: dts failed: %v\n", derr); return 1 }
+	defer delete(dts_str)
+
+	if out_path == "" {
+		fmt.print(dts_str)
+	} else {
+		if werr := os.write_entire_file(out_path, transmute([]u8)dts_str); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+			return 1
+		}
+		if !quiet {
+			fmt.printf("wasmshake dts: %s -> %s (%d B, %d imports, %d exports)\n",
+				in_path, out_path, len(dts_str), len(m.imports), len(m.exports))
+		}
+	}
+	return 0
+}
+
+cmd_specialize :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: specialize requires <in.wasm> --spec=<export>:<argIdx>=<val>[,...] -o <out.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	dts_out_path := ""
+	keep_sig := false
+	run_opt := true
+	closed_tables := false
+	strip_custom := false
+	quiet := false
+	report_json := false
+
+	raw_specs := make([dynamic]string)
+	defer delete(raw_specs)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--spec=") { append(&raw_specs, arg[len("--spec="):]) }
+		else if arg == "--keep-signature" { keep_sig = true }
+		else if arg == "--no-opt" { run_opt = false }
+		else if arg == "--closed-tables" { closed_tables = true }
+		else if arg == "--strip-custom" { strip_custom = true }
+		else if strings.has_prefix(arg, "--dts-out=") { dts_out_path = arg[len("--dts-out="):] }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown specialize option: %s\n", arg); return 2 }
+		i += 1
+	}
+
+	if in_path == "" || out_path == "" || len(raw_specs) == 0 {
+		fmt.eprintln("error: specialize requires <in.wasm>, at least one --spec=<exp>:<idx>=<val>, and -o <out.wasm>")
+		return 2
+	}
+
+	targets := make([dynamic]wasm.Spec_Target)
+	defer {
+		for t in targets { delete(t.args) }
+		delete(targets)
+	}
+	for rs in raw_specs {
+		colon := strings.index_byte(rs, ':')
+		if colon <= 0 || colon + 1 >= len(rs) {
+			fmt.eprintf("error: invalid --spec format %q (expected <export>:<argIdx>=<val>[,...])\n", rs)
+			return 2
+		}
+		exp_name := rs[:colon]
+		rest_s := rs[colon + 1:]
+		sargs := make([dynamic]wasm.Spec_Arg)
+		for part in strings.split_iterator(&rest_s, ",") {
+			t := strings.trim_space(part)
+			if len(t) == 0 { continue }
+			eq := strings.index_byte(t, '=')
+			if eq <= 0 || eq + 1 >= len(t) {
+				delete(sargs)
+				fmt.eprintf("error: invalid binding %q in --spec=%s\n", t, rs)
+				return 2
+			}
+			aidx, ok := strconv.parse_uint(t[:eq])
+			if !ok {
+				delete(sargs)
+				fmt.eprintf("error: invalid arg index %q in --spec=%s\n", t[:eq], rs)
+				return 2
+			}
+			append(&sargs, wasm.Spec_Arg{arg_idx = u32(aidx), raw_val = t[eq + 1:]})
+		}
+		if len(sargs) == 0 {
+			delete(sargs)
+			fmt.eprintf("error: empty bindings in --spec=%s\n", rs)
+			return 2
+		}
+		append(&targets, wasm.Spec_Target{export_name = exp_name, args = sargs[:]})
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	out_bytes, rep, serr := wasm.specialize_module(&m, wasm.Specialize_Options{
+		targets        = targets[:],
+		keep_signature = keep_sig,
+		run_opt        = run_opt,
+		closed_tables  = closed_tables,
+		strip_custom   = strip_custom,
+	})
+	if serr != .None { fmt.eprintf("error: specialize failed: %v\n", serr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+
+	if dts_out_path != "" {
+		om, oerr := wasm.parse_module(out_bytes)
+		if oerr != .None { fmt.eprintf("error: failed to parse output for dts: %v\n", oerr); return 1 }
+		defer wasm.module_destroy(&om)
+		dts_str, derr := wasm.generate_dts(&om)
+		if derr != .None { fmt.eprintf("error: dts generation failed: %v\n", derr); return 1 }
+		defer delete(dts_str)
+		if werr := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr != nil {
+			fmt.eprintf("error: failed to write dts %s: %v\n", dts_out_path, werr)
+			return 1
+		}
+	}
+
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+	if report_json {
+		fmt.print("{")
+		fmt.printf(
+			`"origBytes":%d,"outBytes":%d,"origFuncs":%d,"keptFuncs":%d,"targetsSpecialized":%d,"clonesCreated":%d,"constantsFolded":%d,"loadsFolded":%d,"ifsFolded":%d,"switchesFolded":%d,"deadArmsEliminated":%d,"roMemoryEnabled":%v,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_bytes, rep.orig_funcs, rep.kept_funcs,
+			rep.targets_specialized, rep.clones_created, rep.constants_folded, rep.loads_folded,
+			rep.ifs_folded, rep.switches_folded, rep.dead_arms_eliminated, rep.ro_memory_enabled, elapsed_ms,
+		)
+		fmt.println("}")
+	} else if !quiet {
+		saved := rep.orig_bytes - rep.out_bytes
+		pct := 100.0 * f64(saved) / f64(rep.orig_bytes) if rep.orig_bytes > 0 else 0.0
+		fmt.printf("wasmshake specialize: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B (saved %d B, -%.2f%%)\n", rep.orig_bytes, rep.out_bytes, saved, pct)
+		fmt.printf("  Funcs:      %d -> %d | clones=%d | ro_mem=%v\n", rep.orig_funcs, rep.kept_funcs, rep.clones_created, rep.ro_memory_enabled)
+		fmt.printf("  Folded:     %d consts | %d loads | %d ifs | %d switches | %d dead arms\n",
+			rep.constants_folded, rep.loads_folded, rep.ifs_folded, rep.switches_folded, rep.dead_arms_eliminated)
+	}
+	return 0
+}
+
+cmd_split :: proc(args: []string) -> int {
+	// Convenience alias: injects `--on-cold=split` and defaults `-o <split-dir>/primary.wasm` if `-o` omitted!
+	forwarded := make([dynamic]string, 0, len(args) + 3)
+	defer delete(forwarded)
+	has_on_cold := false
+	has_out := false
+	split_dir := ""
+	for a in args {
+		if strings.has_prefix(a, "--on-cold=") { has_on_cold = true }
+		if a == "-o" || a == "--out" || strings.has_prefix(a, "-o=") || strings.has_prefix(a, "--out=") { has_out = true }
+		if strings.has_prefix(a, "--split-dir=") { split_dir = a[len("--split-dir="):] }
+		append(&forwarded, a)
+	}
+	if !has_on_cold { append(&forwarded, "--on-cold=split") }
+	auto_out := ""
+	if !has_out && split_dir != "" {
+		auto_out = fmt.tprintf("-o=%s/primary.wasm", split_dir)
+		append(&forwarded, auto_out)
+	}
+	return cmd_shake(forwarded[:])
+}
+
+cmd_fuse :: proc(args: []string) -> int {
+	if len(args) < 2 {
+		fmt.eprintln("error: fuse requires <a.wasm> <b.wasm> [<c.wasm>...] -o <fused.wasm>")
+		return 2
+	}
+	in_paths := make([dynamic]string)
+	defer delete(in_paths)
+	prefixes := make([dynamic]string)
+	defer delete(prefixes)
+	out_path := ""
+	dts_out_path := ""
+	run_opt := true
+	strip_custom := false
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--prefixes=") {
+			raw := arg[len("--prefixes="):]
+			for part in strings.split_iterator(&raw, ",") {
+				append(&prefixes, part)
+			}
+		} else if strings.has_prefix(arg, "--dts-out=") { dts_out_path = arg[len("--dts-out="):] }
+		else if arg == "--no-opt" { run_opt = false }
+		else if arg == "--strip-custom" { strip_custom = true }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") { append(&in_paths, arg) }
+		else { fmt.eprintf("error: unknown fuse option: %s\n", arg); return 2 }
+		i += 1
+	}
+
+	if len(in_paths) < 2 || out_path == "" {
+		fmt.eprintln("error: fuse requires at least 2 input .wasm files and -o <fused.wasm>")
+		return 2
+	}
+
+	t0 := time.now()
+	raw_files := make([][]u8, len(in_paths))
+	defer {
+		for f in raw_files { delete(f) }
+		delete(raw_files)
+	}
+	mods := make([]wasm.Module, len(in_paths))
+	parsed_cnt := 0
+	defer {
+		for k in 0 ..< parsed_cnt { wasm.module_destroy(&mods[k]) }
+		delete(mods)
+	}
+	mod_ptrs := make([]^wasm.Module, len(in_paths))
+	defer delete(mod_ptrs)
+
+	for p, idx in in_paths {
+		d, rerr := os.read_entire_file(p, context.allocator)
+		if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", p, rerr); return 1 }
+		raw_files[idx] = d
+		m, perr := wasm.parse_module(d)
+		if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", p, perr); return 1 }
+		mods[idx] = m
+		mod_ptrs[idx] = &mods[idx]
+		parsed_cnt += 1
+	}
+
+	out_bytes, rep, ferr := wasm.fuse_modules(mod_ptrs, wasm.Fuse_Options{
+		prefixes     = prefixes[:],
+		run_opt      = run_opt,
+		strip_custom = strip_custom,
+	})
+	if ferr != .None { fmt.eprintf("error: fuse failed: %v\n", ferr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+
+	if dts_out_path != "" {
+		om, oerr := wasm.parse_module(out_bytes)
+		if oerr != .None { fmt.eprintf("error: failed to parse fused output for dts: %v\n", oerr); return 1 }
+		defer wasm.module_destroy(&om)
+		dts_str, derr := wasm.generate_dts(&om)
+		if derr != .None { fmt.eprintf("error: dts generation failed: %v\n", derr); return 1 }
+		defer delete(dts_str)
+		if werr := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr != nil {
+			fmt.eprintf("error: failed to write dts %s: %v\n", dts_out_path, werr)
+			return 1
+		}
+	}
+
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+	if report_json {
+		fmt.print("{")
+		fmt.printf(
+			`"inputModules":%d,"sumInputBytes":%d,"outBytes":%d,"totalMemories":%d,"totalTables":%d,"origFuncs":%d,"keptFuncs":%d,"origImports":%d,"dedupedImports":%d,"exportsCount":%d,"icfFoldedFuncs":%d,"icfSavedBytes":%d,"optBytesSaved":%d,"elapsedMs":%.2f`,
+			rep.input_modules, rep.sum_input_bytes, rep.out_bytes, rep.total_memories, rep.total_tables,
+			rep.orig_funcs, rep.kept_funcs, rep.orig_imports, rep.deduped_imports, rep.exports_count,
+			rep.icf_folded_funcs, rep.icf_saved_bytes, rep.opt_bytes_saved, elapsed_ms,
+		)
+		fmt.println("}")
+	} else if !quiet {
+		saved := rep.sum_input_bytes - rep.out_bytes
+		pct := 100.0 * f64(saved) / f64(rep.sum_input_bytes) if rep.sum_input_bytes > 0 else 0.0
+		fmt.printf("wasmshake fuse (%d modules): -> %s in %.2f ms\n", rep.input_modules, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B (diff %+d B, %.2f%%)\n", rep.sum_input_bytes, rep.out_bytes, -saved, -pct)
+		fmt.printf("  Resources:  %d memories | %d tables | %d -> %d funcs | %d deduped imports | %d exports\n",
+			rep.total_memories, rep.total_tables, rep.orig_funcs, rep.kept_funcs, rep.deduped_imports, rep.exports_count)
+		if rep.icf_folded_funcs > 0 || rep.opt_bytes_saved > 0 {
+			fmt.printf("  Cross-Opt:  %d ICF folded (-%d B) | opt -%d B\n", rep.icf_folded_funcs, rep.icf_saved_bytes, rep.opt_bytes_saved)
+		}
+	}
+	return 0
+}
+
 main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
@@ -815,6 +1366,14 @@ main :: proc() {
 		code = cmd_expose_globals(rest)
 	case "preinit":
 		code = cmd_preinit(rest)
+	case "dts":
+		code = cmd_dts(rest)
+	case "specialize":
+		code = cmd_specialize(rest)
+	case "split":
+		code = cmd_split(rest)
+	case "fuse":
+		code = cmd_fuse(rest)
 	case "shake":
 		code = cmd_shake(rest)
 	case "check":

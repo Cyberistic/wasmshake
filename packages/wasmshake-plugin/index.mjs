@@ -18,6 +18,8 @@ import {
   isSplitPrimaryModule,
   instantiateSplitWasm,
   instantiateSplitWasmSync,
+  instantiateMultiSplitWasm,
+  instantiateMultiSplitWasmSync,
 } from './split-runtime.mjs';
 
 export {
@@ -27,6 +29,8 @@ export {
   isSplitPrimaryModule,
   instantiateSplitWasm,
   instantiateSplitWasmSync,
+  instantiateMultiSplitWasm,
+  instantiateMultiSplitWasmSync,
 };
 
 const FLAG_PRUNE_INDIRECT_BY_SIG = 1 << 0;
@@ -354,6 +358,44 @@ export function preinitWasmInProcess(wasmBytes, snapshotBytes, options = {}) {
   report.elapsedMs = Number((performance.now() - t0).toFixed(2));
   report.engine = 'wasm';
   return { bytes: outBytes, report, engine: 'wasm' };
+}
+
+/**
+ * Generate a strict TypeScript declaration file (`.d.ts`) directly from a `.wasm` binary
+ * purely in-process via bundled self-hosted `wasmshake.wasm`.
+ */
+export function generateDtsInProcess(wasmBytes, options = {}) {
+  const { moduleName = '', splitManifest = null } = options;
+  const ex = getWasmEngine();
+  if (typeof ex.ws_dts !== 'function') {
+    throw new Error('wasmshake.wasm: ws_dts export not available (rebuild wasmshake.wasm)');
+  }
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const modBuf = moduleName ? Buffer.from(moduleName, 'utf8') : Buffer.alloc(0);
+  if (modBuf.length > 0) {
+    const modPtr = ex.ws_alloc_exports(modBuf.length);
+    if (!modPtr) throw new Error('wasmshake.wasm: failed to allocate moduleName buffer');
+    new Uint8Array(ex.memory.buffer, modPtr, modBuf.length).set(modBuf);
+  }
+
+  const manStr = splitManifest
+    ? (typeof splitManifest === 'string' ? splitManifest : JSON.stringify(splitManifest))
+    : '';
+  const manBuf = manStr ? Buffer.from(manStr, 'utf8') : Buffer.alloc(0);
+  if (manBuf.length > 0) {
+    const manPtr = ex.ws_alloc_profile(manBuf.length);
+    if (!manPtr) throw new Error('wasmshake.wasm: failed to allocate manifest buffer');
+    new Uint8Array(ex.memory.buffer, manPtr, manBuf.length).set(manBuf);
+  }
+
+  const rc = ex.ws_dts(inBytes.length, modBuf.length, manBuf.length);
+  if (rc !== 0) throw new Error(`wasmshake.wasm dts failed with error code ${rc}`);
+
+  return Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len())).toString('utf8');
 }
 
 /**

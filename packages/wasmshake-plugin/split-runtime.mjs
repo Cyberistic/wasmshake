@@ -194,3 +194,174 @@ export async function instantiateSplitWasm(primarySource, loadSecondarySource, b
     },
   };
 }
+
+/**
+ * Synchronously instantiate a WasmShake multi-chunk split primary module (`--clusters` / `--cluster-traces`).
+ * Hitting any cold function in `chunk_A` synchronously loads ONLY `chunk_A` (and `chunk_shared` if called)
+ * WITHOUT ever loading unrelated chunks (`chunk_B`, `chunk_rest`, etc.)!
+ *
+ * @param {BufferSource | WebAssembly.Module} primarySource
+ * @param {import('./index.d.ts').MultiSplitManifest} manifest
+ * @param {(chunk: import('./index.d.ts').MultiSplitChunkMeta) => BufferSource | WebAssembly.Module} loadChunkBytes
+ * @param {WebAssembly.Imports} [baseImports]
+ */
+export function instantiateMultiSplitWasmSync(primarySource, manifest, loadChunkBytes, baseImports = {}) {
+  const primaryModule = primarySource instanceof WebAssembly.Module
+    ? primarySource
+    : new WebAssembly.Module(primarySource);
+
+  const chunksById = new Map();
+  const chunksByName = new Map();
+  for (const ch of manifest.chunks || []) {
+    chunksById.set(ch.id, ch);
+    chunksByName.set(ch.name, ch);
+  }
+
+  let primaryInstance = null;
+  const loadedIds = new Set();
+  const loadedNames = [];
+  const chunkInstances = new Map();
+  const prefetchedModules = new Map();
+  let totalCompileMs = 0;
+
+  const loadChunkById = (chunkId) => {
+    const id = Number(chunkId);
+    if (loadedIds.has(id)) return;
+    if (!primaryInstance) {
+      throw new Error(`wasmshake multi-split: chunk ${id} load triggered before primary instantiation completed`);
+    }
+    const meta = chunksById.get(id);
+    if (!meta) {
+      throw new Error(`wasmshake multi-split: unknown chunk id ${id}`);
+    }
+    const t0 = performance.now();
+    let mod = prefetchedModules.get(meta.name);
+    if (!mod) {
+      const raw = loadChunkBytes(meta);
+      mod = raw instanceof WebAssembly.Module ? raw : new WebAssembly.Module(raw);
+    }
+    const chunkImports = { ...baseImports, __ws_prim: primaryInstance.exports };
+    const inst = new WebAssembly.Instance(mod, chunkImports);
+    totalCompileMs += performance.now() - t0;
+    loadedIds.add(id);
+    loadedNames.push(meta.name);
+    chunkInstances.set(meta.name, inst);
+  };
+
+  const primImports = isSplitPrimaryModule(primaryModule)
+    ? { ...baseImports, __ws_split: { load: loadChunkById } }
+    : baseImports;
+
+  primaryInstance = new WebAssembly.Instance(primaryModule, primImports);
+
+  const prefetchChunk = async (chunkName) => {
+    const meta = chunksByName.get(chunkName);
+    if (!meta || loadedIds.has(meta.id) || prefetchedModules.has(meta.name)) return;
+    const raw = await Promise.resolve(loadChunkBytes(meta));
+    const mod = raw instanceof WebAssembly.Module ? raw : await WebAssembly.compile(raw);
+    prefetchedModules.set(meta.name, mod);
+  };
+
+  return {
+    module: primaryModule,
+    instance: primaryInstance,
+    exports: primaryInstance.exports,
+    loadedChunks() {
+      return [...loadedNames];
+    },
+    prefetchChunk,
+    getStats() {
+      return {
+        loadedChunks: [...loadedNames],
+        loadCount: loadedNames.length,
+        totalCompileMs,
+        prefetchedChunks: [...prefetchedModules.keys()],
+      };
+    },
+  };
+}
+
+/**
+ * Asynchronously instantiate a WasmShake multi-chunk split primary module with synchronous on-demand
+ * chunk loading on cold calls and optional `prefetchChunk(name)` pre-compilation.
+ *
+ * @param {BufferSource | WebAssembly.Module} primarySource
+ * @param {import('./index.d.ts').MultiSplitManifest} manifest
+ * @param {(chunk: import('./index.d.ts').MultiSplitChunkMeta) => BufferSource | WebAssembly.Module} loadChunkBytes
+ * @param {WebAssembly.Imports} [baseImports]
+ */
+export async function instantiateMultiSplitWasm(primarySource, manifest, loadChunkBytes, baseImports = {}) {
+  const primaryModule = primarySource instanceof WebAssembly.Module
+    ? primarySource
+    : await WebAssembly.compile(primarySource);
+
+  const chunksById = new Map();
+  const chunksByName = new Map();
+  for (const ch of manifest.chunks || []) {
+    chunksById.set(ch.id, ch);
+    chunksByName.set(ch.name, ch);
+  }
+
+  let primaryInstance = null;
+  const loadedIds = new Set();
+  const loadedNames = [];
+  const chunkInstances = new Map();
+  const prefetchedModules = new Map();
+  let totalCompileMs = 0;
+
+  const loadChunkById = (chunkId) => {
+    const id = Number(chunkId);
+    if (loadedIds.has(id)) return;
+    if (!primaryInstance) {
+      throw new Error(`wasmshake multi-split: chunk ${id} load triggered before primary instantiation completed`);
+    }
+    const meta = chunksById.get(id);
+    if (!meta) {
+      throw new Error(`wasmshake multi-split: unknown chunk id ${id}`);
+    }
+    const t0 = performance.now();
+    let mod = prefetchedModules.get(meta.name);
+    if (!mod) {
+      const raw = loadChunkBytes(meta);
+      mod = raw instanceof WebAssembly.Module ? raw : new WebAssembly.Module(raw);
+    }
+    const chunkImports = { ...baseImports, __ws_prim: primaryInstance.exports };
+    const inst = new WebAssembly.Instance(mod, chunkImports);
+    totalCompileMs += performance.now() - t0;
+    loadedIds.add(id);
+    loadedNames.push(meta.name);
+    chunkInstances.set(meta.name, inst);
+  };
+
+  const primImports = isSplitPrimaryModule(primaryModule)
+    ? { ...baseImports, __ws_split: { load: loadChunkById } }
+    : baseImports;
+
+  primaryInstance = await WebAssembly.instantiate(primaryModule, primImports);
+
+  const prefetchChunk = async (chunkName) => {
+    const meta = chunksByName.get(chunkName);
+    if (!meta || loadedIds.has(meta.id) || prefetchedModules.has(meta.name)) return;
+    const raw = await Promise.resolve(loadChunkBytes(meta));
+    const mod = raw instanceof WebAssembly.Module ? raw : await WebAssembly.compile(raw);
+    prefetchedModules.set(meta.name, mod);
+  };
+
+  return {
+    module: primaryModule,
+    instance: primaryInstance,
+    exports: primaryInstance.exports,
+    loadedChunks() {
+      return [...loadedNames];
+    },
+    prefetchChunk,
+    getStats() {
+      return {
+        loadedChunks: [...loadedNames],
+        loadCount: loadedNames.length,
+        totalCompileMs,
+        prefetchedChunks: [...prefetchedModules.keys()],
+      };
+    },
+  };
+}

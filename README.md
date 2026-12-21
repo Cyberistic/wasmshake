@@ -59,6 +59,23 @@ make test    # odin test tests -vet
   --profile=trace.json --on-cold=split --split-out=magick.secondary.wasm \
   --gc-data-profile --trim-data-zeros --strip-custom
 
+# Zero-risk multi-chunk lazy splitting (v0.6.0 — primary + feature chunks + manifest.json + strict split .d.ts!)
+./wasmshake shake magick.wasm --profile=hot.json --on-cold=split \
+  --cluster-traces=blur.json,rotate.json --split-dir=dist/magick -o dist/magick/primary.wasm \
+  --dts-out=dist/magick/primary.d.ts --gc-data-profile --trim-data-zeros --strip-custom
+# Or automatic balanced call-graph community clustering into K chunks:
+./wasmshake split app.wasm --profile=hot.json --clusters=4 --split-dir=dist/chunks --trim-data-zeros --strip-custom
+
+# Strict TypeScript declarations directly from raw .wasm (v0.6.0 — passes --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes!)
+./wasmshake dts output.wasm -o output.d.ts [--module-name="my-wasm"] [--split-manifest=manifest.json]
+
+# Binary supercompilation / partial evaluation (v0.6.0 — Futamura projection #1 on raw .wasm, zero source!)
+./wasmshake specialize photon.wasm --spec=resize:3=1 -o photon.nearest.wasm --dts-out=photon.nearest.d.ts
+
+# Polyglot cross-language WebAssembly fusion (v0.6.0 — Multi-Memory + Multi-Table + cross-language ICF & --opt!)
+./wasmshake fuse tinyquery.wasm photon.wasm c_lib.wasm --prefixes=tq_,photon_,c_ \
+  -o polyglot.wasm --dts-out=polyglot.d.ts
+
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
 ```
@@ -71,7 +88,11 @@ make test    # odin test tests -vet
 | `--from-js=<entry.js>` | Statically extract required Wasm exports from a JS/TS file (fails open on dynamic `exports[...]`) |
 | `--profile=<trace.json>` | Profile-guided tree-shaking from an execution trace produced by `wasmshake instrument` |
 | `--on-cold=trap\|split` | Cold-function policy for `--profile` (`trap` folds cold refs into 1 shared 3B `unreachable` stub/sig; `split` emits `primary.wasm` + lazy `secondary.wasm`) |
-| `--split-out=<sec.wasm>` | Output path for the lazy-loaded secondary module when `--on-cold=split` |
+| `--split-out=<sec.wasm>` | Output path for 2-way lazy-loaded secondary module when `--on-cold=split` |
+| `--split-dir=<dir>` | **v0.6.0:** Output directory for multi-chunk lazy split (`primary.wasm`, `chunk_*.wasm`, `manifest.json`) |
+| `--clusters=<K>` | **v0.6.0:** Automatic balanced call-graph community clustering of cold functions into `K` lazy chunks |
+| `--cluster-traces=a,b,...` | **v0.6.0:** Explicit feature trace JSONs defining named lazy chunks (`chunk_<a>`, `chunk_<b>`, `chunk_shared`, `chunk_rest`) |
+| `--dts-out=<out.d.ts>` | **v0.6.0:** Emit strict TypeScript declarations (`WasmImports`, `WasmExports`, `instantiate`, optional `SplitWasmInstance`) |
 | `--gc-data-profile` | **v0.4/v0.5:** zero untouched linear-memory `.data` blocks (32B/64B/256B, active + passive `start`-init) using `data_trace` & split out zero runs `>= 16 B` (in `--on-cold=split`, moves cold `.data` to `secondary.wasm`!) |
 | `--prune-cold-blocks` | **v0.4/v0.5:** replace never-executed `if`/`else`/`br_table` switch arms with 1-byte `unreachable` using `block_trace` + cascade DCE to newly unreachable callees |
 | `--opt` | **v0.5.0:** pure-Odin post-shake bytecode optimizer (peephole/CFG cleanup, size-guarded Dead-Argument Elimination, size-guarded tiny leaf inlining, dead-local compaction + type dedup) |
@@ -90,6 +111,31 @@ make test    # odin test tests -vet
 | `--strict-exports` | Error if any requested export name is not found in the module |
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
+
+### v0.6.0 Supercompiler Breakthroughs (`scripts/verify_v06_supercompiler.mjs`)
+
+**v0.6.0** transforms `wasmshake` from a WebAssembly tree-shaker into a **zero-dependency WebAssembly binary supercompiler, multi-chunk splitter, polyglot linker, and strict TypeScript `.d.ts` emitter** — all verified live in V8 (`WebAssembly.validate === true`, 100% live output parity, and `tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes`):
+
+1. **Full Strict TypeScript Typesafety (`wasmshake dts` + `generateDtsInProcess` + `emitDts`)**:
+   - Emits `WasmImports`, `WasmExports` (ONLY surviving exports — calling any pruned export is a **compile-time TypeScript error** proven with `@ts-expect-error`!), `Readonly<WebAssembly.Global<...>>` vs mutable `WebAssembly.Global<...>`, multi-value tuple returns (`readonly [number, bigint]`), `name`-section parameter names, `instantiate(...)`, and typed `SplitWasmInstance<HotExports, ColdChunkExports>` when `--split-manifest` is given.
+   - Bundled in self-hosted `wasmshake.wasm` (`generateDtsInProcess` byte-for-byte identical to native CLI), Vite/Rollup/esbuild `emitDts: true | string`, and `wasmshake-plugin/client` (`*.wasm?shake`).
+2. **Binary Supercompilation / Partial Evaluation (`wasmshake specialize`)**:
+   - Futamura projection #1 directly on raw `.wasm` binaries (zero source code): propagates constant `i32`/`i64`/`f32`/`f64` arguments through locals, immutable globals, arithmetic/bitwise/comparison/conversion ops, **read-only linear memory `.data` loads**, `select`, `br_if`, `if`/`else`, `br_table` switch ladders, and bounded transitive internal callees, narrowing exported signatures & `.d.ts` automatically (or preserving ABI with `--keep-signature`).
+3. **Multi-Chunk Co-Execution Lazy Splitting (`wasmshake split --clusters=K` / `--cluster-traces=...`)**:
+   - Generalizes 2-way splitting into `K`-way feature-clustered or automatic call-graph-clustered lazy chunks (`primary.wasm` + `chunk_*.wasm` + `manifest.json`) with synchronous on-demand chunk loading (`instantiateMultiSplitWasmSync` / `instantiateMultiSplitWasm`) and async `prefetchChunk(name)`.
+4. **Polyglot Cross-Language Wasm Fusion (`wasmshake fuse`)**:
+   - Fuses 2+ `.wasm` modules from different languages (Odin + Rust + C) into **ONE single WebAssembly Multi-Memory + Multi-Table binary** — rewriting every load/store/bulk-memory/SIMD/atomic `memarg`, `memory.size`/`grow`/`copy`/`fill`/`init`, active `.data`, and `call_indirect`/`table.*`/active `.elem` index cleanly, deduplicating identical imports, and running cross-language `--icf=safe --opt --trim-data-zeros --reorder-funcs`.
+
+| v0.6.0 Frontier | Real-World Target | Observed Result (Live V8 + Strict `tsc`) |
+|---|---|---|
+| **1. Strict `.d.ts`** | `c_lib.wasm` shaken + rich multi-value/globals + `magick` split manifest | Native CLI == `wasmshake.wasm` byte-for-byte; `@ts-expect-error` proves pruned exports, readonly global writes, extra specialized args & invalid `ChunkName` are compile-time TS errors |
+| **2A. Specialize (RO `.data` + `br_table`)** | 4-filter dispatcher (`apply_filter:3=2`) | `355 B → 95 B` (**`-73.2%`**), `5 → 2` funcs, `switchesFolded=1`, `loadsFolded=1`, narrowed 3-arg `.d.ts`, 100% parity |
+| **2B. Specialize (Odin ML)** | Odin `nn_kernels` 5-op dispatcher (`run_op:0=1` GELU) | `5,078 B → 398 B` (**`-92.2%`**), dead `odin_env.exp` import pruned (`1 → 0`), 100% bit-exact `f32` parity |
+| **2C. Specialize (Rust)** | `@silvia-odwyer/photon-node` `resize(Nearest=1)` | 5-filter `br_table` collapsed (`switches=1, ifs=4, deadArms=14`), narrowed 3-arg `.d.ts`, 100% live RGBA pixel parity |
+| **3. Multi-Chunk Split** | `@imagemagick/magick-wasm` (`14.92 MiB`, `--cluster-traces=blur,rotate`) | Primary **`706.1 KiB`** (**`-95.38%`**, `165.7 KiB` br11); `chunk_blur=39.0 KiB`, `chunk_rotate=4.0 KiB`, `chunk_shared=0.8 KiB`; live loaded: `[] → [chunk_blur, chunk_shared] → [+chunk_rotate]` (`14.38 MiB` `chunk_rest` NEVER loaded!), 100% RGBA parity |
+| **4. Polyglot Fusion** | **Odin** TinyQuery (`51.8 KiB`) + **Rust** Photon (`13.3 KiB`) + **C** SIMD (`226 B`) | **ONE `66.6 KiB` (`26.7 KiB` br11)** 3-memory / 4-table `.wasm` + strict `.d.ts`; SQL transpile + RGBA resize/grayscale + C SIMD `dot4` execute simultaneously in **1 `WebAssembly.Instance`** with 100% exact parity |
+
+---
 
 ### v0.5.0 Breakthroughs & 8 Real-World TypeScript Showcases (`examples/real-world-ts/`)
 

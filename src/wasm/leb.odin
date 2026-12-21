@@ -206,6 +206,19 @@ write_uleb32 :: proc(buf: ^[dynamic]u8, val: u32) {
 	}
 }
 
+write_uleb64 :: proc(buf: ^[dynamic]u8, val: u64) {
+	v := val
+	for {
+		b := u8(v & 0x7f)
+		v >>= 7
+		if v != 0 {
+			b |= 0x80
+		}
+		append(buf, b)
+		if v == 0 { break }
+	}
+}
+
 write_sleb32 :: proc(buf: ^[dynamic]u8, val: i32) {
 	write_sleb64(buf, i64(val))
 }

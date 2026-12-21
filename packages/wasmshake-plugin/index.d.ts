@@ -130,6 +130,52 @@ export interface SplitInstanceResult {
   getStats(): SplitRuntimeStats;
 }
 
+export interface MultiSplitChunkMeta {
+  id: number;
+  name: string;
+  file: string;
+  bytes: number;
+  funcCount: number;
+  trampolineCount: number;
+  slotBase: number;
+  exports: string[];
+  prefetchHints: string[];
+}
+
+export interface MultiSplitManifest {
+  version: number;
+  primary: string;
+  origBytes: number;
+  primaryBytes: number;
+  hotFuncs: number;
+  deadFuncs: number;
+  trampolines: number;
+  hotExports: string[];
+  chunks: MultiSplitChunkMeta[];
+  funcToChunk: Record<string, string>;
+}
+
+export interface MultiSplitRuntimeStats {
+  loadedChunks: string[];
+  loadCount: number;
+  totalCompileMs: number;
+  prefetchedChunks: string[];
+}
+
+export interface MultiSplitInstanceResult<TExports = WebAssembly.Exports> {
+  readonly module: WebAssembly.Module;
+  readonly instance: WebAssembly.Instance & { readonly exports: TExports };
+  readonly exports: TExports;
+  loadedChunks(): readonly string[];
+  prefetchChunk(chunkName: string): Promise<void>;
+  getStats(): MultiSplitRuntimeStats;
+}
+
+export interface GenerateDtsOptions {
+  moduleName?: string;
+  splitManifest?: MultiSplitManifest | string | null;
+}
+
 export interface AstExtractOptions {
   parse?: ((code: string) => unknown) | null;
   knownExports?: Iterable<string> | null;
@@ -241,12 +287,14 @@ export interface PluginReportEvent extends ShakeWasmResult {
   facadesAnalyzed: number;
   extractedExports: string[];
   strippedImportStubs: number;
+  dtsEmitted?: boolean;
 }
 
 export interface WasmshakePluginOptions extends Omit<ShakeWasmOptions, 'exportsList'> {
   assetName?: string;
   implicitExports?: string[];
   stripDeadImportStubs?: boolean;
+  emitDts?: boolean | string;
   onReport?: ((event: PluginReportEvent) => void) | null;
 }
 
@@ -275,6 +323,10 @@ export function preinitWasmInProcess(
   snapshotBytes: Uint8Array,
   options?: PreinitOptions,
 ): { bytes: Uint8Array; report: PreinitReport; engine: 'wasm' };
+export function generateDtsInProcess(
+  wasmBytes: Uint8Array,
+  options?: GenerateDtsOptions,
+): string;
 export function parseGlobalValtypes(wasmBytes: Uint8Array): Map<number, number>;
 export function captureSnapshotFromInstance(
   instance: WebAssembly.Instance,
@@ -298,6 +350,18 @@ export function instantiateSplitWasm(
   loadSecondarySource: () => BufferSource | WebAssembly.Module,
   baseImports?: WebAssembly.Imports,
 ): Promise<SplitInstanceResult>;
+export function instantiateMultiSplitWasmSync<TExports = WebAssembly.Exports>(
+  primarySource: BufferSource | WebAssembly.Module,
+  manifest: MultiSplitManifest,
+  loadChunkBytes: (chunk: MultiSplitChunkMeta) => BufferSource | WebAssembly.Module,
+  baseImports?: WebAssembly.Imports,
+): MultiSplitInstanceResult<TExports>;
+export function instantiateMultiSplitWasm<TExports = WebAssembly.Exports>(
+  primarySource: BufferSource | WebAssembly.Module,
+  manifest: MultiSplitManifest,
+  loadChunkBytes: (chunk: MultiSplitChunkMeta) => BufferSource | WebAssembly.Module,
+  baseImports?: WebAssembly.Imports,
+): Promise<MultiSplitInstanceResult<TExports>>;
 export function shakeWasmCached(options: ShakeWasmOptions): ShakeWasmResult;
 export function stripDeadWasmImportStubs(
   code: string,

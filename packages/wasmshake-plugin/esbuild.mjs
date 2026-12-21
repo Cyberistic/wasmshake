@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   extractWasmExportsFromAst,
+  generateDtsInProcess,
   getWasmModuleExports,
   shakeWasmCached,
   stripDeadWasmImportStubs,
@@ -35,6 +36,7 @@ export function wasmshakeEsbuildPlugin(options) {
     stripCustom = true,
     keepImports = false,
     stripDeadImportStubs = false,
+    emitDts = false,
     onReport = null,
   } = options;
 
@@ -124,6 +126,13 @@ export function wasmshakeEsbuildPlugin(options) {
         mkdirSync(dirname(targetWasm), { recursive: true });
         writeFileSync(targetWasm, shakeRes.bytes);
 
+        if (emitDts) {
+          const dtsOutput = generateDtsInProcess(shakeRes.bytes);
+          const dtsPath = typeof emitDts === 'string' ? emitDts : `${targetWasm}.d.ts`;
+          mkdirSync(dirname(dtsPath), { recursive: true });
+          writeFileSync(dtsPath, dtsOutput, 'utf8');
+        }
+
         if (typeof onReport === 'function') {
           onReport({
             bundler: 'esbuild',
@@ -133,6 +142,7 @@ export function wasmshakeEsbuildPlugin(options) {
             facadesAnalyzed,
             extractedExports: exportsList,
             strippedImportStubs: strippedStubs,
+            dtsEmitted: Boolean(emitDts),
             ...shakeRes,
           });
         }

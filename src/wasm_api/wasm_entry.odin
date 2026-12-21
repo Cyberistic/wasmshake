@@ -619,3 +619,30 @@ ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u3
 	append(&g_rep_buf, '}')
 	return 0
 }
+
+@(export)
+ws_dts :: proc "c" (in_len: i32, mod_name_len: i32, manifest_len: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	opts: wasm.Dts_Options
+	if mod_name_len > 0 && int(mod_name_len) <= len(g_exp_buf) {
+		opts.module_name = string(g_exp_buf[:int(mod_name_len)])
+	}
+	if manifest_len > 0 && int(manifest_len) <= len(g_prof_buf) {
+		opts.split_manifest_json = g_prof_buf[:int(manifest_len)]
+	}
+
+	dts_str, derr := wasm.generate_dts(&m, opts)
+	if derr != .None { return -i32(derr) - 100 }
+	g_out_buf = transmute([]u8)dts_str
+	return 0
+}

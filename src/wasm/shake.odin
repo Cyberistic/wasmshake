@@ -1342,11 +1342,11 @@ shake_module :: proc(m: ^Module, opts: Shake_Options, allocator := context.alloc
 		}
 		orig_kept_data_bytes += len(d.bytes)
 
-		// Active memory-0 segment: optional Pass A profile-guided block zeroing + zero-run splitting.
-		if d.flags == 0 || (d.flags == 2 && d.mem_idx == 0) {
+		// Active segment: optional Pass A profile-guided block zeroing (mem 0) + zero-run splitting (any mem).
+		if d.flags == 0 || d.flags == 2 {
 			base_off, ok := eval_const_i32_expr(d.offset_expr)
 			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
-				if do_profile_data_gc {
+				if do_profile_data_gc && (d.flags == 0 || d.mem_idx == 0) {
 					zeroed_slice, zcnt := zero_untouched_segment(
 						d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
 					)

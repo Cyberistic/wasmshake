@@ -10,7 +10,7 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 npm install -D wasmshake-plugin
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`387,744 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `wasmshake-plugin/preinit`, `--data-block=32/64`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`419,348 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.6 `generateDtsInProcess`, `emitDts`, `wasmshake-plugin/client`, `instantiateMultiSplitWasm`, plus v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `wasmshake-plugin/preinit`, `--data-block=32/64`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -33,10 +33,17 @@ export default defineConfig({
       icf: 'safe',
       stripCustom: true,
       stripDeadImportStubs: true,
+      emitDts: true, // emits strict <assetName>.d.ts with ONLY surviving exports!
     }),
   ],
 });
 ```
+
+### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
+
+- **Strict `.d.ts` Generation (`generateDtsInProcess` / `emitDts: true | string`)**: Generates `strict: true` + `noUncheckedIndexedAccess: true` + `exactOptionalPropertyTypes: true` TypeScript declarations directly from shaken/split `.wasm` binaries (calling any pruned export becomes a compile-time TypeScript error!).
+- **Ambient `?shake` Module Typing (`wasmshake-plugin/client`)**: Add `/// <reference types="wasmshake-plugin/client" />` for `*.wasm?shake` imports.
+- **Multi-Chunk Synchronous Lazy Splitting (`instantiateMultiSplitWasm` / `instantiateMultiSplitWasmSync`)**: Co-executes `primary.wasm` + `K` feature-clustered lazy chunks (`chunk_*.wasm` + `manifest.json`) with synchronous on-demand chunk loading and async `prefetchChunk(chunkName)` pre-compilation (`@imagemagick/magick-wasm`: `14.92 MiB → 706.1 KiB` primary + `39.0 KiB` `chunk_blur` + `4.0 KiB` `chunk_rotate`!).
 
 ### Rollup / Rolldown
 
@@ -81,10 +88,17 @@ await esbuild.build({
       icf: 'safe',
       stripCustom: true,
       stripDeadImportStubs: true,
+      emitDts: true, // emits strict <assetName>.d.ts with ONLY surviving exports!
     }),
   ],
 });
 ```
+
+### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
+
+- **Strict `.d.ts` Generation (`generateDtsInProcess` / `emitDts: true | string`)**: Generates `strict: true` + `noUncheckedIndexedAccess: true` + `exactOptionalPropertyTypes: true` TypeScript declarations directly from shaken/split `.wasm` binaries (calling any pruned export becomes a compile-time TypeScript error!).
+- **Ambient `?shake` Module Typing (`wasmshake-plugin/client`)**: Add `/// <reference types="wasmshake-plugin/client" />` for `*.wasm?shake` imports.
+- **Multi-Chunk Synchronous Lazy Splitting (`instantiateMultiSplitWasm` / `instantiateMultiSplitWasmSync`)**: Co-executes `primary.wasm` + `K` feature-clustered lazy chunks (`chunk_*.wasm` + `manifest.json`) with synchronous on-demand chunk loading and async `prefetchChunk(chunkName)` pre-compilation (`@imagemagick/magick-wasm`: `14.92 MiB → 706.1 KiB` primary + `39.0 KiB` `chunk_blur` + `4.0 KiB` `chunk_rotate`!).
 
 ### Programmatic In-Process API (Zero Disk I/O, Zero Native Binary)
 

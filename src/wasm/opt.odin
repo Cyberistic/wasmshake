@@ -981,20 +981,17 @@ opt_module :: proc(m: ^Module, icf_mode: Icf_Mode, strip_custom: bool, allocator
 	rep: Opt_Report
 
 	work := m^
-	work_types := make([dynamic]Func_Type, len(m.types))
-	defer delete(work_types)
-	copy(work_types[:], m.types[:])
-	work.types = work_types
+	work.types = make([dynamic]Func_Type, len(m.types))
+	defer delete(work.types)
+	copy(work.types[:], m.types[:])
 
-	work_ftypes := make([dynamic]u32, len(m.func_types))
-	defer delete(work_ftypes)
-	copy(work_ftypes[:], m.func_types[:])
-	work.func_types = work_ftypes
+	work.func_types = make([dynamic]u32, len(m.func_types))
+	defer delete(work.func_types)
+	copy(work.func_types[:], m.func_types[:])
 
-	work_codes := make([dynamic][]u8, len(m.codes))
-	defer delete(work_codes)
-	copy(work_codes[:], m.codes[:])
-	work.codes = work_codes
+	work.codes = make([dynamic][]u8, len(m.codes))
+	defer delete(work.codes)
+	copy(work.codes[:], m.codes[:])
 
 	owned_bufs := make([dynamic][]u8)
 	defer {
