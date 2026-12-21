@@ -54,6 +54,15 @@ const PREINIT_FLAG_DROP_START = 1 << 0;
 
 const INST_FLAG_TRACE_DATA = 1 << 0;
 const INST_FLAG_TRACE_BLOCKS = 1 << 1;
+const INST_FLAG_TRACE_MEM_HWM = 1 << 2;
+
+const DEFRAG_FLAG_RELOCS = 1 << 0;
+const DEFRAG_FLAG_SHRINK_AUTO = 1 << 1;
+const DEFRAG_FLAG_PRUNE_SIG = 1 << 2;
+const DEFRAG_FLAG_CLOSED_TABLES = 1 << 3;
+const DEFRAG_FLAG_TRIM_ZEROS = 1 << 4;
+const DEFRAG_FLAG_OPT = 1 << 5;
+const DEFRAG_FLAG_STRIP_CUSTOM = 1 << 6;
 
 let cachedWasmEngine = null;
 
@@ -219,6 +228,7 @@ export function instrumentWasmInProcess(wasmBytes, options = {}) {
     traceBlocks = false,
     minBlockFunc = 256,
     minBlockArm = 128,
+    traceMemHwm = false,
   } = options;
   const ex = getWasmEngine();
   const t0 = performance.now();
@@ -230,6 +240,7 @@ export function instrumentWasmInProcess(wasmBytes, options = {}) {
   let instFlags = 0;
   if (traceData) instFlags |= INST_FLAG_TRACE_DATA;
   if (traceBlocks) instFlags |= INST_FLAG_TRACE_BLOCKS;
+  if (traceMemHwm) instFlags |= INST_FLAG_TRACE_MEM_HWM;
 
   const rc = typeof ex.ws_instrument_ex === 'function'
     ? ex.ws_instrument_ex(inBytes.length, instFlags >>> 0, dataBlockSize | 0, minBlockFunc | 0, minBlockArm | 0)
@@ -396,6 +407,161 @@ export function generateDtsInProcess(wasmBytes, options = {}) {
   if (rc !== 0) throw new Error(`wasmshake.wasm dts failed with error code ${rc}`);
 
   return Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len())).toString('utf8');
+}
+
+/**
+ * Linear-memory defragmentation & RAM compaction (`wasmshake defrag`) purely in-process.
+ */
+export function defragInProcess(wasmBytes, options = {}) {
+  const {
+    defragRelocs = false,
+    shrinkMemoryMin = null,
+    stackSize = 0,
+    profile = null,
+    exportsList = [],
+    pruneIndirectBySig = false,
+    closedTables = false,
+    trimDataZeros = false,
+    opt = false,
+    stripCustom = false,
+  } = options;
+  const ex = getWasmEngine();
+  if (typeof ex.ws_defrag !== 'function') {
+    throw new Error('wasmshake.wasm: ws_defrag export not available (rebuild wasmshake.wasm)');
+  }
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const sortedExps = exportsList && exportsList.length > 0 ? [...new Set(exportsList)].sort().join(',') : '';
+  const expBuf = Buffer.from(sortedExps, 'utf8');
+  if (expBuf.length > 0) {
+    const expPtr = ex.ws_alloc_exports(expBuf.length);
+    if (!expPtr) throw new Error('wasmshake.wasm: failed to allocate exports buffer');
+    new Uint8Array(ex.memory.buffer, expPtr, expBuf.length).set(expBuf);
+  }
+
+  let profLen = 0;
+  if (profile) {
+    const profStr = typeof profile === 'string' ? profile : JSON.stringify(profile);
+    const profBuf = Buffer.from(profStr, 'utf8');
+    const profPtr = ex.ws_alloc_profile(profBuf.length);
+    if (!profPtr) throw new Error('wasmshake.wasm: failed to allocate profile buffer');
+    new Uint8Array(ex.memory.buffer, profPtr, profBuf.length).set(profBuf);
+    profLen = profBuf.length;
+  }
+
+  let flags = 0;
+  if (defragRelocs) flags |= DEFRAG_FLAG_RELOCS;
+  if (shrinkMemoryMin === 'auto') flags |= DEFRAG_FLAG_SHRINK_AUTO;
+  if (pruneIndirectBySig) flags |= DEFRAG_FLAG_PRUNE_SIG;
+  if (closedTables) flags |= DEFRAG_FLAG_CLOSED_TABLES;
+  if (trimDataZeros) flags |= DEFRAG_FLAG_TRIM_ZEROS;
+  if (opt) flags |= DEFRAG_FLAG_OPT;
+  if (stripCustom) flags |= DEFRAG_FLAG_STRIP_CUSTOM;
+
+  const shrinkPages = typeof shrinkMemoryMin === 'number' && shrinkMemoryMin > 0 ? shrinkMemoryMin | 0 : 0;
+  const rc = ex.ws_defrag(inBytes.length, expBuf.length, profLen, shrinkPages, stackSize | 0, flags >>> 0);
+  if (rc !== 0) throw new Error(`wasmshake.wasm defrag failed with error code ${rc}`);
+
+  const outBytes = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len()));
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { bytes: outBytes, report, engine: 'wasm' };
+}
+
+/**
+ * Compile a micro-Wasm module into zero-page synchronous pure-JS (`wasmshake to-js`) + strict `.d.ts`.
+ */
+export function toJsInProcess(wasmBytes, options = {}) {
+  const { tightMemory = true } = options;
+  const ex = getWasmEngine();
+  if (typeof ex.ws_to_js !== 'function') {
+    throw new Error('wasmshake.wasm: ws_to_js export not available (rebuild wasmshake.wasm)');
+  }
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const rc = ex.ws_to_js(inBytes.length, tightMemory ? 1 : 0);
+  if (rc !== 0) throw new Error(`wasmshake.wasm to-js failed with error code ${rc}`);
+
+  const js = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len())).toString('utf8');
+  const dts = ex.ws_sec_len() > 0
+    ? Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_sec_ptr(), ex.ws_sec_len())).toString('utf8')
+    : '';
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { js, dts, report, engine: 'wasm' };
+}
+
+/**
+ * Generate a zero-copy typed-array ESM bridge + strict `.d.ts` (`wasmshake bridge`) purely in-process.
+ */
+export function bridgeInProcess(wasmBytes, options = {}) {
+  const { wasmPath = '' } = options;
+  const ex = getWasmEngine();
+  if (typeof ex.ws_bridge !== 'function') {
+    throw new Error('wasmshake.wasm: ws_bridge export not available (rebuild wasmshake.wasm)');
+  }
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const wpBuf = wasmPath ? Buffer.from(wasmPath, 'utf8') : Buffer.alloc(0);
+  if (wpBuf.length > 0) {
+    const wpPtr = ex.ws_alloc_exports(wpBuf.length);
+    if (!wpPtr) throw new Error('wasmshake.wasm: failed to allocate wasmPath buffer');
+    new Uint8Array(ex.memory.buffer, wpPtr, wpBuf.length).set(wpBuf);
+  }
+
+  const rc = ex.ws_bridge(inBytes.length, wpBuf.length);
+  if (rc !== 0) throw new Error(`wasmshake.wasm bridge failed with error code ${rc}`);
+
+  const mjs = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len())).toString('utf8');
+  const dts = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_sec_ptr(), ex.ws_sec_len())).toString('utf8');
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { mjs, dts, report, engine: 'wasm' };
+}
+
+/**
+ * Lift a hot Wasm numeric/SIMD loop export into a WebGPU WGSL compute shader + strict TS launcher (`wasmshake gpu-lift`).
+ */
+export function gpuLiftInProcess(wasmBytes, funcName) {
+  const ex = getWasmEngine();
+  if (typeof ex.ws_gpu_lift !== 'function') {
+    throw new Error('wasmshake.wasm: ws_gpu_lift export not available (rebuild wasmshake.wasm)');
+  }
+  const t0 = performance.now();
+  const inBytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
+  const inPtr = ex.ws_alloc_in(inBytes.length);
+  if (!inPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, inPtr, inBytes.length).set(inBytes);
+
+  const fnBuf = Buffer.from(String(funcName), 'utf8');
+  const fnPtr = ex.ws_alloc_exports(fnBuf.length);
+  if (!fnPtr) throw new Error('wasmshake.wasm: failed to allocate funcName buffer');
+  new Uint8Array(ex.memory.buffer, fnPtr, fnBuf.length).set(fnBuf);
+
+  const rc = ex.ws_gpu_lift(inBytes.length, fnBuf.length);
+  if (rc !== 0) throw new Error(`wasmshake.wasm gpu-lift failed with error code ${rc}`);
+
+  const wgsl = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_out_ptr(), ex.ws_out_len())).toString('utf8');
+  const ts = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_sec_ptr(), ex.ws_sec_len())).toString('utf8');
+  const report = JSON.parse(Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8'));
+  report.elapsedMs = Number((performance.now() - t0).toFixed(2));
+  report.engine = 'wasm';
+  return { wgsl, ts, report, engine: 'wasm' };
 }
 
 /**

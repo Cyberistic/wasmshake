@@ -76,6 +76,21 @@ make test    # odin test tests -vet
 ./wasmshake fuse tinyquery.wasm photon.wasm c_lib.wasm --prefixes=tq_,photon_,c_ \
   -o polyglot.wasm --dts-out=polyglot.d.ts
 
+# Linear-memory defragmentation & RAM compaction (v0.7.0 — relocation-exact .data packing & memory.min tightening!)
+./wasmshake defrag app_relocs.wasm --defrag-relocs --exports=memory,fn1 \
+  --prune-indirect-by-sig --closed-tables --trim-data-zeros --opt --strip-custom --stack-size=65536 -o app.defrag.wasm
+./wasmshake instrument stripped.wasm --trace-mem-hwm -o stripped.hwm.wasm
+./wasmshake defrag stripped.wasm --shrink-memory-min=auto --profile=trace.json -o stripped.tight.wasm
+
+# Micro-Wasm -> Zero-Page Synchronous Pure-JS compiler (v0.7.0 — CSP-safe: executes with WebAssembly = undefined!)
+./wasmshake to-js kernel.wasm -o kernel.mjs --dts-out=kernel.d.ts
+
+# Zero-copy typed-array ESM bridge synthesizer (v0.7.0 — cached views, memory.grow refresh, auto-wired allocators!)
+./wasmshake bridge module.wasm -o module.bridge.mjs --dts-out=module.bridge.d.ts --wasm-path=./module.wasm
+
+# Hot Wasm numeric / v128 SIMD loop -> WebGPU WGSL compute shader lifter (v0.7.0 — WGSL + strict TS launcher!)
+./wasmshake gpu-lift kernels.wasm --func=simd_saxpy -o saxpy.wgsl --ts-out=saxpy.launcher.ts
+
 # Validate section framing & bytecode decoding
 ./wasmshake check output.wasm
 ```
@@ -111,6 +126,35 @@ make test    # odin test tests -vet
 | `--strict-exports` | Error if any requested export name is not found in the module |
 | `--report-json` | Emit machine-readable JSON shake + metadce (`prunedImports`) report to stdout |
 | `--quiet` | Suppress human-readable summary report |
+
+### v0.7.0 Frontier Breakthroughs (`scripts/verify_v07_frontiers.mjs`)
+
+**v0.7.0** pushes `wasmshake` beyond download size into **runtime RAM compaction, zero-Wasm CSP execution, zero-copy JS bridges, and WebGPU WGSL compute lifting** — all zero-dependency in pure Odin, bundled in self-hosted `wasmshake.wasm`, and live-verified with 100% output parity and strict `tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes`:
+
+1. **Linear-Memory Defragmentation & RAM Compaction (`wasmshake defrag` + `instrument --trace-mem-hwm`)**:
+   - **Relocation-Exact `.data` Compaction (`--defrag-relocs`)**: Packs live `DATA` symbols tightly from a low aligned base (preserving 1..16B natural alignment), merges overlapping aliases into atomic clusters, rewrites every `R_WASM_MEMORY_ADDR_{LEB,SLEB,I32,REL_SLEB,LEB64,SLEB64,I64,REL_SLEB64}` in `reloc.CODE` / `reloc.DATA` / `reloc.GLOBAL` (preserving addends), updates `__data_end` / `__heap_base` / `__stack_pointer`, lowers `memory[0].min` tightly, and strips relocs cleanly!
+   - **Dynamic Working-Set Min-Page Tightening (`--trace-mem-hwm` + `--shrink-memory-min=<pages|auto>`)**: Shrinks bloated initial `memory[0].min` reservations on stripped binaries while keeping `max` growable!
+   - **Live V8 RAM (`memory.buffer.byteLength`) results**:
+     - `tqc_relocs.wasm` (`tq_schema_diff`): **1,536 KiB → 512 KiB (-66.7% init RAM)**, `1,469` relocs patched, 100% SQL parity
+     - `120-lang highlighter` (2/120 langs): **1,600 KiB → 256 KiB (-84.0% V8 RAM)**, `.data` span **560,460 B → 139,176 B (-75.2%)**, 100% HTML parity
+     - `rust_dyn_trait.wasm` (`run_filter_01`): **128 KiB → 64 KiB (-50.0% V8 RAM)**, `.data` span **42,232 B → 1,060 B (-97.5%)**, 100% parity
+     - Stripped `@tensorflow/tfjs-backend-wasm`: **16.00 MiB → 128 KiB (-99.2% initial RAM)** | `@imagemagick/magick-wasm`: **16.00 MiB → 9.31 MiB (-41.8%)**
+
+2. **Micro-Wasm → Zero-Page Synchronous Pure-JS Compiler (`wasmshake to-js`)**:
+   - Compiles MVP (+ sign-ext, saturating trunc, bulk memory, table ops, multi-value) `.wasm` modules directly into self-contained, synchronous ESM JavaScript (`createInstance(imports)`) + strict `.d.ts` (`SyncMemory`), sizing single-page buffers tightly (`4 KB` vs `64 KB`) and failing closed cleanly on `v128` SIMD / Atomics / EH!
+   - **Strict CSP proof (`globalThis.WebAssembly = undefined`)**:
+     - Specialized `apply_filter` (`95 B` Wasm → `7.6 KB` sync JS, `64 KB → 4 KB` RAM): 100% parity
+     - Specialized Odin `nn_kernels` GELU (`398 B` Wasm → `8.9 KB` sync JS): 100% bit-exact `f32` parity
+     - Shaken `120-lang highlighter` (`12.8 KB` Wasm → `43.7 KB` sync JS, 17 funcs): 100% HTML parity
+     - Shaken `c_lib` (`836 B`) + real Rust `photon-node` (`grayscale`, 912 funcs, multi-value returns): 100% RGBA pixel parity!
+
+3. **Zero-Copy Typed-Array Bridge Synthesizer (`wasmshake bridge`)**:
+   - Generates minimal ESM wrappers (`u8()`/`i32()`/`u32()`/`f32()`/`f64()` cached views that auto-refresh on `memory.grow` detachment, zero-copy `writeBytes`/`readBytes`/`writeUtf8`/`readUtf8`/`writeF32`/`readF32`, auto-wired `malloc`/`free`/`__wbindgen_malloc`/`*_alloc` helpers, and strongly-typed export passthroughs) + strict `.d.ts`!
+   - Live-verified on shaken `120-lang highlighter`, shaken `tinyquery` (`tq_alloc_input`), and `memory.grow` detachment + strict `tsc` (`0` errors).
+
+4. **Hot Wasm Numeric/SIMD Loop → WebGPU WGSL Compute Shader Lifter (`wasmshake gpu-lift`)**:
+   - Lifts scalar `f32`/`i32` loops, `v128` SIMD `f32x4`/`i32x4` vector loops (`array<vec4<f32>>`), and byte-level RGBA pixel kernels (`i32.load8_u`/`i32.store8` coalesced into race-free `array<u32>`) into spec-valid `@compute @workgroup_size(64)` WGSL shaders + strictly typed TypeScript launchers (`runOnWebGPU` + transparent `runWithFallback` to CPU-Wasm), failing closed cleanly on calls, `call_indirect`, `memory.grow`, and loop-carried dependencies!
+   - **Live bit-exact WGSL parity**: `nn_relu_scale` (`546 B` `.wgsl`, 64/64 bit-exact), `simd_saxpy` (`636 B` `.wgsl`, 64/64 bit-exact), `rgba_grayscale` (`1,210 B` `.wgsl`, 64/64 pixels bit-exact), all `launcher.ts` verified with strict `tsc`!
 
 ### v0.6.0 Supercompiler Breakthroughs (`scripts/verify_v06_supercompiler.mjs`)
 

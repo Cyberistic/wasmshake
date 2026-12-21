@@ -13,7 +13,11 @@ print_usage :: proc() {
 Usage:
   wasmshake inspect        <in.wasm> [--top=N] [--per-export]
   wasmshake bloat          <in.wasm> [--exports=a,b] [--top=20] [--prune-indirect-by-sig] [--closed-tables] [--gc-relocs]
-  wasmshake instrument     <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--quiet] [--report-json]
+  wasmshake instrument     <in.wasm> -o <inst.wasm> [--trace-data] [--data-block=256] [--trace-blocks] [--min-block-func=256] [--min-block-arm=128] [--trace-mem-hwm] [--quiet] [--report-json]
+  wasmshake defrag         <in.wasm> -o <out.wasm> [--defrag-relocs] [--shrink-memory-min=<pages|auto>] [--profile=<trace.json>] [--stack-size=<bytes>] [--data-base=<addr>] [--exports=a,b] [--prune-indirect-by-sig] [--closed-tables] [--trim-data-zeros] [--opt] [--strip-custom] [--quiet] [--report-json]
+  wasmshake to-js          <in.wasm> -o <out.mjs> [--dts-out=<out.d.ts>] [--no-tight-memory] [--quiet] [--report-json]
+  wasmshake bridge         <in.wasm> -o <bridge.mjs> [--dts-out=<bridge.d.ts>] [--wasm-path=<rel.wasm>] [--quiet] [--report-json]
+  wasmshake gpu-lift       <in.wasm> --func=<export_name> -o <shader.wgsl> [--ts-out=<launcher.ts>] [--quiet] [--report-json]
   wasmshake expose-globals <in.wasm> -o <exposed.wasm> [--quiet] [--report-json]
   wasmshake preinit        <in.wasm> --snapshot=<snap.bin> [--noop=fn1,fn2,...] [--drop-start] -o <preinit.wasm> [--quiet] [--report-json]
   wasmshake dts            <in.wasm> [-o <out.d.ts>] [--module-name=<name>] [--split-manifest=<manifest.json>] [--quiet]
@@ -250,6 +254,8 @@ cmd_instrument :: proc(args: []string) -> int {
 				fmt.eprintf("error: invalid --min-block-arm value: %s\n", arg)
 				return 2
 			}
+		} else if arg == "--trace-mem-hwm" {
+			inst_opts.trace_mem_hwm = true
 		} else if arg == "--quiet" {
 			quiet = true
 		} else if arg == "--report-json" {
@@ -300,10 +306,10 @@ cmd_instrument :: proc(args: []string) -> int {
 	if report_json {
 		fmt.print("{")
 		fmt.printf(
-			`"origBytes":%d,"outBytes":%d,"numFuncs":%d,"maskWords":%d,"dataMin":%d,"dataMax":%d,"dataBlockSize":%d,"dataNumBlocks":%d,"dataMaskWords":%d,"blockSites":%d,"blockMaskWords":%d,"elapsedMs":%.2f`,
+			`"origBytes":%d,"outBytes":%d,"numFuncs":%d,"maskWords":%d,"dataMin":%d,"dataMax":%d,"dataBlockSize":%d,"dataNumBlocks":%d,"dataMaskWords":%d,"blockSites":%d,"blockMaskWords":%d,"memHwmEnabled":%v,"elapsedMs":%.2f`,
 			rep.orig_bytes, rep.out_bytes, rep.num_funcs, rep.mask_words,
 			rep.data_min, rep.data_max, rep.data_block_size, rep.data_num_blocks, rep.data_mask_words,
-			rep.block_sites, rep.block_mask_words, elapsed_ms,
+			rep.block_sites, rep.block_mask_words, rep.mem_hwm_enabled, elapsed_ms,
 		)
 		fmt.println("}")
 	} else if !quiet {
@@ -1347,6 +1353,397 @@ cmd_fuse :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_defrag :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: defrag requires <in.wasm> -o <out.wasm>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	profile_path := ""
+	quiet := false
+	report_json := false
+	opts := wasm.Defrag_Options{shrink_memory_min = -1}
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if arg == "--defrag-relocs" { opts.defrag_relocs = true }
+		else if strings.has_prefix(arg, "--shrink-memory-min=") {
+			val := arg[len("--shrink-memory-min="):]
+			if val == "auto" {
+				opts.shrink_memory_min = 0
+			} else if n, ok := strconv.parse_int(val); ok && n > 0 {
+				opts.shrink_memory_min = n
+			} else {
+				fmt.eprintf("error: invalid --shrink-memory-min value: %s\n", arg)
+				return 2
+			}
+		} else if strings.has_prefix(arg, "--stack-size=") {
+			if n, ok := strconv.parse_int(arg[len("--stack-size="):]); ok && n > 0 {
+				opts.stack_size = n
+			} else {
+				fmt.eprintf("error: invalid --stack-size value: %s\n", arg)
+				return 2
+			}
+		} else if strings.has_prefix(arg, "--data-base=") {
+			if n, ok := strconv.parse_int(arg[len("--data-base="):]); ok && n > 0 {
+				opts.data_base = n
+			} else {
+				fmt.eprintf("error: invalid --data-base value: %s\n", arg)
+				return 2
+			}
+		} else if strings.has_prefix(arg, "--profile=") {
+			profile_path = arg[len("--profile="):]
+		} else if strings.has_prefix(arg, "--exports=") {
+			raw := arg[len("--exports="):]
+			for part in strings.split_iterator(&raw, ",") {
+				t := strings.trim_space(part)
+				if len(t) > 0 { append(&exports_list, t) }
+			}
+		} else if arg == "--prune-indirect-by-sig" { opts.prune_indirect_by_sig = true }
+		else if arg == "--closed-tables" { opts.closed_tables = true }
+		else if arg == "--trim-data-zeros" { opts.trim_data_zeros = true }
+		else if arg == "--opt" { opts.opt = true }
+		else if arg == "--strip-custom" { opts.strip_custom = true }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown defrag option: %s\n", arg); return 2 }
+		i += 1
+	}
+
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: defrag requires <in.wasm> and -o <out.wasm>")
+		return 2
+	}
+	opts.exports = exports_list[:]
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	prof_data: wasm.Profile_Data
+	defer wasm.profile_data_destroy(&prof_data)
+	if profile_path != "" {
+		pdata, pferr := os.read_entire_file(profile_path, context.allocator)
+		if pferr != nil { fmt.eprintf("error: failed to read profile %s: %v\n", profile_path, pferr); return 1 }
+		defer delete(pdata)
+		pserr: wasm.Error
+		prof_data, pserr = wasm.parse_profile_data(pdata, len(m.codes))
+		if pserr != .None { fmt.eprintf("error: invalid profile %s: %v\n", profile_path, pserr); return 1 }
+		if prof_data.has_mem_hwm {
+			opts.has_profile = true
+			opts.profile_mem_hwm = prof_data.mem_hwm_max_addr
+		}
+	}
+
+	out_bytes, rep, derr := wasm.defrag_module(&m, opts)
+	if derr != .None { fmt.eprintf("error: defrag failed: %v\n", derr); return 1 }
+	defer delete(out_bytes)
+
+	if werr := os.write_entire_file(out_path, out_bytes); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(
+			`"origBytes":%d,"outBytes":%d,"origMemMin":%d,"outMemMin":%d,"origMemBytes":%d,"outMemBytes":%d,"origDataSpan":%d,"outDataSpan":%d,"liveDataSyms":%d,"deadDataSyms":%d,"clustersPacked":%d,"codeRelocsFixed":%d,"dataRelocsFixed":%d,"globalRelocsFixed":%d,"globalsUpdated":%d,"relocsDefragged":%v,"memMinShrunk":%v,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_bytes, rep.orig_mem_min, rep.out_mem_min,
+			rep.orig_mem_bytes, rep.out_mem_bytes, rep.orig_data_span, rep.out_data_span,
+			rep.live_data_syms, rep.dead_data_syms, rep.clusters_packed,
+			rep.code_relocs_fixed, rep.data_relocs_fixed, rep.global_relocs_fixed,
+			rep.globals_updated, rep.relocs_defragged, rep.mem_min_shrunk, elapsed_ms,
+		)
+		fmt.println("}")
+	} else if !quiet {
+		fmt.printf("wasmshake defrag: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B -> %d B\n", rep.orig_bytes, rep.out_bytes)
+		fmt.printf("  Memory Min: %d pages (%d B) -> %d pages (%d B)\n",
+			rep.orig_mem_min, rep.orig_mem_bytes, rep.out_mem_min, rep.out_mem_bytes)
+		fmt.printf("  Data Span:  %d B -> %d B (clusters=%d, liveSyms=%d, deadSyms=%d)\n",
+			rep.orig_data_span, rep.out_data_span, rep.clusters_packed, rep.live_data_syms, rep.dead_data_syms)
+		if rep.relocs_defragged {
+			fmt.printf("  Relocs:     %d CODE + %d DATA + %d GLOBAL patched | %d globals updated\n",
+				rep.code_relocs_fixed, rep.data_relocs_fixed, rep.global_relocs_fixed, rep.globals_updated)
+		}
+	}
+	return 0
+}
+
+cmd_to_js :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: to-js requires <in.wasm> -o <out.mjs>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	dts_out_path := ""
+	tight_mem := true
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--dts-out=") { dts_out_path = arg[len("--dts-out="):] }
+		else if arg == "--no-tight-memory" { tight_mem = false }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown to-js option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: to-js requires <in.wasm> and -o <out.mjs>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	js_str, rep, cerr := wasm.compile_module_to_js(&m, wasm.To_Js_Options{tight_memory = tight_mem})
+	defer wasm.to_js_report_destroy(&rep)
+	if cerr != .None {
+		if len(rep.error_msg) > 0 {
+			fmt.eprintf("error: to-js failed: %s (%v)\n", rep.error_msg, cerr)
+		} else {
+			fmt.eprintf("error: to-js failed: %v\n", cerr)
+		}
+		return 1
+	}
+	defer delete(js_str)
+
+	if werr := os.write_entire_file(out_path, transmute([]u8)js_str); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+
+	dts_bytes := 0
+	if dts_out_path != "" {
+		dts_str, derr := wasm.generate_to_js_dts(&m)
+		if derr != .None { fmt.eprintf("error: to-js dts failed: %v\n", derr); return 1 }
+		defer delete(dts_str)
+		dts_bytes = len(dts_str)
+		if werr := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", dts_out_path, werr)
+			return 1
+		}
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(`"origBytes":%d,"outJsBytes":%d,"outDtsBytes":%d,"funcCount":%d,"importCount":%d,"exportCount":%d,"wasmMinBytes":%d,"jsInitialBytes":%d,"usesMemPages":%v,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_js_bytes, dts_bytes, rep.func_count, rep.import_count, rep.export_count,
+			rep.wasm_min_bytes, rep.js_initial_bytes, rep.uses_mem_pages, elapsed_ms)
+		fmt.println("}")
+	} else if !quiet {
+		fmt.printf("wasmshake to-js: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Size:       %d B wasm -> %d B sync ESM JS (%d funcs, %d exports)\n",
+			rep.orig_bytes, rep.out_js_bytes, rep.func_count, rep.export_count)
+		fmt.printf("  Memory:     %d B wasm min -> %d B initial JS ArrayBuffer (usesMemPages=%v)\n",
+			rep.wasm_min_bytes, rep.js_initial_bytes, rep.uses_mem_pages)
+	}
+	return 0
+}
+
+cmd_bridge :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: bridge requires <in.wasm> -o <bridge.mjs>")
+		return 2
+	}
+	in_path := ""
+	out_path := ""
+	dts_out_path := ""
+	wasm_path := ""
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--dts-out=") { dts_out_path = arg[len("--dts-out="):] }
+		else if strings.has_prefix(arg, "--wasm-path=") { wasm_path = arg[len("--wasm-path="):] }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown bridge option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" || out_path == "" {
+		fmt.eprintln("error: bridge requires <in.wasm> and -o <bridge.mjs>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	mjs_str, dts_str, rep, berr := wasm.generate_bridge(&m, wasm.Bridge_Options{wasm_path = wasm_path})
+	if berr != .None { fmt.eprintf("error: bridge failed: %v\n", berr); return 1 }
+	defer delete(mjs_str)
+	defer delete(dts_str)
+
+	if werr := os.write_entire_file(out_path, transmute([]u8)mjs_str); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	if dts_out_path != "" {
+		if werr := os.write_entire_file(dts_out_path, transmute([]u8)dts_str); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", dts_out_path, werr)
+			return 1
+		}
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(`"origBytes":%d,"outMjsBytes":%d,"outDtsBytes":%d,"hasMemory":%v,"memoryExport":%q,"allocExport":%q,"freeExport":%q,"ptrExports":%d,"funcPassthroughs":%d,"elapsedMs":%.2f`,
+			rep.orig_bytes, rep.out_mjs_bytes, rep.out_dts_bytes, rep.has_memory, rep.memory_export,
+			rep.alloc_export, rep.free_export, rep.ptr_exports, rep.func_passthroughs, elapsed_ms)
+		fmt.println("}")
+	} else if !quiet {
+		fmt.printf("wasmshake bridge: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
+		fmt.printf("  Output:     %d B .mjs | %d B .d.ts | %d func passthroughs\n",
+			rep.out_mjs_bytes, rep.out_dts_bytes, rep.func_passthroughs)
+		fmt.printf("  Detected:   memory=%q alloc=%q free=%q ptrExports=%d\n",
+			rep.memory_export, rep.alloc_export, rep.free_export, rep.ptr_exports)
+	}
+	return 0
+}
+
+cmd_gpu_lift :: proc(args: []string) -> int {
+	if len(args) < 1 {
+		fmt.eprintln("error: gpu-lift requires <in.wasm> --func=<export_name> -o <shader.wgsl>")
+		return 2
+	}
+	in_path := ""
+	func_name := ""
+	out_path := ""
+	ts_out_path := ""
+	quiet := false
+	report_json := false
+
+	i := 0
+	for i < len(args) {
+		arg := args[i]
+		if arg == "-o" || arg == "--out" {
+			if i + 1 >= len(args) { fmt.eprintln("error: -o requires an output path"); return 2 }
+			out_path = args[i + 1]
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "-o=") { out_path = arg[3:] }
+		else if strings.has_prefix(arg, "--out=") { out_path = arg[6:] }
+		else if strings.has_prefix(arg, "--func=") { func_name = arg[len("--func="):] }
+		else if strings.has_prefix(arg, "--ts-out=") { ts_out_path = arg[len("--ts-out="):] }
+		else if arg == "--quiet" { quiet = true }
+		else if arg == "--report-json" { report_json = true }
+		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
+		else { fmt.eprintf("error: unknown gpu-lift option: %s\n", arg); return 2 }
+		i += 1
+	}
+	if in_path == "" || func_name == "" || out_path == "" {
+		fmt.eprintln("error: gpu-lift requires <in.wasm>, --func=<export_name>, and -o <shader.wgsl>")
+		return 2
+	}
+
+	t0 := time.now()
+	data, rerr := os.read_entire_file(in_path, context.allocator)
+	if rerr != nil { fmt.eprintf("error: failed to read %s: %v\n", in_path, rerr); return 1 }
+	defer delete(data)
+
+	m, perr := wasm.parse_module(data)
+	if perr != .None { fmt.eprintf("error: failed to parse %s: %v\n", in_path, perr); return 1 }
+	defer wasm.module_destroy(&m)
+
+	wgsl_str, ts_str, rep, lerr := wasm.lift_func_to_wgsl(&m, func_name)
+	defer wasm.gpu_lift_report_destroy(&rep)
+	if lerr != .None {
+		if len(rep.error_msg) > 0 {
+			fmt.eprintf("error: %s (%v)\n", rep.error_msg, lerr)
+		} else {
+			fmt.eprintf("error: gpu-lift failed: %v\n", lerr)
+		}
+		return 1
+	}
+	defer delete(wgsl_str)
+	defer delete(ts_str)
+
+	if werr := os.write_entire_file(out_path, transmute([]u8)wgsl_str); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	if ts_out_path != "" {
+		if werr := os.write_entire_file(ts_out_path, transmute([]u8)ts_str); werr != nil {
+			fmt.eprintf("error: failed to write %s: %v\n", ts_out_path, werr)
+			return 1
+		}
+	}
+	elapsed_ms := time.duration_milliseconds(time.since(t0))
+
+	if report_json {
+		fmt.print("{")
+		fmt.printf(`"funcName":%q,"funcIdx":%d,"isSimd":%v,"elemStride":%d,"workgroupSize":%d,"bufferCount":%d,"uniformCount":%d,"lenParamIdx":%d,"lenDivFactor":%d,"outWgslBytes":%d,"outTsBytes":%d,"elapsedMs":%.2f`,
+			rep.func_name, rep.func_idx, rep.is_simd, rep.elem_stride, rep.workgroup_size,
+			rep.buffer_count, rep.uniform_count, rep.len_param_idx, rep.len_div_factor,
+			rep.out_wgsl_bytes, rep.out_ts_bytes, elapsed_ms)
+		fmt.println("}")
+	} else if !quiet {
+		fmt.printf("wasmshake gpu-lift (%s): %s -> %s in %.2f ms\n", func_name, in_path, out_path, elapsed_ms)
+		fmt.printf("  Kernel:     simd=%v stride=%dB workgroup=%d buffers=%d uniforms=%d lenDiv=%d\n",
+			rep.is_simd, rep.elem_stride, rep.workgroup_size, rep.buffer_count, rep.uniform_count, rep.len_div_factor)
+		fmt.printf("  Output:     %d B .wgsl | %d B launcher.ts\n", rep.out_wgsl_bytes, rep.out_ts_bytes)
+	}
+	return 0
+}
+
 main :: proc() {
 	if len(os.args) < 2 {
 		print_usage()
@@ -1362,6 +1759,14 @@ main :: proc() {
 		code = cmd_bloat(rest)
 	case "instrument":
 		code = cmd_instrument(rest)
+	case "defrag":
+		code = cmd_defrag(rest)
+	case "to-js":
+		code = cmd_to_js(rest)
+	case "bridge":
+		code = cmd_bridge(rest)
+	case "gpu-lift":
+		code = cmd_gpu_lift(rest)
 	case "expose-globals":
 		code = cmd_expose_globals(rest)
 	case "preinit":

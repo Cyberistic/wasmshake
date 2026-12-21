@@ -71,11 +71,17 @@ export interface WasmshakeBlockTrace {
   executed_sites: number[];
 }
 
+export interface WasmshakeMemHwmTrace {
+  max_addr: number;
+  mem_pages: number;
+}
+
 export interface WasmshakeTrace {
   definedFuncs: number;
   executed_funcs: number[];
   data_trace?: WasmshakeDataTrace;
   block_trace?: WasmshakeBlockTrace;
+  mem_hwm?: WasmshakeMemHwmTrace;
 }
 
 export interface InstrumentWasmOptions {
@@ -84,6 +90,7 @@ export interface InstrumentWasmOptions {
   traceBlocks?: boolean;
   minBlockFunc?: number;
   minBlockArm?: number;
+  traceMemHwm?: boolean;
 }
 
 export interface InstrumentReport {
@@ -98,6 +105,7 @@ export interface InstrumentReport {
   dataMaskWords?: number;
   blockSites?: number;
   blockMaskWords?: number;
+  memHwmEnabled?: boolean;
   elapsedMs: number;
   engine: 'wasm';
 }
@@ -174,6 +182,93 @@ export interface MultiSplitInstanceResult<TExports = WebAssembly.Exports> {
 export interface GenerateDtsOptions {
   moduleName?: string;
   splitManifest?: MultiSplitManifest | string | null;
+}
+
+export interface DefragInProcessOptions {
+  defragRelocs?: boolean;
+  shrinkMemoryMin?: number | 'auto' | null;
+  stackSize?: number;
+  profile?: WasmshakeTrace | string | null;
+  exportsList?: string[];
+  pruneIndirectBySig?: boolean;
+  closedTables?: boolean;
+  trimDataZeros?: boolean;
+  opt?: boolean;
+  stripCustom?: boolean;
+}
+
+export interface DefragReport {
+  origBytes: number;
+  outBytes: number;
+  origMemMin: number;
+  outMemMin: number;
+  origMemBytes: number;
+  outMemBytes: number;
+  origDataSpan: number;
+  outDataSpan: number;
+  liveDataSyms: number;
+  deadDataSyms: number;
+  clustersPacked: number;
+  codeRelocsFixed: number;
+  dataRelocsFixed: number;
+  globalRelocsFixed: number;
+  globalsUpdated: number;
+  relocsDefragged: boolean;
+  memMinShrunk: boolean;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface ToJsOptions {
+  tightMemory?: boolean;
+}
+
+export interface ToJsReport {
+  origBytes: number;
+  outJsBytes: number;
+  outDtsBytes: number;
+  funcCount: number;
+  importCount: number;
+  exportCount: number;
+  wasmMinBytes: number;
+  jsInitialBytes: number;
+  usesMemPages: boolean;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface BridgeOptions {
+  wasmPath?: string;
+}
+
+export interface BridgeReport {
+  origBytes: number;
+  outMjsBytes: number;
+  outDtsBytes: number;
+  hasMemory: boolean;
+  memoryExport: string;
+  allocExport: string;
+  freeExport: string;
+  ptrExports: number;
+  funcPassthroughs: number;
+  elapsedMs: number;
+  engine: 'wasm';
+}
+
+export interface GpuLiftReport {
+  funcName: string;
+  funcIdx: number;
+  isSimd: boolean;
+  elemStride: number;
+  workgroupSize: number;
+  bufferCount: number;
+  uniformCount: number;
+  lenParamIdx: number;
+  lenDivFactor: number;
+  outWgslBytes: number;
+  outTsBytes: number;
+  elapsedMs: number;
+  engine: 'wasm';
 }
 
 export interface AstExtractOptions {
@@ -327,6 +422,22 @@ export function generateDtsInProcess(
   wasmBytes: Uint8Array,
   options?: GenerateDtsOptions,
 ): string;
+export function defragInProcess(
+  wasmBytes: Uint8Array,
+  options?: DefragInProcessOptions,
+): { bytes: Uint8Array; report: DefragReport; engine: 'wasm' };
+export function toJsInProcess(
+  wasmBytes: Uint8Array,
+  options?: ToJsOptions,
+): { js: string; dts: string; report: ToJsReport; engine: 'wasm' };
+export function bridgeInProcess(
+  wasmBytes: Uint8Array,
+  options?: BridgeOptions,
+): { mjs: string; dts: string; report: BridgeReport; engine: 'wasm' };
+export function gpuLiftInProcess(
+  wasmBytes: Uint8Array,
+  funcName: string,
+): { wgsl: string; ts: string; report: GpuLiftReport; engine: 'wasm' };
 export function parseGlobalValtypes(wasmBytes: Uint8Array): Map<number, number>;
 export function captureSnapshotFromInstance(
   instance: WebAssembly.Instance,

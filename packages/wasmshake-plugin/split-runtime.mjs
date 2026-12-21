@@ -60,6 +60,13 @@ export function extractTraceFromInstance(instance) {
     };
   }
 
+  if (typeof exp.__wasmshake_mem_hwm === 'function') {
+    trace.mem_hwm = {
+      max_addr: Number(exp.__wasmshake_mem_hwm()) >>> 0,
+      mem_pages: typeof exp.__wasmshake_mem_pages === 'function' ? Number(exp.__wasmshake_mem_pages()) : 0,
+    };
+  }
+
   return trace;
 }
 

@@ -16,6 +16,7 @@ Instrument_Options :: struct {
 	trace_blocks:    bool,
 	min_block_func:  int, // default DEFAULT_MIN_BLOCK_FUNC (256)
 	min_block_arm:   int, // default DEFAULT_MIN_BLOCK_ARM (24)
+	trace_mem_hwm:   bool,
 }
 
 Instrument_Report :: struct {
@@ -32,6 +33,7 @@ Instrument_Report :: struct {
 	block_mask_words: int,
 	min_block_func:   int,
 	min_block_arm:    int,
+	mem_hwm_enabled:  bool,
 }
 
 Profile_Data :: struct {
@@ -48,6 +50,9 @@ Profile_Data :: struct {
 	min_block_arm:   int,
 	block_hot_sites: []bool,
 	block_hot_count: int,
+	has_mem_hwm:     bool,
+	mem_hwm_max_addr: u32,
+	mem_hwm_pages:   u32,
 }
 
 profile_data_destroy :: proc(p: ^Profile_Data) {
@@ -528,6 +533,7 @@ Mem_Probe_Kind :: enum u8 {
 	Wait32,          // [addr, i32, i64]
 	Memory_Copy,     // [dst, src, len]
 	Memory_Init,     // [dst, src_off, len]
+	Memory_Fill,     // [dst, val, len]
 }
 
 @(private="file")
@@ -590,6 +596,11 @@ classify_mem_op :: proc(op: u8, imm_bytes: []u8, is_start_func: bool, start_pass
 				}
 				return Mem_Op_Info{kind = .Memory_Init}
 			}
+		} else if sub == 11 { // memory.fill memidx
+			midx, e1 := read_uleb32(&r)
+			if e1 == .None && midx == 0 {
+				return Mem_Op_Info{kind = .Memory_Fill}
+			}
 		}
 	case 0xFD: // SIMD v128
 		r := reader_init(imm_bytes)
@@ -643,14 +654,109 @@ classify_mem_op :: proc(op: u8, imm_bytes: []u8, is_start_func: bool, start_pass
 }
 
 @(private="file")
-emit_mark_ea :: proc(buf: ^[dynamic]u8, l_addr: u32, offset: u32, fn_mark_data: u32) {
+emit_mark_ea :: proc(buf: ^[dynamic]u8, l_addr: u32, offset: u32, do_data: bool, fn_mark_data: u32, do_hwm: bool, fn_track_hwm: u32) {
 	write_byte(buf, 0x22); write_uleb32(buf, l_addr) // local.tee l_addr
 	if offset != 0 {
 		write_byte(buf, 0x41); write_sleb32(buf, i32(offset))
 		write_byte(buf, 0x6A) // i32.add
 	}
-	write_byte(buf, 0x10); write_uleb32(buf, fn_mark_data)
+	if do_data && do_hwm {
+		// Stack has ea; need it twice — pass via helper calls using local.get l_addr + offset twice.
+		write_byte(buf, 0x10); write_uleb32(buf, fn_mark_data)
+		write_byte(buf, 0x20); write_uleb32(buf, l_addr)
+		if offset != 0 {
+			write_byte(buf, 0x41); write_sleb32(buf, i32(offset))
+			write_byte(buf, 0x6A)
+		}
+		write_byte(buf, 0x10); write_uleb32(buf, fn_track_hwm)
+	} else if do_data {
+		write_byte(buf, 0x10); write_uleb32(buf, fn_mark_data)
+	} else if do_hwm {
+		write_byte(buf, 0x10); write_uleb32(buf, fn_track_hwm)
+	}
 	write_byte(buf, 0x20); write_uleb32(buf, l_addr) // restore addr
+}
+
+@(private="file")
+emit_track_hwm_fn :: proc(hwm_gidx: u32, allocator := context.allocator) -> []u8 {
+	// (ea: i32) -> ()
+	// Computes end = ea + 16 (saturated if wraparound); if u32(end) > u32(hwm) { hwm = end }
+	b := make([dynamic]u8, 0, 48, allocator)
+	write_uleb32(&b, 1)
+	write_uleb32(&b, 1); write_byte(&b, 0x7F) // local 1 = end
+	// local 1 = ea + 16
+	write_byte(&b, 0x20); write_uleb32(&b, 0)
+	write_byte(&b, 0x41); write_sleb32(&b, 16)
+	write_byte(&b, 0x6A) // i32.add
+	write_byte(&b, 0x22); write_uleb32(&b, 1) // local.tee 1
+	// if u32(end) < u32(ea) -> overflow, use ea instead
+	write_byte(&b, 0x20); write_uleb32(&b, 0)
+	write_byte(&b, 0x49) // i32.lt_u
+	write_byte(&b, 0x04); write_byte(&b, 0x40)
+	write_byte(&b, 0x20); write_uleb32(&b, 0)
+	write_byte(&b, 0x21); write_uleb32(&b, 1)
+	write_byte(&b, 0x0B)
+	// if u32(end) > u32(global.get hwm_gidx) -> global.set hwm_gidx end
+	write_byte(&b, 0x20); write_uleb32(&b, 1)
+	write_byte(&b, 0x23); write_uleb32(&b, hwm_gidx)
+	write_byte(&b, 0x4B) // i32.gt_u
+	write_byte(&b, 0x04); write_byte(&b, 0x40)
+	write_byte(&b, 0x20); write_uleb32(&b, 1)
+	write_byte(&b, 0x24); write_uleb32(&b, hwm_gidx)
+	write_byte(&b, 0x0B)
+	write_byte(&b, 0x0B)
+	return b[:]
+}
+
+@(private="file")
+emit_track_hwm_range_fn :: proc(hwm_gidx: u32, allocator := context.allocator) -> []u8 {
+	// (addr: i32, len: i32) -> ()
+	b := make([dynamic]u8, 0, 56, allocator)
+	write_uleb32(&b, 1)
+	write_uleb32(&b, 1); write_byte(&b, 0x7F) // local 2 = end
+	// if len == 0 -> return
+	write_byte(&b, 0x20); write_uleb32(&b, 1)
+	write_byte(&b, 0x45) // i32.eqz
+	write_byte(&b, 0x04); write_byte(&b, 0x40)
+	write_byte(&b, 0x0F)
+	write_byte(&b, 0x0B)
+	// end = addr + len
+	write_byte(&b, 0x20); write_uleb32(&b, 0)
+	write_byte(&b, 0x20); write_uleb32(&b, 1)
+	write_byte(&b, 0x6A) // i32.add
+	write_byte(&b, 0x22); write_uleb32(&b, 2)
+	// if u32(end) >= u32(addr) && u32(end) > u32(hwm) -> hwm = end
+	write_byte(&b, 0x20); write_uleb32(&b, 0)
+	write_byte(&b, 0x4F) // i32.ge_u
+	write_byte(&b, 0x04); write_byte(&b, 0x40)
+	write_byte(&b, 0x20); write_uleb32(&b, 2)
+	write_byte(&b, 0x23); write_uleb32(&b, hwm_gidx)
+	write_byte(&b, 0x4B) // i32.gt_u
+	write_byte(&b, 0x04); write_byte(&b, 0x40)
+	write_byte(&b, 0x20); write_uleb32(&b, 2)
+	write_byte(&b, 0x24); write_uleb32(&b, hwm_gidx)
+	write_byte(&b, 0x0B)
+	write_byte(&b, 0x0B)
+	write_byte(&b, 0x0B)
+	return b[:]
+}
+
+@(private="file")
+emit_get_hwm_fn :: proc(hwm_gidx: u32, allocator := context.allocator) -> []u8 {
+	b := make([dynamic]u8, 0, 12, allocator)
+	write_byte(&b, 0x00)
+	write_byte(&b, 0x23); write_uleb32(&b, hwm_gidx)
+	write_byte(&b, 0x0B)
+	return b[:]
+}
+
+@(private="file")
+emit_mem_pages_fn :: proc(allocator := context.allocator) -> []u8 {
+	b := make([dynamic]u8, 0, 8, allocator)
+	write_byte(&b, 0x00)
+	write_byte(&b, 0x3F); write_byte(&b, 0x00) // memory.size 0
+	write_byte(&b, 0x0B)
+	return b[:]
 }
 
 instrument_module :: proc(
@@ -755,21 +861,26 @@ instrument_module :: proc(
 	ty_i32_void_raw    := []u8{0x60, 0x01, 0x7F, 0x00}             // (i32) -> ()
 	ty_i32i32_void_raw := []u8{0x60, 0x02, 0x7F, 0x7F, 0x00}       // (i32, i32) -> ()
 
+	do_trace_hwm := opts.trace_mem_hwm && (m.has_memory || m.n_memory_imports > 0)
+	report.mem_hwm_enabled = do_trace_hwm
+
 	ty_num_funcs := find_or_append_type(&new_types, ty_void_i32_raw)
 	ty_get_mask  := find_or_append_type(&new_types, ty_i32_i64_raw)
 	ty_reset     := find_or_append_type(&new_types, ty_void_void_raw)
 	ty_i32_void: u32 = 0
 	ty_i32i32_void: u32 = 0
-	if do_trace_data {
+	if do_trace_data || do_trace_hwm {
 		ty_i32_void = find_or_append_type(&new_types, ty_i32_void_raw)
 		ty_i32i32_void = find_or_append_type(&new_types, ty_i32i32_void_raw)
 	}
 
-	// Append mutable i64 globals: [func_masks..., data_masks..., block_masks...]
+	// Append mutable i64 globals: [func_masks..., data_masks..., block_masks...], plus optional i32 hwm global.
 	base_func_gidx := m.n_global_imports + u32(len(m.globals))
 	base_data_gidx := base_func_gidx + u32(n_words)
 	base_block_gidx := base_data_gidx + u32(data_n_words)
-	total_added_globals := n_words + data_n_words + block_n_words
+	total_added_i64_globals := n_words + data_n_words + block_n_words
+	hwm_gidx := base_func_gidx + u32(total_added_i64_globals)
+	total_added_globals := total_added_i64_globals + (1 if do_trace_hwm else 0)
 
 	new_globals := make([dynamic]Global_Def, len(m.globals) + total_added_globals)
 	defer delete(new_globals)
@@ -777,11 +888,20 @@ instrument_module :: proc(
 
 	i64_valtype := []u8{0x7E}
 	i64_zero_init := []u8{0x42, 0x00, 0x0B}
-	for w in 0 ..< total_added_globals {
+	for w in 0 ..< total_added_i64_globals {
 		new_globals[len(m.globals) + w] = Global_Def{
 			valtype   = i64_valtype,
 			mutable   = 1,
 			init_expr = i64_zero_init,
+		}
+	}
+	i32_valtype := []u8{0x7F}
+	i32_zero_init := []u8{0x41, 0x00, 0x0B}
+	if do_trace_hwm {
+		new_globals[len(m.globals) + total_added_i64_globals] = Global_Def{
+			valtype   = i32_valtype,
+			mutable   = 1,
+			init_expr = i32_zero_init,
 		}
 	}
 
@@ -810,11 +930,19 @@ instrument_module :: proc(
 	//     __wasmshake_block_min_arm
 	//     __wasmshake_get_block_mask
 	helper_base := m.n_func_imports + u32(n_defs)
-	fn_set_data_bit := helper_base + 3
-	fn_mark_data := helper_base + 4
-	fn_mark_data_range := helper_base + 5
-	fn_mark_data_cstr := helper_base + 6
-	fn_mark_data_slice := helper_base + 7
+	next_helper := helper_base + 3 // [0]=num_funcs, [1]=get_mask, [2]=reset
+	fn_track_hwm: u32 = 0
+	fn_track_hwm_range: u32 = 0
+	if do_trace_hwm {
+		fn_track_hwm = next_helper
+		fn_track_hwm_range = next_helper + 1
+		next_helper += 4 // track_hwm, track_hwm_range, get_hwm, mem_pages
+	}
+	fn_set_data_bit := next_helper
+	fn_mark_data := next_helper + 1
+	fn_mark_data_range := next_helper + 2
+	fn_mark_data_cstr := next_helper + 3
+	fn_mark_data_slice := next_helper + 4
 
 	// Pre-assign wrapper indices for JS func imports taking any i32 parameter.
 	imp_wrap_fidx := make([]u32, int(m.n_func_imports))
@@ -822,7 +950,7 @@ instrument_module :: proc(
 	imp_wrap_list := make([dynamic]u32)
 	defer delete(imp_wrap_list)
 	if do_trace_data {
-		next_wrap := helper_base + 13
+		next_wrap := next_helper + 10
 		for fi in 0 ..< int(m.n_func_imports) {
 			ft := m.types[m.imp_func_types[fi]]
 			ptags, perr := parse_param_tags(ft)
@@ -863,8 +991,8 @@ instrument_module :: proc(
 		word_gidx := base_func_gidx + u32(di / 64)
 		bit_mask := i64(u64(1) << u32(di % 64))
 
-		// Fast path when neither data tracing nor block sites apply to this function.
-		if !do_trace_data && len(sites) == 0 {
+		// Fast path when neither memory tracing nor block sites apply to this function.
+		if !do_trace_data && !do_trace_hwm && len(sites) == 0 {
 			buf := make([dynamic]u8, 0, len(orig_body) + 20)
 			write_bytes(&buf, orig_body[:expr_off])
 			write_byte(&buf, 0x23); write_uleb32(&buf, word_gidx)
@@ -876,12 +1004,12 @@ instrument_module :: proc(
 			continue
 		}
 
-		// Pre-scan memory ops if `do_trace_data` to allocate ONLY the scratch locals needed.
+		// Pre-scan memory ops if `do_trace_data || do_trace_hwm` to allocate ONLY the scratch locals needed.
 		need_addr, need_i32_a, need_i32_b := false, false, false
 		need_i64_a, need_i64_b := false, false
 		need_f32, need_f64, need_v128 := false, false, false
 
-		if do_trace_data {
+		if do_trace_data || do_trace_hwm {
 			sr := reader_init(expr)
 			for reader_remaining(&sr) > 0 {
 				ip := sr.pos
@@ -902,7 +1030,7 @@ instrument_module :: proc(
 					need_addr = true; need_f64 = true
 				case .Store_V128:
 					need_addr = true; need_v128 = true
-				case .Cmpxchg_I32, .Memory_Copy, .Memory_Init:
+				case .Cmpxchg_I32, .Memory_Copy, .Memory_Init, .Memory_Fill:
 					need_addr = true; need_i32_a = true; need_i32_b = true
 				case .Cmpxchg_I64:
 					need_addr = true; need_i64_a = true; need_i64_b = true
@@ -997,43 +1125,43 @@ instrument_module :: proc(
 				switch info.kind {
 				case .None:
 				case .Load:
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 				case .Store_I32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 				case .Store_I64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 				case .Store_F32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_f32)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_f32)
 				case .Store_F64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_f64)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_f64)
 				case .Store_V128:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_v128)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_v128)
 				case .Cmpxchg_I32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_b)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
 				case .Cmpxchg_I64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_b)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_b)
 				case .Wait32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, fn_mark_data)
+					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 				case .Memory_Copy:
@@ -1041,14 +1169,28 @@ instrument_module :: proc(
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a) // src
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_addr)  // dst
 					if info.copy_src_m0 {
-						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
-						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
-						write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+						if do_trace_data {
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+							write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+						}
+						if do_trace_hwm {
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+							write_byte(&buf, 0x10); write_uleb32(&buf, fn_track_hwm_range)
+						}
 					}
 					if info.copy_dst_m0 {
-						write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
-						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
-						write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+						if do_trace_data {
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+							write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+						}
+						if do_trace_hwm {
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+							write_byte(&buf, 0x10); write_uleb32(&buf, fn_track_hwm_range)
+						}
 					}
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
@@ -1057,9 +1199,28 @@ instrument_module :: proc(
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_b) // len
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a) // src_off
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_addr)  // dst
+					if do_trace_data {
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+						write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+					}
+					if do_trace_hwm {
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+						write_byte(&buf, 0x10); write_uleb32(&buf, fn_track_hwm_range)
+					}
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
-					write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
+				case .Memory_Fill:
+					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_b) // len
+					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a) // val
+					write_byte(&buf, 0x21); write_uleb32(&buf, l_addr)  // dst
+					if do_trace_hwm {
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
+						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
+						write_byte(&buf, 0x10); write_uleb32(&buf, fn_track_hwm_range)
+					}
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
@@ -1092,22 +1253,26 @@ instrument_module :: proc(
 	append(&new_func_types, ty_get_mask)
 	append(&new_codes, emit_get_mask_fn(base_func_gidx, n_words))
 
-	// Helper 2: __wasmshake_reset() -> () (resets func, data, AND block masks!)
+	// Helper 2: __wasmshake_reset() -> () (resets func, data, block masks, AND mem HWM!)
 	fn_reset_idx := m.n_func_imports + u32(len(new_func_types))
 	append(&new_func_types, ty_reset)
 	{
 		b := make([dynamic]u8, 0, max(total_added_globals * 6 + 4, 8))
 		write_byte(&b, 0x00)
-		for w in 0 ..< total_added_globals {
+		for w in 0 ..< total_added_i64_globals {
 			write_byte(&b, 0x42); write_sleb64(&b, 0)
 			write_byte(&b, 0x24); write_uleb32(&b, base_func_gidx + u32(w))
+		}
+		if do_trace_hwm {
+			write_byte(&b, 0x41); write_sleb32(&b, 0)
+			write_byte(&b, 0x24); write_uleb32(&b, hwm_gidx)
 		}
 		write_byte(&b, 0x0B)
 		append(&new_codes, b[:])
 	}
 
 	// Preserve existing exports (filtering any prior __wasmshake_* exports).
-	new_exports := make([dynamic]Export, 0, len(m.exports) + 12)
+	new_exports := make([dynamic]Export, 0, len(m.exports) + 16)
 	defer delete(new_exports)
 	for ex in m.exports {
 		if strings.has_prefix(ex.name, "__wasmshake_") {
@@ -1118,6 +1283,21 @@ instrument_module :: proc(
 	append(&new_exports, Export{name = "__wasmshake_num_funcs", kind = .Func, index = fn_num_funcs_idx})
 	append(&new_exports, Export{name = "__wasmshake_get_mask", kind = .Func, index = fn_get_mask_idx})
 	append(&new_exports, Export{name = "__wasmshake_reset", kind = .Func, index = fn_reset_idx})
+
+	if do_trace_hwm {
+		append(&new_func_types, ty_i32_void)
+		append(&new_codes, emit_track_hwm_fn(hwm_gidx))
+		append(&new_func_types, ty_i32i32_void)
+		append(&new_codes, emit_track_hwm_range_fn(hwm_gidx))
+		idx_hwm := m.n_func_imports + u32(len(new_func_types))
+		append(&new_func_types, ty_num_funcs)
+		append(&new_codes, emit_get_hwm_fn(hwm_gidx))
+		idx_pages := m.n_func_imports + u32(len(new_func_types))
+		append(&new_func_types, ty_num_funcs)
+		append(&new_codes, emit_mem_pages_fn())
+		append(&new_exports, Export{name = "__wasmshake_mem_hwm", kind = .Func, index = idx_hwm})
+		append(&new_exports, Export{name = "__wasmshake_mem_pages", kind = .Func, index = idx_pages})
+	}
 
 	if do_trace_data {
 		// [3] $__ws_set_data_bit
@@ -1426,6 +1606,17 @@ parse_profile_data :: proc(
 			p.min_block_arm = bma
 			p.block_hot_sites = bmask
 			p.block_hot_count = bcnt
+		}
+	}
+
+	// Optional v0.7.0 `mem_hwm` subobject.
+	if hobj, ok := find_json_subobject(src, `"mem_hwm"`); ok {
+		maddr, ok1 := parse_json_int_field(hobj, `"max_addr"`)
+		mpages, _ := parse_json_int_field(hobj, `"mem_pages"`)
+		if ok1 {
+			p.has_mem_hwm = true
+			p.mem_hwm_max_addr = u32(maddr)
+			p.mem_hwm_pages = u32(mpages)
 		}
 	}
 

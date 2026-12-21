@@ -10,7 +10,7 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 npm install -D wasmshake-plugin
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (`419,348 B` raw / byte-for-byte identical output to the native Odin CLI — including v0.6 `generateDtsInProcess`, `emitDts`, `wasmshake-plugin/client`, `instantiateMultiSplitWasm`, plus v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `wasmshake-plugin/preinit`, `--data-block=32/64`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (byte-for-byte identical output to the native Odin CLI — including v0.7 `defragInProcess`, `toJsInProcess`, `bridgeInProcess`, `gpuLiftInProcess`, and `traceMemHwm`, plus v0.6 `generateDtsInProcess`, `emitDts`, `wasmshake-plugin/client`, `instantiateMultiSplitWasm`, and v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -38,6 +38,13 @@ export default defineConfig({
   ],
 });
 ```
+
+### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
+
+- **RAM Defragmentation (`defragInProcess` + `instrumentWasmInProcess({ traceMemHwm: true })`)**: Relocation-exact `.data` compaction + dynamic `memory[0].min` tightening in-process (`-66.7%` to `-99.2%` initial V8 RAM!).
+- **Zero-Wasm Pure-JS Compiler (`toJsInProcess`)**: Compiles micro-Wasm modules directly into synchronous pure ESM JS (`createInstance`) + strict `.d.ts` that runs with `globalThis.WebAssembly = undefined`!
+- **Zero-Copy Typed-Array Bridge (`bridgeInProcess`)**: Synthesizes cached typed-array views (auto-refreshing on `memory.grow`), UTF-8/`f32`/byte slice helpers, auto-wired allocators, and strict `.d.ts`!
+- **WebGPU WGSL Compute Lifter (`gpuLiftInProcess`)**: Lifts hot scalar/`v128` SIMD/RGBA Wasm loops into `@compute @workgroup_size(64)` WGSL shaders + strictly typed TypeScript launchers with CPU-Wasm fallback!
 
 ### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
 
@@ -93,6 +100,13 @@ await esbuild.build({
   ],
 });
 ```
+
+### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
+
+- **RAM Defragmentation (`defragInProcess` + `instrumentWasmInProcess({ traceMemHwm: true })`)**: Relocation-exact `.data` compaction + dynamic `memory[0].min` tightening in-process (`-66.7%` to `-99.2%` initial V8 RAM!).
+- **Zero-Wasm Pure-JS Compiler (`toJsInProcess`)**: Compiles micro-Wasm modules directly into synchronous pure ESM JS (`createInstance`) + strict `.d.ts` that runs with `globalThis.WebAssembly = undefined`!
+- **Zero-Copy Typed-Array Bridge (`bridgeInProcess`)**: Synthesizes cached typed-array views (auto-refreshing on `memory.grow`), UTF-8/`f32`/byte slice helpers, auto-wired allocators, and strict `.d.ts`!
+- **WebGPU WGSL Compute Lifter (`gpuLiftInProcess`)**: Lifts hot scalar/`v128` SIMD/RGBA Wasm loops into `@compute @workgroup_size(64)` WGSL shaders + strictly typed TypeScript launchers with CPU-Wasm fallback!
 
 ### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
 

@@ -33,6 +33,15 @@ PREINIT_FLAG_DROP_START    :: u32(1 << 0)
 
 INST_FLAG_TRACE_DATA       :: u32(1 << 0)
 INST_FLAG_TRACE_BLOCKS     :: u32(1 << 1)
+INST_FLAG_TRACE_MEM_HWM    :: u32(1 << 2)
+
+DEFRAG_FLAG_RELOCS         :: u32(1 << 0)
+DEFRAG_FLAG_SHRINK_AUTO    :: u32(1 << 1)
+DEFRAG_FLAG_PRUNE_SIG      :: u32(1 << 2)
+DEFRAG_FLAG_CLOSED_TABLES  :: u32(1 << 3)
+DEFRAG_FLAG_TRIM_ZEROS     :: u32(1 << 4)
+DEFRAG_FLAG_OPT            :: u32(1 << 5)
+DEFRAG_FLAG_STRIP_CUSTOM   :: u32(1 << 6)
 
 g_in_buf:   []u8
 g_exp_buf:  []u8
@@ -365,6 +374,7 @@ ws_instrument_ex :: proc "c" (in_len: i32, inst_flags: u32, data_block_size: i32
 		trace_blocks    = (inst_flags & INST_FLAG_TRACE_BLOCKS) != 0,
 		min_block_func  = int(min_block_func),
 		min_block_arm   = int(min_block_arm),
+		trace_mem_hwm   = (inst_flags & INST_FLAG_TRACE_MEM_HWM) != 0,
 	}
 	out_bytes, rep, ierr := wasm.instrument_module(&m, iopts)
 	if ierr != .None { return -i32(ierr) - 100 }
@@ -382,6 +392,7 @@ ws_instrument_ex :: proc "c" (in_len: i32, inst_flags: u32, data_block_size: i32
 	append_kv_int(&g_rep_buf, "dataMaskWords", rep.data_mask_words)
 	append_kv_int(&g_rep_buf, "blockSites", rep.block_sites)
 	append_kv_int(&g_rep_buf, "blockMaskWords", rep.block_mask_words)
+	append_kv_bool(&g_rep_buf, "memHwmEnabled", rep.mem_hwm_enabled)
 	append(&g_rep_buf, '}')
 	return 0
 }
@@ -644,5 +655,192 @@ ws_dts :: proc "c" (in_len: i32, mod_name_len: i32, manifest_len: i32) -> i32 {
 	dts_str, derr := wasm.generate_dts(&m, opts)
 	if derr != .None { return -i32(derr) - 100 }
 	g_out_buf = transmute([]u8)dts_str
+	return 0
+}
+
+@(export)
+ws_defrag :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, shrink_pages: i32, stack_size: i32, flags: u32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	exports_list := make([dynamic]string)
+	defer delete(exports_list)
+	if exports_len > 0 && int(exports_len) <= len(g_exp_buf) {
+		raw := string(g_exp_buf[:int(exports_len)])
+		for part in strings.split_iterator(&raw, ",") {
+			t := strings.trim_space(part)
+			if len(t) > 0 { append(&exports_list, t) }
+		}
+	}
+
+	opts := wasm.Defrag_Options{
+		defrag_relocs         = (flags & DEFRAG_FLAG_RELOCS) != 0,
+		shrink_memory_min     = int(shrink_pages) if shrink_pages > 0 else (0 if (flags & DEFRAG_FLAG_SHRINK_AUTO) != 0 else -1),
+		stack_size            = int(stack_size),
+		exports               = exports_list[:],
+		prune_indirect_by_sig = (flags & DEFRAG_FLAG_PRUNE_SIG) != 0,
+		closed_tables         = (flags & DEFRAG_FLAG_CLOSED_TABLES) != 0,
+		trim_data_zeros       = (flags & DEFRAG_FLAG_TRIM_ZEROS) != 0,
+		opt                   = (flags & DEFRAG_FLAG_OPT) != 0,
+		strip_custom          = (flags & DEFRAG_FLAG_STRIP_CUSTOM) != 0,
+	}
+
+	prof: wasm.Profile_Data
+	defer wasm.profile_data_destroy(&prof)
+	if profile_len > 0 && int(profile_len) <= len(g_prof_buf) {
+		pserr: wasm.Error
+		prof, pserr = wasm.parse_profile_data(g_prof_buf[:int(profile_len)], len(m.codes))
+		if pserr != .None { return -i32(pserr) - 50 }
+		if prof.has_mem_hwm {
+			opts.has_profile = true
+			opts.profile_mem_hwm = prof.mem_hwm_max_addr
+		}
+	}
+
+	out_bytes, rep, derr := wasm.defrag_module(&m, opts)
+	if derr != .None { return -i32(derr) - 100 }
+	g_out_buf = out_bytes
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outBytes", rep.out_bytes)
+	append_kv_int(&g_rep_buf, "origMemMin", int(rep.orig_mem_min))
+	append_kv_int(&g_rep_buf, "outMemMin", int(rep.out_mem_min))
+	append_kv_int(&g_rep_buf, "origMemBytes", int(rep.orig_mem_bytes))
+	append_kv_int(&g_rep_buf, "outMemBytes", int(rep.out_mem_bytes))
+	append_kv_int(&g_rep_buf, "origDataSpan", int(rep.orig_data_span))
+	append_kv_int(&g_rep_buf, "outDataSpan", int(rep.out_data_span))
+	append_kv_int(&g_rep_buf, "liveDataSyms", rep.live_data_syms)
+	append_kv_int(&g_rep_buf, "deadDataSyms", rep.dead_data_syms)
+	append_kv_int(&g_rep_buf, "clustersPacked", rep.clusters_packed)
+	append_kv_int(&g_rep_buf, "codeRelocsFixed", rep.code_relocs_fixed)
+	append_kv_int(&g_rep_buf, "dataRelocsFixed", rep.data_relocs_fixed)
+	append_kv_int(&g_rep_buf, "globalRelocsFixed", rep.global_relocs_fixed)
+	append_kv_int(&g_rep_buf, "globalsUpdated", rep.globals_updated)
+	append_kv_bool(&g_rep_buf, "relocsDefragged", rep.relocs_defragged)
+	append_kv_bool(&g_rep_buf, "memMinShrunk", rep.mem_min_shrunk)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_to_js :: proc "c" (in_len: i32, tight_memory: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	if len(g_sec_buf) > 0 { delete(g_sec_buf); g_sec_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	js_str, rep, cerr := wasm.compile_module_to_js(&m, wasm.To_Js_Options{tight_memory = tight_memory != 0})
+	defer wasm.to_js_report_destroy(&rep)
+	if cerr != .None { return -i32(cerr) - 100 }
+	g_out_buf = transmute([]u8)js_str
+
+	dts_str, derr := wasm.generate_to_js_dts(&m)
+	if derr == .None {
+		g_sec_buf = transmute([]u8)dts_str
+	}
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outJsBytes", rep.out_js_bytes)
+	append_kv_int(&g_rep_buf, "outDtsBytes", len(g_sec_buf))
+	append_kv_int(&g_rep_buf, "funcCount", rep.func_count)
+	append_kv_int(&g_rep_buf, "importCount", rep.import_count)
+	append_kv_int(&g_rep_buf, "exportCount", rep.export_count)
+	append_kv_int(&g_rep_buf, "wasmMinBytes", int(rep.wasm_min_bytes))
+	append_kv_int(&g_rep_buf, "jsInitialBytes", int(rep.js_initial_bytes))
+	append_kv_bool(&g_rep_buf, "usesMemPages", rep.uses_mem_pages)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_bridge :: proc "c" (in_len: i32, wasm_path_len: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	if len(g_sec_buf) > 0 { delete(g_sec_buf); g_sec_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	wpath := ""
+	if wasm_path_len > 0 && int(wasm_path_len) <= len(g_exp_buf) {
+		wpath = string(g_exp_buf[:int(wasm_path_len)])
+	}
+
+	mjs_str, dts_str, rep, berr := wasm.generate_bridge(&m, wasm.Bridge_Options{wasm_path = wpath})
+	if berr != .None { return -i32(berr) - 100 }
+	g_out_buf = transmute([]u8)mjs_str
+	g_sec_buf = transmute([]u8)dts_str
+
+	append(&g_rep_buf, '{')
+	append_kv_int(&g_rep_buf, "origBytes", rep.orig_bytes, true)
+	append_kv_int(&g_rep_buf, "outMjsBytes", rep.out_mjs_bytes)
+	append_kv_int(&g_rep_buf, "outDtsBytes", rep.out_dts_bytes)
+	append_kv_bool(&g_rep_buf, "hasMemory", rep.has_memory)
+	append_str(&g_rep_buf, `,"memoryExport":`); append_json_str(&g_rep_buf, rep.memory_export)
+	append_str(&g_rep_buf, `,"allocExport":`); append_json_str(&g_rep_buf, rep.alloc_export)
+	append_str(&g_rep_buf, `,"freeExport":`); append_json_str(&g_rep_buf, rep.free_export)
+	append_kv_int(&g_rep_buf, "ptrExports", rep.ptr_exports)
+	append_kv_int(&g_rep_buf, "funcPassthroughs", rep.func_passthroughs)
+	append(&g_rep_buf, '}')
+	return 0
+}
+
+@(export)
+ws_gpu_lift :: proc "c" (in_len: i32, func_name_len: i32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	if len(g_out_buf) > 0 { delete(g_out_buf); g_out_buf = nil }
+	if len(g_sec_buf) > 0 { delete(g_sec_buf); g_sec_buf = nil }
+	clear(&g_rep_buf)
+	if in_len <= 0 || int(in_len) > len(g_in_buf) { return -1 }
+	if func_name_len <= 0 || int(func_name_len) > len(g_exp_buf) { return -2 }
+
+	m, perr := wasm.parse_module(g_in_buf[:int(in_len)])
+	if perr != .None { return -i32(perr) - 10 }
+	defer wasm.module_destroy(&m)
+
+	fname := string(g_exp_buf[:int(func_name_len)])
+	wgsl_str, ts_str, rep, lerr := wasm.lift_func_to_wgsl(&m, fname)
+	defer wasm.gpu_lift_report_destroy(&rep)
+	if lerr != .None { return -i32(lerr) - 100 }
+	g_out_buf = transmute([]u8)wgsl_str
+	g_sec_buf = transmute([]u8)ts_str
+
+	append(&g_rep_buf, '{')
+	append_str(&g_rep_buf, `"funcName":`); append_json_str(&g_rep_buf, rep.func_name)
+	append_kv_int(&g_rep_buf, "funcIdx", int(rep.func_idx))
+	append_kv_bool(&g_rep_buf, "isSimd", rep.is_simd)
+	append_kv_int(&g_rep_buf, "elemStride", int(rep.elem_stride))
+	append_kv_int(&g_rep_buf, "workgroupSize", rep.workgroup_size)
+	append_kv_int(&g_rep_buf, "bufferCount", rep.buffer_count)
+	append_kv_int(&g_rep_buf, "uniformCount", rep.uniform_count)
+	append_kv_int(&g_rep_buf, "lenParamIdx", rep.len_param_idx)
+	append_kv_int(&g_rep_buf, "lenDivFactor", int(rep.len_div_factor))
+	append_kv_int(&g_rep_buf, "outWgslBytes", rep.out_wgsl_bytes)
+	append_kv_int(&g_rep_buf, "outTsBytes", rep.out_ts_bytes)
+	append(&g_rep_buf, '}')
 	return 0
 }

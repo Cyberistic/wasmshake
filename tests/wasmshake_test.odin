@@ -2030,3 +2030,260 @@ test_v06_fuse_multi_memory_and_table :: proc(t: ^testing.T) {
 		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
 	}
 }
+
+@(test)
+test_v07_defrag_shrink_memory_min_and_hwm_instrument :: proc(t: ^testing.T) {
+	// Module with bloated initial memory (min=64 pages = 4 MiB, max=1024 growable) and tiny active data at 1024..1032.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0)
+	// func(addr: i32) -> i32 { return i32.load(addr) }
+	append(&m.codes, []u8{0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x0B})
+	m.has_memory = true
+	// 1 memory, flags=1 (has max), min=64 (0x40), max=1024 (0x80 0x08)
+	m.memory_raw = []u8{0x01, 0x01, 0x40, 0x80, 0x08}
+	append(&m.datas, wasm.Data_Segment{
+		flags       = 0,
+		offset_expr = []u8{0x41, 0x80, 0x08, 0x0B}, // i32.const 1024
+		bytes       = []u8{1, 2, 3, 4, 5, 6, 7, 8},
+	})
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "load_i32", kind = .Func, index = 0},
+	)
+
+	// 1. Instrument with --trace-mem-hwm
+	inst_bytes, irep, ierr := wasm.instrument_module(&m, wasm.Instrument_Options{trace_mem_hwm = true})
+	testing.expect_value(t, ierr, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect(t, irep.mem_hwm_enabled, "expected mem_hwm_enabled=true")
+
+	im, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&im)
+	has_hwm_exp := false
+	has_pages_exp := false
+	for ex in im.exports {
+		if ex.name == "__wasmshake_mem_hwm" { has_hwm_exp = true }
+		if ex.name == "__wasmshake_mem_pages" { has_pages_exp = true }
+	}
+	testing.expect(t, has_hwm_exp && has_pages_exp, "expected __wasmshake_mem_hwm and __wasmshake_mem_pages exports")
+	for body in im.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	// 2. Parse profile with mem_hwm (max_addr = 80000 -> 2 pages!) and defrag with shrink_memory_min = 0 (auto)
+	prof_json := `{"definedFuncs":1,"executed_funcs":[0],"mem_hwm":{"max_addr":80000,"mem_pages":64}}`
+	pd, pderr := wasm.parse_profile_data(transmute([]u8)prof_json, 1)
+	testing.expect_value(t, pderr, wasm.Error.None)
+	defer wasm.profile_data_destroy(&pd)
+	testing.expect(t, pd.has_mem_hwm, "expected has_mem_hwm=true")
+	testing.expect_value(t, pd.mem_hwm_max_addr, u32(80000))
+
+	out_bytes, drep, derr := wasm.defrag_module(&m, wasm.Defrag_Options{
+		shrink_memory_min = 0,
+		has_profile       = true,
+		profile_mem_hwm   = pd.mem_hwm_max_addr,
+	})
+	testing.expect_value(t, derr, wasm.Error.None)
+	defer delete(out_bytes)
+	testing.expect(t, drep.mem_min_shrunk, "expected mem_min_shrunk=true")
+	testing.expect_value(t, drep.orig_mem_min, u64(64))
+	testing.expect_value(t, drep.out_mem_min, u64(2))
+
+	om, operr := wasm.parse_module(out_bytes)
+	testing.expect_value(t, operr, wasm.Error.None)
+	defer wasm.module_destroy(&om)
+	mr := wasm.reader_init(om.memory_raw)
+	cnt, _ := wasm.read_uleb32(&mr)
+	testing.expect_value(t, cnt, u32(1))
+	fl, mn, mx, hm, lerr := wasm.read_limits(&mr)
+	testing.expect_value(t, lerr, wasm.Error.None)
+	testing.expect_value(t, fl, u8(1))
+	testing.expect_value(t, mn, u64(2))
+	testing.expect(t, hm && mx == 1024, "expected max=1024 preserved for growability")
+}
+
+@(test)
+test_v07_to_js_compile_and_fail_closed :: proc(t: ^testing.T) {
+	// Valid MVP module with i32 loop + f32 arithmetic + memory + active data.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x02, 0x7F, 0x7D, 0x01, 0x7D}, params = []u8{0x7F, 0x7D}, results = []u8{0x7D}})
+	append(&m.func_types, 0)
+	// (n: i32, x: f32) -> f32: returns x * f32(n) + f32.load(0)
+	append(&m.codes, []u8{
+		0x00,
+		0x20, 0x01,       // local.get 1 (x)
+		0x20, 0x00,       // local.get 0 (n)
+		0xB2,             // f32.convert_i32_s
+		0x94,             // f32.mul
+		0x41, 0x00,       // i32.const 0
+		0x2A, 0x02, 0x00, // f32.load align=2 off=0
+		0x92,             // f32.add
+		0x0B,
+	})
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01} // min=1 page (64 KB)
+	append(&m.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x00, 0x0B}, bytes = []u8{0x00, 0x00, 0x80, 0x3F}}) // 1.0f
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "scale_add", kind = .Func, index = 0},
+	)
+
+	js_str, rep, err := wasm.compile_module_to_js(&m)
+	defer wasm.to_js_report_destroy(&rep)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(js_str)
+	testing.expect(t, rep.js_initial_bytes < 65536, "expected zero-page tight ArrayBuffer < 64 KB")
+	testing.expect(t, strings.contains(js_str, "export function createInstance"), "expected createInstance export")
+	testing.expect(t, !strings.contains(js_str, "WebAssembly."), "pure-JS output must never call WebAssembly API")
+
+	dts_str, derr := wasm.generate_to_js_dts(&m)
+	testing.expect_value(t, derr, wasm.Error.None)
+	defer delete(dts_str)
+	testing.expect(t, strings.contains(dts_str, "export interface SyncMemory"), "expected SyncMemory in to-js dts")
+	testing.expect(t, strings.contains(dts_str, "export function createInstance"), "expected createInstance in to-js dts")
+
+	// Fail-closed test: module using v128 SIMD opcode (0xFD) must cleanly error!
+	ms: wasm.Module
+	defer wasm.module_destroy(&ms)
+	append(&ms.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&ms.func_types, 0)
+	append(&ms.codes, []u8{0x00, 0x41, 0x00, 0xFD, 0x00, 0x04, 0x00, 0x1A, 0x0B}) // v128.load; drop
+	append(&ms.exports, wasm.Export{name = "simd_fn", kind = .Func, index = 0})
+	_, srep, serr := wasm.compile_module_to_js(&ms)
+	defer wasm.to_js_report_destroy(&srep)
+	testing.expect_value(t, serr, wasm.Error.Unsupported_Opcode)
+	testing.expect(t, len(srep.error_msg) > 0, "expected descriptive fail-closed error message")
+}
+
+@(test)
+test_v07_bridge_allocator_and_views :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}}, // (i32)->i32
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x00}, params = []u8{0x7F}},                              // (i32)->()
+		wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}},                             // ()->i32
+	)
+	append(&m.func_types, 0, 1, 2)
+	append(&m.codes,
+		[]u8{0x00, 0x20, 0x00, 0x0B},
+		[]u8{0x00, 0x0B},
+		[]u8{0x00, 0x41, 0x10, 0x0B},
+	)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "malloc", kind = .Func, index = 0},
+		wasm.Export{name = "free", kind = .Func, index = 1},
+		wasm.Export{name = "in_ptr", kind = .Func, index = 2},
+	)
+
+	mjs, dts, rep, err := wasm.generate_bridge(&m, wasm.Bridge_Options{wasm_path = "./mod.wasm"})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(mjs)
+	defer delete(dts)
+
+	testing.expect(t, rep.has_memory, "expected has_memory=true")
+	testing.expect_value(t, rep.alloc_export, "malloc")
+	testing.expect_value(t, rep.free_export, "free")
+	testing.expect_value(t, rep.ptr_exports, 1)
+	testing.expect(t, strings.contains(mjs, "if (b !== _buf)"), "expected detached-buffer refresh guard")
+	testing.expect(t, strings.contains(mjs, "function allocUtf8"), "expected auto-wired allocUtf8")
+	testing.expect(t, strings.contains(dts, "export interface WasmBridge"), "expected WasmBridge interface")
+}
+
+@(test)
+test_v07_gpu_lift_scalar_simd_rgba_and_fail_closed :: proc(t: ^testing.T) {
+	// 1. Scalar f32 ReLU kernel: relu(in_ptr, out_ptr, n)
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x00}, params = []u8{0x7F, 0x7F, 0x7F}}, // 0: (i32,i32,i32)->()
+		wasm.Func_Type{raw = []u8{0x60, 0x05, 0x7F, 0x7F, 0x7F, 0x7F, 0x7D, 0x00}, params = []u8{0x7F, 0x7F, 0x7F, 0x7F, 0x7D}}, // 1: saxpy
+		wasm.Func_Type{raw = []u8{0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F}, params = []u8{0x7F, 0x7F}, results = []u8{0x7F}}, // 2: sum (non-liftable)
+	)
+	// func 0: relu(in_ptr=0, out_ptr=1, n=2), local 3=i
+	relu_body := []u8{
+		0x01, 0x01, 0x7F, // 1 i32 local (3: i)
+		0x03, 0x40,       // loop
+		  0x20, 0x01, 0x20, 0x03, 0x41, 0x02, 0x74, 0x6A, // out_ptr + (i << 2)
+		  0x20, 0x00, 0x20, 0x03, 0x41, 0x02, 0x74, 0x6A, // in_ptr + (i << 2)
+		  0x2A, 0x02, 0x00,                               // f32.load
+		  0x43, 0x00, 0x00, 0x00, 0x00,                   // f32.const 0.0
+		  0x97,                                           // f32.max
+		  0x38, 0x02, 0x00,                               // f32.store
+		  0x20, 0x03, 0x41, 0x01, 0x6A, 0x22, 0x03,       // i = i + 1
+		  0x20, 0x02, 0x48, 0x0D, 0x00,                   // br_if 0 (i < n)
+		0x0B,
+		0x0B,
+	}
+	// func 1: simd_saxpy(x=0, y=1, out=2, n=3, alpha=4), local 5=i (step 4, addr = ptr + (i<<2))
+	saxpy_body := []u8{
+		0x01, 0x01, 0x7F,
+		0x03, 0x40,
+		  0x20, 0x02, 0x20, 0x05, 0x41, 0x02, 0x74, 0x6A, // out + (i<<2)
+		  0x20, 0x00, 0x20, 0x05, 0x41, 0x02, 0x74, 0x6A, // x + (i<<2)
+		  0xFD, 0x00, 0x04, 0x00,                         // v128.load
+		  0x20, 0x04, 0xFD, 0x13,                         // f32x4.splat(alpha)
+		  0xFD, 0xE6, 0x01,                               // f32x4.mul (0xE6 = 230 -> ULEB: 0xE6 0x01)
+		  0x20, 0x01, 0x20, 0x05, 0x41, 0x02, 0x74, 0x6A, // y + (i<<2)
+		  0xFD, 0x00, 0x04, 0x00,                         // v128.load
+		  0xFD, 0xE4, 0x01,                               // f32x4.add (0xE4 = 228 -> ULEB: 0xE4 0x01)
+		  0xFD, 0x0B, 0x04, 0x00,                         // v128.store
+		  0x20, 0x05, 0x41, 0x04, 0x6A, 0x22, 0x05,       // i += 4
+		  0x20, 0x03, 0x48, 0x0D, 0x00,                   // br_if 0 (i < n)
+		0x0B,
+		0x0B,
+	}
+	// func 2: non-liftable reduction loop (loop-carried dependency on local 3 = sum!)
+	sum_body := []u8{
+		0x01, 0x02, 0x7F, // local 2=i, local 3=sum
+		0x03, 0x40,
+		  0x20, 0x03,
+		  0x20, 0x00, 0x20, 0x02, 0x41, 0x02, 0x74, 0x6A, 0x28, 0x02, 0x00,
+		  0x6A, 0x21, 0x03, // sum = sum + a[i]
+		  0x20, 0x02, 0x41, 0x01, 0x6A, 0x22, 0x02,
+		  0x20, 0x01, 0x48, 0x0D, 0x00,
+		0x0B,
+		0x20, 0x03,
+		0x0B,
+	}
+	append(&m.func_types, 0, 1, 2)
+	append(&m.codes, relu_body, saxpy_body, sum_body)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	append(&m.exports,
+		wasm.Export{name = "relu", kind = .Func, index = 0},
+		wasm.Export{name = "saxpy", kind = .Func, index = 1},
+		wasm.Export{name = "sum_reduce", kind = .Func, index = 2},
+	)
+
+	wgsl1, ts1, r1, e1 := wasm.lift_func_to_wgsl(&m, "relu")
+	defer wasm.gpu_lift_report_destroy(&r1)
+	testing.expect_value(t, e1, wasm.Error.None)
+	defer delete(wgsl1)
+	defer delete(ts1)
+	testing.expect(t, !r1.is_simd && r1.buffer_count == 2 && r1.elem_stride == 4, "expected 2 scalar f32 buffers for relu")
+	testing.expect(t, strings.contains(wgsl1, "@compute @workgroup_size(64)"), "expected @compute @workgroup_size(64)")
+	testing.expect(t, strings.contains(wgsl1, "max("), "expected max() in relu WGSL")
+
+	wgsl2, ts2, r2, e2 := wasm.lift_func_to_wgsl(&m, "saxpy")
+	defer wasm.gpu_lift_report_destroy(&r2)
+	testing.expect_value(t, e2, wasm.Error.None)
+	defer delete(wgsl2)
+	defer delete(ts2)
+	testing.expect(t, r2.is_simd && r2.buffer_count == 3 && r2.uniform_count == 1 && r2.len_div_factor == 4, "expected SIMD vec4 saxpy")
+	testing.expect(t, strings.contains(wgsl2, "array<vec4<f32>>"), "expected array<vec4<f32>> in SIMD WGSL")
+
+	_, _, r3, e3 := wasm.lift_func_to_wgsl(&m, "sum_reduce")
+	defer wasm.gpu_lift_report_destroy(&r3)
+	testing.expect_value(t, e3, wasm.Error.Unsupported_Opcode)
+	testing.expect(t, strings.contains(r3.error_msg, "loop-carried"), "expected loop-carried fail-closed diagnostic")
+}

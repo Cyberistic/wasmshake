@@ -1,6 +1,6 @@
 {
   "name": "wasmshake-plugin",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Post-AST-tree-shaking WebAssembly tree-shaker plugin (with bundled zero-install wasmshake.wasm) for Vite, Rollup, Rolldown, and esbuild",
   "license": "MIT",
   "type": "module",
