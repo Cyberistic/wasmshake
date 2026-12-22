@@ -10,14 +10,15 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "DARKROOM // EDGE — WasmShake Masonry Grid (TanStack + Effect)" },
+      { title: "WasmShake — Boba Taro Edge Image Masonry (TanStack + Effect + Cloudflare)" },
     ],
     links: [
+      { rel: "icon", type: "image/svg+xml", href: "/wasmshake-taro.svg" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=IBM+Plex+Mono:wght@500;600&display=swap",
       },
       { rel: "stylesheet", href: appCss },
     ],

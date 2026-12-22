@@ -1,14 +1,16 @@
 @import "tailwindcss";
 
 :root {
-  --bg-obsidian: #0c0b0a;
-  --bg-plate: #141210;
-  --ink-silver: #f2ede4;
-  --ink-muted: #9b9387;
-  --border-hair: rgba(242, 237, 228, 0.12);
-  --safelight: #f05a28;
-  --safelight-soft: rgba(240, 90, 40, 0.16);
-  --emerald-hit: #4ade80;
+  --bg-cream: #fff7eb;
+  --bg-card: #ffffff;
+  --ink: #121212;
+  --ink-soft: #4a453f;
+  --taro: #c9a7f5;
+  --taro-light: #efe5fd;
+  --matcha: #a8e6a3;
+  --butter: #ffe169;
+  --coral: #ff8fab;
+  --sky: #9bd6ff;
 }
 
 * {
@@ -18,36 +20,49 @@
 html,
 body {
   margin: 0;
-  background: var(--bg-obsidian);
-  color: var(--ink-silver);
-  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-cream);
+  background-image: radial-gradient(rgba(18, 18, 18, 0.14) 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+  color: var(--ink);
+  font-family: "Bricolage Grotesque", -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
-}
-
-/* Subtle photographic grain overlay */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 40;
-  opacity: 0.035;
-  background-image: radial-gradient(rgba(242, 237, 228, 0.7) 0.5px, transparent 0.5px);
-  background-size: 4px 4px;
-}
-
-.font-editorial {
-  font-family: "Instrument Serif", Georgia, serif;
 }
 
 .font-mono-tech {
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
-/* Responsive CSS Masonry columns with zero item fragmentation */
+/* Signature Gleam / Gumroad Cute Neubrutalism surfaces */
+.nb-box {
+  border: 2.5px solid var(--ink);
+  box-shadow: 5px 5px 0 var(--ink);
+}
+
+.nb-box-sm {
+  border: 2px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.nb-btn {
+  border: 2px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+  transition: transform 90ms ease, box-shadow 90ms ease, background-color 120ms ease;
+}
+
+.nb-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+
+.nb-btn:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+/* Responsive CSS Masonry grid */
 .masonry-grid {
   column-count: 1;
-  column-gap: 1.25rem;
+  column-gap: 1.35rem;
 }
 
 @media (min-width: 640px) {
@@ -70,17 +85,17 @@ body::before {
 
 .masonry-card {
   break-inside: avoid;
-  margin-bottom: 1.25rem;
-  animation: frameReveal 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  margin-bottom: 1.35rem;
+  animation: popIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes frameReveal {
+@keyframes popIn {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(10px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }

@@ -28,15 +28,24 @@ interface BatchTelemetry {
   readonly cfHits: number;
   readonly total: number;
   readonly totalBytes: number;
-  readonly runId: number;
 }
+
+const ACCENT_BG = [
+  "bg-[#C9A7F5]",
+  "bg-[#A8E6A3]",
+  "bg-[#FFE169]",
+  "bg-[#FF8FAB]",
+  "bg-[#9BD6FF]",
+] as const;
 
 function MasonryGalleryPage() {
   const queryClient = useQueryClient();
   const [engine, setEngine] = useState<EngineMode>("tanstack");
   const [format, setFormat] = useState<ImageFormat>("auto");
   const [useThumbhash, setUseThumbhash] = useState(true);
-  const [loadedMap, setLoadedMap] = useState<Record<string, { src: string; thumbhash?: string | null }>>({});
+  const [loadedMap, setLoadedMap] = useState<
+    Record<string, { src: string; thumbhash?: string | null }>
+  >({});
   const [batchStats, setBatchStats] = useState<BatchTelemetry | null>(null);
   const [probing, setProbing] = useState(false);
 
@@ -45,7 +54,6 @@ function MasonryGalleryPage() {
     const t0 = performance.now();
     try {
       if (engine === "tanstack") {
-        // Invalidate local Query cache so we measure real Cloudflare CDN edge hits!
         await queryClient.invalidateQueries({ queryKey: ["wasmshake-image-meta"] });
         const settled = await prefetchImageBatch(
           queryClient,
@@ -58,7 +66,17 @@ function MasonryGalleryPage() {
           })),
         );
         const metas = settled
-          .filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof prefetchImageBatch>>[number] extends PromiseSettledResult<infer T> ? T : never> => r.status === "fulfilled")
+          .filter(
+            (
+              r,
+            ): r is PromiseFulfilledResult<
+              Awaited<ReturnType<typeof prefetchImageBatch>>[number] extends PromiseSettledResult<
+                infer T
+              >
+                ? T
+                : never
+            > => r.status === "fulfilled",
+          )
           .map((r) => r.value);
         setBatchStats({
           engine: "tanstack",
@@ -67,10 +85,8 @@ function MasonryGalleryPage() {
           cfHits: metas.filter((m) => m.cfCacheStatus === "HIT").length,
           total: MASONRY_PHOTOS.length,
           totalBytes: metas.reduce((acc, m) => acc + m.bytes, 0),
-          runId: Date.now(),
         });
       } else {
-        // Fresh Effect Layer (no local memo) so we measure real Cloudflare CDN edge hits!
         const freshLayer = makeImageTransformerLayer({
           cdnUrl: EDGE_CDN_URL,
           defaultConcurrency: 6,
@@ -91,7 +107,6 @@ function MasonryGalleryPage() {
           cfHits: metas.filter((m) => m.cfCacheStatus === "HIT").length,
           total: MASONRY_PHOTOS.length,
           totalBytes: metas.reduce((acc, m) => acc + m.bytes, 0),
-          runId: Date.now(),
         });
       }
     } finally {
@@ -103,73 +118,122 @@ function MasonryGalleryPage() {
 
   return (
     <div className="min-h-screen px-4 py-8 sm:px-8 lg:px-12">
-      {/* Archival Contact-Sheet Masthead */}
-      <header className="mx-auto max-w-[1440px] border-b border-[var(--border-hair)] pb-8">
-        <div className="flex flex-wrap items-baseline justify-between gap-4">
-          <div>
-            <p className="font-mono-tech text-[11px] uppercase tracking-[0.24em] text-[var(--safelight)]">
-              WasmShake v0.10.0 · Cloudflare Workers Free Tier · 770.8 KiB gz
-            </p>
-            <h1 className="font-editorial mt-2 text-5xl italic tracking-tight text-[var(--ink-silver)] sm:text-7xl">
-              Darkroom <span className="not-italic text-[var(--ink-muted)]">/</span> Edge
-            </h1>
-          </div>
-          <div className="font-mono-tech flex flex-col items-end gap-1 text-right text-xs text-[var(--ink-muted)]">
-            <span>
-              LIVE EDGE:{" "}
+      <header className="mx-auto max-w-[1440px]">
+        {/* Hero Neubrutalist Card with Kawaii Boba Taro Mascot */}
+        <div className="nb-box rounded-2xl bg-[#FFF7EB] p-5 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-6">
+            <div className="flex items-center gap-4 sm:gap-5">
+              <div className="nb-box-sm h-20 w-20 shrink-0 overflow-hidden rounded-2xl bg-[#FFF7EB] sm:h-24 sm:w-24">
+                <img
+                  src="/wasmshake-taro-logo.jpg"
+                  alt="WasmShake Boba Taro Mascot"
+                  width={96}
+                  height={96}
+                  className="h-full w-full object-cover"
+                />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="nb-box-sm font-mono-tech rounded-full bg-[#A8E6A3] px-3 py-0.5 text-[11px] font-semibold">
+                    7.18 MB → 770.8 KiB gz
+                  </span>
+                  <span className="nb-box-sm font-mono-tech rounded-full bg-[#FFE169] px-3 py-0.5 text-[11px] font-semibold">
+                    Cloudflare Workers Free Tier
+                  </span>
+                </div>
+                <h1 className="mt-2 text-4xl font-extrabold tracking-tight text-[#121212] sm:text-5xl">
+                  WasmShake{" "}
+                  <span className="inline-block rounded-lg border-2 border-[#121212] bg-[#C9A7F5] px-2.5 py-0.5 text-2xl align-middle sm:text-3xl">
+                    Edge Image
+                  </span>
+                </h1>
+                <p className="mt-1.5 max-w-2xl text-sm font-medium text-[#4A453F] sm:text-base">
+                  5 tree-shaken Wasm codecs + a{" "}
+                  <strong className="text-[#121212]">4.7 KiB pure-Odin SIMD128 DCT JPEG</strong>{" "}
+                  decoder, served through Cloudflare CDN with instant ThumbHash blur-up.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <a
+                href="https://github.com/Cyberistic/wasmshake"
+                target="_blank"
+                rel="noreferrer"
+                className="nb-btn font-mono-tech rounded-xl bg-[#121212] px-4 py-2 text-xs font-semibold text-[#FFF7EB]"
+              >
+                GitHub ↗
+              </a>
               <a
                 href={`${EDGE_CDN_URL}/healthz`}
                 target="_blank"
                 rel="noreferrer"
-                className="text-[var(--ink-silver)] underline decoration-[var(--safelight)] underline-offset-4"
+                className="nb-btn font-mono-tech rounded-xl bg-[#FF8FAB] px-4 py-2 text-xs font-semibold text-[#121212]"
               >
-                wasmshake-edge-image-transform.workers.dev
+                Worker /healthz ↗
               </a>
-            </span>
-            <span>
-              CODECS: ODIN SIMD128 DCT-JPEG · MOZJPEG · SIMD128 WEBP · LIBAOM AVIF · HEIC
-            </span>
+            </div>
+          </div>
+
+          {/* 4 Cute Neubrutalist Benchmark Pills */}
+          <div className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="nb-box-sm rounded-xl bg-[#A8E6A3] p-3">
+              <div className="font-mono-tech text-xs font-semibold uppercase">HD 720p → WebP</div>
+              <div className="mt-0.5 text-2xl font-extrabold">18.0 ms</div>
+              <div className="font-mono-tech text-[11px] text-[#121212]/80">3.6× faster · Odin DCT</div>
+            </div>
+            <div className="nb-box-sm rounded-xl bg-[#FFE169] p-3">
+              <div className="font-mono-tech text-xs font-semibold uppercase">12 MP → 800w + TH</div>
+              <div className="mt-0.5 text-2xl font-extrabold">43.3 ms</div>
+              <div className="font-mono-tech text-[11px] text-[#121212]/80">4.7× faster · beats libvips</div>
+            </div>
+            <div className="nb-box-sm rounded-xl bg-[#C9A7F5] p-3">
+              <div className="font-mono-tech text-xs font-semibold uppercase">12-Image CDN Batch</div>
+              <div className="mt-0.5 text-2xl font-extrabold">110 ms</div>
+              <div className="font-mono-tech text-[11px] text-[#121212]/80">12/12 cf-cache-status: HIT</div>
+            </div>
+            <div className="nb-box-sm rounded-xl bg-[#FF8FAB] p-3">
+              <div className="font-mono-tech text-xs font-semibold uppercase">Zero Docker RAM</div>
+              <div className="mt-0.5 text-2xl font-extrabold">76.8 MiB</div>
+              <div className="font-mono-tech text-[11px] text-[#121212]/80">of 128 MiB Workers cap</div>
+            </div>
           </div>
         </div>
 
-        {/* Control Deck: Package Switcher + Format + ThumbHash + Live Batch CDN Probe */}
-        <div className="mt-7 flex flex-wrap items-center justify-between gap-4 rounded-sm border border-[var(--border-hair)] bg-[var(--bg-plate)] px-4 py-3">
+        {/* Control Deck: Separate TanStack vs Effect Package Switcher */}
+        <div className="nb-box mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-white px-4 py-3.5">
           <div className="flex flex-wrap items-center gap-3">
-            {/* Engine Toggle: Strictly separate packages! */}
-            <div className="inline-flex rounded-sm border border-[var(--border-hair)] p-0.5 font-mono-tech text-xs">
+            <div className="inline-flex gap-2 font-mono-tech text-xs font-semibold">
               <button
                 type="button"
+                data-testid="engine-tanstack"
                 onClick={() => {
                   setEngine("tanstack");
                   setLoadedMap({});
                 }}
-                className={`cursor-pointer px-3 py-1.5 transition-colors ${
-                  engine === "tanstack"
-                    ? "bg-[var(--safelight)] text-[#0c0b0a] font-medium"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-silver)]"
+                className={`nb-btn cursor-pointer rounded-xl px-3.5 py-2 ${
+                  engine === "tanstack" ? "bg-[#FFE169] text-[#121212]" : "bg-[#FFF7EB] text-[#4A453F]"
                 }`}
               >
                 @wasmshake/image-tanstack
               </button>
               <button
                 type="button"
+                data-testid="engine-effect"
                 onClick={() => {
                   setEngine("effect");
                   setLoadedMap({});
                 }}
-                className={`cursor-pointer px-3 py-1.5 transition-colors ${
-                  engine === "effect"
-                    ? "bg-[var(--safelight)] text-[#0c0b0a] font-medium"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-silver)]"
+                className={`nb-btn cursor-pointer rounded-xl px-3.5 py-2 ${
+                  engine === "effect" ? "bg-[#C9A7F5] text-[#121212]" : "bg-[#FFF7EB] text-[#4A453F]"
                 }`}
               >
                 @wasmshake/image-effect
               </button>
             </div>
 
-            {/* Format Selector */}
-            <div className="inline-flex items-center gap-1.5 font-mono-tech text-xs text-[var(--ink-muted)]">
-              <span>FMT</span>
+            <div className="inline-flex items-center gap-1.5 font-mono-tech text-xs font-semibold">
+              <span className="text-[#4A453F]">FMT:</span>
               {(["auto", "webp", "avif", "jpeg"] as const).map((f) => (
                 <button
                   key={f}
@@ -178,10 +242,8 @@ function MasonryGalleryPage() {
                     setFormat(f);
                     setLoadedMap({});
                   }}
-                  className={`cursor-pointer border px-2 py-1 uppercase transition-colors ${
-                    format === f
-                      ? "border-[var(--ink-silver)] text-[var(--ink-silver)]"
-                      : "border-[var(--border-hair)] text-[var(--ink-muted)] hover:border-[var(--ink-muted)]"
+                  className={`nb-btn cursor-pointer rounded-lg px-2.5 py-1 uppercase ${
+                    format === f ? "bg-[#A8E6A3] text-[#121212]" : "bg-[#FFF7EB] text-[#4A453F]"
                   }`}
                 >
                   {f}
@@ -189,59 +251,56 @@ function MasonryGalleryPage() {
               ))}
             </div>
 
-            {/* ThumbHash Toggle */}
-            <label className="font-mono-tech inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-muted)]">
+            <label className="font-mono-tech nb-box-sm inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#FFF7EB] px-3 py-1.5 text-xs font-semibold">
               <input
                 type="checkbox"
                 checked={useThumbhash}
                 onChange={(e) => setUseThumbhash(e.target.checked)}
-                className="accent-[var(--safelight)]"
+                className="h-3.5 w-3.5 accent-[#121212]"
               />
-              <span>THUMBHASH BLUR-UP</span>
+              <span>ThumbHash</span>
             </label>
           </div>
 
-          <div className="flex items-center gap-4">
-            <span className="font-mono-tech text-xs text-[var(--ink-muted)]">
-              FRAMES{" "}
-              <strong className="text-[var(--ink-silver)]">
+          <div className="flex items-center gap-3">
+            <span className="font-mono-tech text-xs font-semibold text-[#4A453F]">
+              LOADED{" "}
+              <strong className="text-[#121212]">
                 {loadedCount}/{MASONRY_PHOTOS.length}
               </strong>
             </span>
             <button
               type="button"
+              data-testid="probe-batch-btn"
               onClick={probeBatch}
               disabled={probing}
-              className="font-mono-tech cursor-pointer border border-[var(--safelight)] bg-[var(--safelight-soft)] px-3 py-1.5 text-xs uppercase tracking-wider text-[var(--ink-silver)] transition-colors hover:bg-[var(--safelight)] hover:text-[#0c0b0a] disabled:opacity-50"
+              className="nb-btn font-mono-tech cursor-pointer rounded-xl bg-[#FF8FAB] px-4 py-2 text-xs font-semibold text-[#121212] disabled:opacity-60"
             >
-              {probing ? "Probing 12 Edge Frames…" : "Probe 12-Image CDN Batch"}
+              {probing ? "Shaking CDN Batch…" : "Probe Cloudflare CDN Batch"}
             </button>
           </div>
         </div>
 
-        {/* Live Cloudflare CDN Batch Telemetry Strip */}
+        {/* Live Cloudflare CDN Telemetry Banner */}
         {batchStats && (
-          <div className="font-mono-tech mt-3 flex flex-wrap items-center justify-between gap-3 border border-[var(--border-hair)] bg-[#101410] px-4 py-2 text-xs">
-            <span className="text-[var(--emerald-hit)]">
-              ● CLOUDFLARE CDN BATCH ({batchStats.engine.toUpperCase()})
+          <div
+            data-testid="cdn-batch-telemetry"
+            className="nb-box-sm font-mono-tech mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#A8E6A3] px-4 py-2.5 text-xs font-semibold text-[#121212]"
+          >
+            <span>
+              ● LIVE CLOUDFLARE CDN BATCH ({batchStats.engine.toUpperCase()})
             </span>
-            <span className="text-[var(--ink-silver)]">
-              WALL: <strong>{batchStats.wallMs} ms</strong> · CF-CDN HIT:{" "}
-              <strong className="text-[var(--emerald-hit)]">
-                {batchStats.cfHits}/{batchStats.total}
-              </strong>{" "}
-              · WORKER CACHE HIT:{" "}
-              <strong>
-                {batchStats.hits}/{batchStats.total}
-              </strong>{" "}
-              · META PAYLOAD: {(batchStats.totalBytes / 1024).toFixed(1)} KB
+            <span>
+              WALL: {batchStats.wallMs} ms · CF-CDN HIT: {batchStats.cfHits}/{batchStats.total} ·
+              WORKER CACHE HIT: {batchStats.hits}/{batchStats.total} · META:{" "}
+              {(batchStats.totalBytes / 1024).toFixed(1)} KB
             </span>
           </div>
         )}
       </header>
 
-      {/* Responsive Masonry Contact Sheet */}
-      <main className="mx-auto mt-8 max-w-[1440px]">
+      {/* Cute Neubrutalist Responsive Masonry Grid */}
+      <main className="mx-auto mt-7 max-w-[1440px]">
         <div className="masonry-grid">
           {MASONRY_PHOTOS.map((photo, idx) => (
             <MasonryFrame
@@ -283,6 +342,7 @@ function MasonryFrame({
   readonly metrics?: { readonly src: string; readonly thumbhash?: string | null };
   readonly onLoaded: (info: { src: string; thumbhash?: string | null }) => void;
 }) {
+  const accent = ACCENT_BG[index % ACCENT_BG.length]!;
   const sharedProps = {
     src: photo.src,
     alt: photo.title,
@@ -291,45 +351,54 @@ function MasonryFrame({
     height: photo.height,
     layout: "fullWidth" as const,
     fit: "scale-down" as const,
-    quality: 80,
+    quality: 82,
     format,
     breakpoints: [320, 480, 640, 960] as const,
     sizes: "(min-width: 1400px) 24vw, (min-width: 1024px) 32vw, (min-width: 640px) 48vw, 96vw",
     priority: index < 4,
     placeholder: useThumbhash ? ("thumbhash" as const) : ("empty" as const),
-    onMetrics: (info: { readonly src: string; readonly thumbhash?: string | null | undefined }) =>
-      onLoaded({ src: info.src, thumbhash: info.thumbhash }),
+    onMetrics: (info: {
+      readonly src: string;
+      readonly thumbhash?: string | null | undefined;
+    }) => onLoaded({ src: info.src, thumbhash: info.thumbhash }),
   };
 
   return (
     <figure
-      className="masonry-card group overflow-hidden border border-[var(--border-hair)] bg-[var(--bg-plate)]"
-      style={{ animationDelay: `${Math.min(index * 45, 420)}ms` }}
+      className="masonry-card nb-box overflow-hidden rounded-2xl bg-white"
+      style={{ animationDelay: `${Math.min(index * 40, 380)}ms` }}
     >
-      <div className="relative overflow-hidden">
+      <div className="relative overflow-hidden bg-[#FFF7EB]">
         {engine === "tanstack" ? (
           <TanStackImage {...sharedProps} />
         ) : (
           <EffectImage {...sharedProps} />
         )}
-        <span className="font-mono-tech pointer-events-none absolute top-2.5 left-2.5 bg-[#0c0b0a]/80 px-2 py-0.5 text-[10px] tracking-widest text-[var(--ink-silver)] backdrop-blur-xs">
-          {photo.frame} · {engine === "tanstack" ? "TANSTACK" : "EFFECT"}
+        <span
+          className={`nb-box-sm font-mono-tech pointer-events-none absolute top-3 left-3 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${accent}`}
+        >
+          {photo.frame} · {engine}
         </span>
       </div>
-      <figcaption className="flex items-center justify-between gap-2 border-t border-[var(--border-hair)] px-3 py-2.5">
+      <figcaption className="flex items-center justify-between gap-2 border-t-[2.5px] border-[#121212] bg-white px-3.5 py-2.5">
         <div>
-          <div className="text-sm font-medium text-[var(--ink-silver)]">{photo.title}</div>
-          <div className="font-mono-tech text-[10px] text-[var(--ink-muted)]">
+          <div className="text-sm font-bold text-[#121212]">{photo.title}</div>
+          <div className="font-mono-tech text-[10px] font-medium text-[#4A453F]">
             {photo.location}
           </div>
         </div>
-        <div className="font-mono-tech text-right text-[10px] text-[var(--ink-muted)]">
+        <div className="font-mono-tech text-right text-[10px] font-semibold">
           {metrics?.thumbhash ? (
-            <span className="text-[var(--emerald-hit)]" title={metrics.thumbhash}>
-              TH:{metrics.thumbhash.slice(0, 8)}…
+            <span
+              className="rounded-md border border-[#121212] bg-[#A8E6A3] px-1.5 py-0.5 text-[#121212]"
+              title={metrics.thumbhash}
+            >
+              TH:{metrics.thumbhash.slice(0, 7)}
             </span>
           ) : (
-            <span>{metrics ? "READY" : "LOADING"}</span>
+            <span className="rounded-md border border-[#121212] bg-[#FFE169] px-1.5 py-0.5 text-[#121212]">
+              {metrics ? "READY" : "EDGE…"}
+            </span>
           )}
         </div>
       </figcaption>
