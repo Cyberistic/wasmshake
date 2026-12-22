@@ -62,7 +62,7 @@ Index_Remap :: struct {
 
 @(private="file")
 map_idx :: proc(m: []u32, idx: u32) -> u32 {
-	if len(m) == 0 { return idx }
+	if len(m) == 0 || int(idx) >= len(m) { return idx }
 	return m[idx]
 }
 

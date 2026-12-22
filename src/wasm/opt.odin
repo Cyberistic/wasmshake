@@ -42,7 +42,7 @@ is_pure_zero_in_producer :: proc(expr: []u8, sp: Inst_Span) -> bool {
 	case 0x41, 0x42, 0x43, 0x44, 0x20, 0x23, 0xD0, 0xD2:
 		return true
 	case 0xFD:
-		if sp.end - sp.start > 1 {
+		if sp.start >= 0 && sp.end <= len(expr) && sp.end - sp.start > 1 {
 			r := reader_init(expr[sp.start + 1 : sp.end])
 			sub, err := read_uleb32(&r)
 			if err == .None && sub == 0x0C { // v128.const

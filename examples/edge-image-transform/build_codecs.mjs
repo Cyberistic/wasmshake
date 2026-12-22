@@ -404,6 +404,32 @@ execFileSync(BIN, [
   '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
 ]);
 
+// --- 2b. Build & shake pure-Odin freestanding Wasm SIMD128 DCT shrink-on-load JPEG decoder (4.7 KiB gz!) ---
+const jpegFastRawPath = path.join(TMP, 'jpeg_fast.raw.wasm');
+const jpegFastOutPath = path.join(WASM_OUT, 'jpeg_fast.wasm');
+{
+  let lldBin = '';
+  for (const glob of ['/opt/homebrew/Cellar/lld@22', '/opt/homebrew/Cellar/lld@20', '/opt/homebrew/opt/lld']) {
+    if (fs.existsSync(glob)) {
+      const sub = glob.includes('Cellar')
+        ? fs.readdirSync(glob).map((v) => path.join(glob, v, 'bin')).find((d) => fs.existsSync(path.join(d, 'wasm-ld')))
+        : path.join(glob, 'bin');
+      if (sub && fs.existsSync(path.join(sub, 'wasm-ld'))) { lldBin = `${sub}:`; break; }
+    }
+  }
+  execFileSync('odin', [
+    'build', path.join(__dirname, 'odin_jpeg_fast'),
+    '-target:freestanding_wasm32', '-no-entry-point', '-target-features:simd128',
+    '-o:speed', '-disable-assert', '-no-bounds-check', '-no-type-assert', '-vet',
+    `-out:${jpegFastRawPath}`,
+  ], { env: { ...process.env, PATH: lldBin + (process.env.PATH || '') }, stdio: 'pipe' });
+  execFileSync(BIN, [
+    'shake', jpegFastRawPath, '-o', jpegFastOutPath,
+    '--prune-indirect-by-sig', '--trim-data-zeros',
+    '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
+  ]);
+}
+
 // --- 3. Shake webp_enc.wasm (Real LibWebP encoder with quality control) ---
 const webpInstPath = path.join(TMP, 'webp_enc.inst.wasm');
 const webpTracePath = path.join(TMP, 'webp_enc.trace.json');
@@ -552,6 +578,7 @@ const report = [];
 let sumOrig = 0, sumShaken = 0, sumGz = 0, sumBr = 0;
 for (const [name, origP, outP] of [
   ['photon.wasm', photonOrigPath, photonOutPath],
+  ['jpeg_fast.wasm', jpegFastRawPath, jpegFastOutPath],
   ['mozjpeg_dec.wasm', jpegDecOrigPath, jpegOutPath],
   ['webp_enc.wasm', webpEncOrigPath, webpOutPath],
   ['libheif.wasm', heifOrigPath, heifOutPath],

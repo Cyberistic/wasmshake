@@ -39,6 +39,7 @@ fs.mkdirSync(HIRES_TMP, { recursive: true });
 // Step 1: Ensure all 5 shaken codecs & workerd vendor glue exist.
 const requiredFiles = [
   'wasm/photon.wasm',
+  'wasm/jpeg_fast.wasm',
   'wasm/mozjpeg_dec.wasm',
   'wasm/webp_enc.wasm',
   'wasm/libheif.wasm',
@@ -93,7 +94,7 @@ console.log(`[PASS] esbuild Cloudflare Workers bundle clean (0 Node built-ins, 0
 // Copy shaken .wasm files alongside bundle and measure exact Cloudflare Workers Free-Tier gzipped budget!
 const wasmDir = path.join(DIST, 'wasm');
 fs.mkdirSync(wasmDir, { recursive: true });
-const wasmFiles = ['photon.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm'];
+const wasmFiles = ['photon.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm'];
 const sizeBreakdown = [];
 let totalRaw = Buffer.byteLength(bundledJs);
 let totalGz = gzipSync(bundledJs, { level: 9 }).length;
@@ -298,6 +299,7 @@ const pixelBombPng = Buffer.from([
 // Pre-compile static WebAssembly.Module objects BEFORE locking down runtime WebAssembly.Module / compile!
 const precompiledModules = {
   photon: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon.wasm'))),
+  jpeg_fast: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'jpeg_fast.wasm'))),
   mozjpeg_dec: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'mozjpeg_dec.wasm'))),
   webp_enc: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'webp_enc.wasm'))),
   libheif: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'libheif.wasm'))),
@@ -307,6 +309,7 @@ const precompiledModules = {
 globalThis.__WORKERD_COMPILED_WASM__ = precompiledModules;
 const sandboxJs = bundledJs
   .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/photon\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.photon;')
+  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/jpeg_fast\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.jpeg_fast;')
   .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/mozjpeg_dec\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.mozjpeg_dec;')
   .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/webp_enc\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.webp_enc;')
   .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/libheif\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.libheif;')

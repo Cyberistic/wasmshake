@@ -43,7 +43,7 @@ reader_remaining :: proc(r: ^Reader) -> int {
 }
 
 read_byte :: proc(r: ^Reader) -> (u8, Error) {
-	if r.pos >= len(r.data) {
+	if r.pos < 0 || r.pos >= len(r.data) {
 		return 0, .Unexpected_EOF
 	}
 	b := r.data[r.pos]
@@ -52,7 +52,7 @@ read_byte :: proc(r: ^Reader) -> (u8, Error) {
 }
 
 read_bytes :: proc(r: ^Reader, n: int) -> ([]u8, Error) {
-	if n < 0 || r.pos + n > len(r.data) {
+	if r.pos < 0 || n < 0 || r.pos > len(r.data) || n > len(r.data) - r.pos {
 		return nil, .Unexpected_EOF
 	}
 	s := r.data[r.pos : r.pos + n]

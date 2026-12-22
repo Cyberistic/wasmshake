@@ -231,8 +231,12 @@ analyze_data_layout :: proc(m: ^Module, allocator := context.allocator) -> Data_
 // so total data mask globals stay <= MAX_DATA_MASK_WORDS (1024).
 choose_data_block_params :: proc(data_min, data_max: u32, req_block_size: int) -> (block_size: u32, shift: u32, num_blocks: int, num_words: int) {
 	if data_max <= data_min { return 0, 0, 0, 0 }
-	bs := u32(req_block_size)
-	if bs < 16 { bs = DEFAULT_DATA_BLOCK_SIZE }
+	bs: u32 = DEFAULT_DATA_BLOCK_SIZE
+	if req_block_size >= (1 << 20) {
+		bs = 1 << 20
+	} else if req_block_size >= 16 {
+		bs = u32(req_block_size)
+	}
 	// Round up to power of 2.
 	p: u32 = 16
 	sh: u32 = 4

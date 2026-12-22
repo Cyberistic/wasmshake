@@ -211,19 +211,19 @@ read_valtype_slice :: proc(r: ^Reader) -> ([]u8, Error) {
 
 read_limits :: proc(r: ^Reader) -> (flags: u8, min: u64, max: u64, has_max: bool, err: Error) {
 	flags, err = read_byte(r)
-	if err != .None { return }
-	// flags bits: bit 0 = has_max, bit 1 = shared, bit 2 = memory64
-	if (flags & ~u8(0x07)) != 0 {
+	if err != .None { return 0, 0, 0, false, err }
+	// flags bits: bit 0 = has_max, bit 1 = shared (requires has_max), bit 2 = memory64
+	if (flags & ~u8(0x07)) != 0 || ((flags & 0x02) != 0 && (flags & 0x01) == 0) {
 		return 0, 0, 0, false, .Invalid_Limits
 	}
 	is64 := (flags & 0x04) != 0
 	has_max = (flags & 0x01) != 0
 	if is64 {
 		min, err = read_uleb64(r)
-		if err != .None { return }
+		if err != .None { return 0, 0, 0, false, err }
 		if has_max {
 			max, err = read_uleb64(r)
-			if err != .None { return }
+			if err != .None { return 0, 0, 0, false, err }
 		}
 	} else {
 		min32, e := read_uleb32(r)
@@ -234,6 +234,9 @@ read_limits :: proc(r: ^Reader) -> (flags: u8, min: u64, max: u64, has_max: bool
 			if e2 != .None { return 0, 0, 0, false, e2 }
 			max = u64(max32)
 		}
+	}
+	if has_max && min > max {
+		return 0, 0, 0, false, .Invalid_Limits
 	}
 	return flags, min, max, has_max, .None
 }
