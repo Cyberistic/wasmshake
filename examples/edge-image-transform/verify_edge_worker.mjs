@@ -84,6 +84,7 @@ for (const forbidden of [
   /\bWebAssembly\.compile\b/,
   /\bWebAssembly\.compileStreaming\b/,
   /\bnew\s+WebAssembly\.Module\b/,
+  /\bimport\.meta\.url\b/,
 ]) {
   assert.equal(forbidden.test(bundledJs), false, `Forbidden non-workerd pattern in bundle: ${forbidden}`);
 }

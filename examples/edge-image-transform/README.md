@@ -2,7 +2,7 @@
 
 Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a **production-hardened, zero-Docker Cloudflare Workers Free-Tier** Edge Image Transformer powered by **WasmShake v0.10.0**.
 
-- **Deployable 5-codec bundle**: **`727.3 KiB` gzipped** (`581.6 KiB` brotli) — **71.0%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**296.7 KiB headroom**, including a full shaken libaom AVIF encoder + MozJPEG + Wasm SIMD128 LibWebP + Apple HEIC/H.265 + Photon!)
+- **Deployable 5-codec bundle**: **`765.7 KiB` gzipped** (`612.4 KiB` brotli) — **74.8%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**258.3 KiB headroom**, including a full shaken libaom AVIF encoder + zero-trap MozJPEG + Wasm SIMD128 LibWebP + Apple HEIC/H.265 + Photon!)
 - **Peak Wasm linear RAM**: **`103.38 MiB` / `128 MiB`** across **ALL 5 codecs simultaneously**, even after live-transforming a real **4000×3000 (12 MP) JPEG** + **2048×1536 tiled Apple `.heic`**!
 - **Inputs**: PNG, **12 MP JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `82 ms` / `47.4 MiB` RAM), WebP, and **tiled Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
 - **Outputs**: **AVIF** (real libaom AV1 via shaken `@jsquash/avif`!), **WebP**, **PNG**, and **JPEG** (`quality=1..100`)
@@ -23,11 +23,11 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
 |---|---:|---:|---:|---:|---|
 | `worker.mjs` (bundled + minified) | — | 168.7 KiB | 56.9 KiB | 44.8 KiB | Worker + EXIF + SWAR resize + fit + HMAC + ThumbHash + vendor glue |
 | `wasm/photon.wasm` | 1,837.5 KiB | 267.9 KiB | 109.6 KiB | 89.0 KiB | PNG (RGB/RGBA/Gray/Palette, all 5 filters) + WebP decode, PNG + JPEG encode |
-| `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 63.1 KiB | 24.1 KiB | 20.6 KiB | 12 MP MozJPEG decode (47 MiB RAM vs Photon's 171 MiB!) |
+| `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 162.6 KiB | 62.5 KiB | 51.4 KiB | Static-shaken zero-trap MozJPEG decode (progressive SOF2, 12 MP, all subsamplings) |
 | `wasm/webp_enc.wasm` | 337.5 KiB | 216.8 KiB | 88.2 KiB | 73.2 KiB | Wasm SIMD128 Lossy LibWebP encoder (`method=1`, 4× faster than scalar `method=4`) |
 | `wasm/libheif.wasm` | 1,422.7 KiB | 426.3 KiB | 157.2 KiB | 124.1 KiB | Apple `.heic` / H.265 HEVC decoder (incl. tiled 2048×1536 & 12 MP) |
 | `wasm/avif_enc.wasm` | 3,404.2 KiB | 822.7 KiB | 291.4 KiB | 230.0 KiB | Real libaom AV1 / AVIF encoder (`speed=9`, `1,099.1 KiB` gz unshaken!) |
-| **TOTAL DEPLOYABLE WORKER** | **7,164.5 KiB** (Wasm) | **1,965.5 KiB** | **727.3 KiB** | **581.6 KiB** | **71.0% of 1,024 KiB CF Free-Tier cap (296.7 KiB headroom!)** |
+| **TOTAL DEPLOYABLE WORKER** | **7,164.5 KiB** (Wasm) | **2,065.0 KiB** | **765.7 KiB** | **612.4 KiB** | **74.8% of 1,024 KiB CF Free-Tier cap (258.3 KiB headroom!)** |
 
 ## Live Multi-Size Benchmarks (Strict `workerd` Lockdown Sandbox, Warm Medians)
 
@@ -49,9 +49,10 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
 #    HMAC-SHA256 signing, 413 DoS guards, caches.default, & < 1,024 KiB gz / < 128 MiB RAM checks:
 node examples/edge-image-transform/verify_edge_worker.mjs
 
-# 2. Deploy directly to Cloudflare Workers Free Tier:
+# 2. Deploy directly to Cloudflare Workers Free Tier (Alchemy v2 or Wrangler):
 cd examples/edge-image-transform
-npx wrangler deploy
+npm run deploy   # Alchemy v2 (alchemy.run.ts)
+# or: npx wrangler deploy
 ```
 
 ## Next.js Integration

@@ -172,5 +172,9 @@ export function patchEmscriptenForWorkers(jsSource) {
     '(typeof Module==="undefined"||!Module.wasmModule)&&typeof WebAssembly.instantiateStreaming==="function"',
   );
 
+  // 6. In Cloudflare Workers (`workerd`), `import.meta.url` is `undefined`, causing
+  //    Emscripten's `new URL("foo.wasm", import.meta.url)` to throw `TypeError: Invalid URL`.
+  out = out.replace(/\bimport\.meta\.url\b/g, '"https://localhost/"');
+
   return out;
 }

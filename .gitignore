@@ -5,5 +5,11 @@ corpus/
 .wasmshake-cache/
 **/node_modules/
 examples/ts-e2e/dist/
+examples/edge-image-transform/dist/
+examples/edge-image-transform/package-lock.json
+.env
+.env.*
+.alchemy/
+**/.alchemy/
 *.tgz
 .DS_Store

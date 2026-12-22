@@ -188,7 +188,7 @@ function sanitizeWorkerdEsm(jsSrc) {
   return patchEmscriptenForWorkers(jsSrc)
     .replace(/typeof process==="object"&&typeof process\.versions==="object"&&typeof process\.versions\.node==="string"/g, 'false')
     .replace(/typeof process=="object"&&typeof process\.versions=="object"&&typeof process\.versions\.node=="string"/g, 'false')
-    .replace(/if\(import\.meta\.url===undefined\)\{import\.meta\.url="https:\/\/localhost"\}/g, '')
+    .replace(/if\("https:\/\/localhost\/"===undefined\)\{"https:\/\/localhost\/"="https:\/\/localhost"\}/g, '')
     .replace(/WebAssembly\.instantiateStreaming/g, 'undefined');
 }
 
@@ -390,55 +390,16 @@ execFileSync(BIN, [
   '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
 ]);
 
-// --- 2. Shake mozjpeg_dec.wasm (Real MozJPEG decoder — 12 MP JPEG in 47 MiB RAM!) ---
+// --- 2. Static-shake mozjpeg_dec.wasm (162.6 KiB -> 62.5 KiB gz, ZERO PGO traps on any internet JPEG!) ---
+// Untrusted internet JPEGs span 50+ modes (progressive SOF2, restart markers, 4:2:2/4:4:0/4:1:1,
+// grayscale, CMYK, Adobe APP14, error recovery). Static shaking keeps 100% of libjpeg-turbo/MozJPEG
+// decoder modes intact with zero unreachable traps while costing only 62.5 KiB gzipped.
 const EDGE_DEPS = path.join(ROOT, 'out/edge-image-deps/node_modules');
 const jpegDecOrigPath = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm');
 const jpegDecJsOrig = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.js');
-const jpegInstPath = path.join(TMP, 'mozjpeg_dec.inst.wasm');
-const jpegTracePath = path.join(TMP, 'mozjpeg_dec.trace.json');
 const jpegOutPath = path.join(WASM_OUT, 'mozjpeg_dec.wasm');
-execFileSync(BIN, ['instrument', jpegDecOrigPath, '-o', jpegInstPath, '--trace-data', '--data-block=64', '--trace-blocks', '--trace-mem-hwm', '--quiet']);
-{
-  let capturedInst = null;
-  const jpegFactory = (await import(jpegDecJsOrig)).default;
-  const instMod = new WebAssembly.Module(fs.readFileSync(jpegInstPath));
-  const jdec = await jpegFactory({
-    instantiateWasm(imports, cb) {
-      WebAssembly.instantiate(instMod, imports).then((inst) => {
-        capturedInst = inst;
-        cb(inst, instMod);
-      });
-      return {};
-    },
-  });
-  jdec.decode(jpgBytes, false);
-  jdec.decode(jpgHdBytes, false);
-  jdec.decode(jpg12mpBytes, false);
-  // Also exercise 4:4:4 JPEG (from photon) + APP1 EXIF marker so mozjpeg_dec handles all subsamplings + EXIF!
-  const phMod = new WebAssembly.Module(fs.readFileSync(photonOutPath));
-  const phInst = new WebAssembly.Instance(phMod, {}).exports;
-  const pPtr = phInst.__wbindgen_malloc(srcRgba.length, 1) >>> 0;
-  new Uint8Array(phInst.memory.buffer, pPtr, srcRgba.length).set(srcRgba);
-  const pHandle = phInst.photonimage_new(pPtr, srcRgba.length, 64, 48) >>> 0;
-  const [jp, jl] = phInst.photonimage_get_bytes_jpeg(pHandle, 90);
-  const phJpg = Buffer.from(new Uint8Array(phInst.memory.buffer, jp >>> 0, jl >>> 0));
-  phInst.__wbindgen_free(jp >>> 0, jl >>> 0, 1);
-  phInst.__wbg_photonimage_free(pHandle, 0);
-  const app1Exif = Buffer.from([
-    0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
-    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00,
-    0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00,
-  ]);
-  const phJpgExif = Buffer.concat([phJpg.subarray(0, 2), app1Exif, phJpg.subarray(2)]);
-  jdec.decode(phJpg, false);
-  jdec.decode(phJpgExif, false);
-  fs.writeFileSync(jpegTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
-}
 execFileSync(BIN, [
   'shake', jpegDecOrigPath, '-o', jpegOutPath,
-  `--profile=${jpegTracePath}`,
-  '--on-cold=trap', '--gc-data-profile',
   '--prune-indirect-by-sig', '--trim-data-zeros',
   '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
 ]);
