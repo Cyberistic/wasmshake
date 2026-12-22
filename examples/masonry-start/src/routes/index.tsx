@@ -5,13 +5,13 @@ import {
   ImageTransformer,
   makeImageTransformerLayer,
   type EdgeImageMeta as EffectEdgeMeta,
-} from "@wasmshake/image-effect";
-import { EffectImage } from "@wasmshake/image-effect/react";
+} from "@wasmshake/image-transform-effect";
+import { EffectImage } from "@wasmshake/image-transform-effect/react";
 import {
   Image as TanStackImage,
   prefetchImageBatch,
   type ImageFormat,
-} from "@wasmshake/image-tanstack";
+} from "@wasmshake/image-transform-tanstack";
 import { useCallback, useState } from "react";
 import { EDGE_CDN_URL, MASONRY_PHOTOS, type MasonryPhoto } from "../lib/photos";
 
@@ -217,7 +217,7 @@ function MasonryGalleryPage() {
                   engine === "tanstack" ? "bg-[#FFE169] text-[#121212]" : "bg-[#FFF7EB] text-[#4A453F]"
                 }`}
               >
-                @wasmshake/image-tanstack
+                @wasmshake/image-transform-tanstack
               </button>
               <button
                 type="button"
@@ -230,7 +230,7 @@ function MasonryGalleryPage() {
                   engine === "effect" ? "bg-[#C9A7F5] text-[#121212]" : "bg-[#FFF7EB] text-[#4A453F]"
                 }`}
               >
-                @wasmshake/image-effect
+                @wasmshake/image-transform-effect
               </button>
             </div>
 
@@ -284,7 +284,7 @@ function MasonryGalleryPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="font-mono-tech text-xs font-semibold text-[#4A453F]">
+            <span className="font-mono-tech inline-block w-[96px] text-xs font-semibold tabular-nums text-[#4A453F]">
               LOADED{" "}
               <strong className="text-[#121212]">
                 {loadedCount}/{MASONRY_PHOTOS.length}
@@ -295,29 +295,31 @@ function MasonryGalleryPage() {
               data-testid="probe-batch-btn"
               onClick={probeBatch}
               disabled={probing}
-              className="nb-btn font-mono-tech cursor-pointer rounded-xl bg-[#FF8FAB] px-4 py-2 text-xs font-semibold text-[#121212] disabled:opacity-60"
+              className="nb-btn font-mono-tech w-[236px] cursor-pointer rounded-xl bg-[#FF8FAB] px-4 py-2 text-center text-xs font-semibold text-[#121212] disabled:opacity-60"
             >
               {probing ? "Shaking CDN Batch…" : "Probe Cloudflare CDN Batch"}
             </button>
           </div>
         </div>
 
-        {/* Live Cloudflare CDN Telemetry Banner */}
-        {batchStats && (
-          <div
-            data-testid="cdn-batch-telemetry"
-            className="nb-box-sm font-mono-tech mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#A8E6A3] px-4 py-2.5 text-xs font-semibold text-[#121212]"
-          >
-            <span>
-              ● LIVE CLOUDFLARE CDN BATCH ({batchStats.engine.toUpperCase()})
-            </span>
-            <span>
-              WALL: {batchStats.wallMs} ms · CF-CDN HIT: {batchStats.cfHits}/{batchStats.total} ·
-              WORKER CACHE HIT: {batchStats.hits}/{batchStats.total} · META:{" "}
-              {(batchStats.totalBytes / 1024).toFixed(1)} KB
-            </span>
-          </div>
-        )}
+        {/* Live Cloudflare CDN Telemetry Banner: always rendered (fixed height) so probing never shifts the page */}
+        <div
+          data-testid="cdn-batch-telemetry"
+          className={`nb-box-sm font-mono-tech mt-3 flex h-10 items-center justify-between gap-3 overflow-hidden whitespace-nowrap rounded-xl px-4 text-xs font-semibold text-[#121212] ${batchStats ? "bg-[#A8E6A3]" : "bg-[#FFF7EB] text-[#4A453F]"}`}
+        >
+          {batchStats ? (
+            <>
+              <span>● LIVE CLOUDFLARE CDN BATCH ({batchStats.engine.toUpperCase()})</span>
+              <span>
+                WALL: {batchStats.wallMs} ms · CF-CDN HIT: {batchStats.cfHits}/{batchStats.total} ·
+                WORKER CACHE HIT: {batchStats.hits}/{batchStats.total} · META:{" "}
+                {(batchStats.totalBytes / 1024).toFixed(1)} KB
+              </span>
+            </>
+          ) : (
+            <span>CLOUDFLARE CDN BATCH · press probe to fetch all {MASONRY_PHOTOS.length} images at once</span>
+          )}
+        </div>
       </header>
 
       {/* Cute Neubrutalist Responsive Masonry Grid */}
@@ -381,6 +383,8 @@ function MasonryFrame({
     sizes: "(min-width: 1400px) 24vw, (min-width: 1024px) 32vw, (min-width: 640px) 48vw, 96vw",
     priority: index < 4,
     placeholder: useThumbhash ? ("thumbhash" as const) : ("empty" as const),
+    // stored with the photo record, so the blur is in the first render (no request needed)
+    thumbhash: useThumbhash ? photo.thumbhash : undefined,
     imageOpacity,
     onMetrics: (info: {
       readonly src: string;

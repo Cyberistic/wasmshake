@@ -1,0 +1,325 @@
+{
+	"systeminfo": "WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | ",
+	"model": {
+		"type": "medium",
+		"multilingual": false,
+		"vocab": 51864,
+		"audio": {
+			"ctx": 1500,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"text": {
+			"ctx": 448,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"mels": 80,
+		"ftype": 1
+	},
+	"params": {
+		"model": "/Users/cyberistic/.cache/hyperframes/whisper/models/ggml-medium.en.bin",
+		"language": "en",
+		"translate": false
+	},
+	"result": {
+		"language": "en"
+	},
+	"transcription": [
+		{
+			"timestamps": {
+				"from": "00:00:00,000",
+				"to": "00:00:06,960"
+			},
+			"offsets": {
+				"from": 0,
+				"to": 6960
+			},
+			"text": " Rezeai's a picture. So I said I'll run it on your workers myself",
+			"tokens": [
+				{
+					"text": "[_BEG_]",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,000"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 0
+					},
+					"id": 50363,
+					"p": 0.35006,
+					"t_dtw": -1
+				},
+				{
+					"text": " Re",
+					"timestamps": {
+						"from": "00:00:00,020",
+						"to": "00:00:00,370"
+					},
+					"offsets": {
+						"from": 20,
+						"to": 370
+					},
+					"id": 797,
+					"p": 0.098577,
+					"t_dtw": -1
+				},
+				{
+					"text": "ze",
+					"timestamps": {
+						"from": "00:00:00,590",
+						"to": "00:00:00,740"
+					},
+					"offsets": {
+						"from": 590,
+						"to": 740
+					},
+					"id": 2736,
+					"p": 0.185536,
+					"t_dtw": -1
+				},
+				{
+					"text": "ai",
+					"timestamps": {
+						"from": "00:00:00,740",
+						"to": "00:00:01,110"
+					},
+					"offsets": {
+						"from": 740,
+						"to": 1110
+					},
+					"id": 1872,
+					"p": 0.144579,
+					"t_dtw": -1
+				},
+				{
+					"text": "'s",
+					"timestamps": {
+						"from": "00:00:01,110",
+						"to": "00:00:01,400"
+					},
+					"offsets": {
+						"from": 1110,
+						"to": 1400
+					},
+					"id": 338,
+					"p": 0.850876,
+					"t_dtw": -1
+				},
+				{
+					"text": " a",
+					"timestamps": {
+						"from": "00:00:01,670",
+						"to": "00:00:02,000"
+					},
+					"offsets": {
+						"from": 1670,
+						"to": 2000
+					},
+					"id": 257,
+					"p": 0.220126,
+					"t_dtw": -1
+				},
+				{
+					"text": " picture",
+					"timestamps": {
+						"from": "00:00:02,000",
+						"to": "00:00:02,880"
+					},
+					"offsets": {
+						"from": 2000,
+						"to": 2880
+					},
+					"id": 4286,
+					"p": 0.945619,
+					"t_dtw": -1
+				},
+				{
+					"text": ".",
+					"timestamps": {
+						"from": "00:00:02,880",
+						"to": "00:00:02,930"
+					},
+					"offsets": {
+						"from": 2880,
+						"to": 2930
+					},
+					"id": 13,
+					"p": 0.269802,
+					"t_dtw": -1
+				},
+				{
+					"text": " So",
+					"timestamps": {
+						"from": "00:00:03,600",
+						"to": "00:00:03,700"
+					},
+					"offsets": {
+						"from": 3600,
+						"to": 3700
+					},
+					"id": 1406,
+					"p": 0.966425,
+					"t_dtw": -1
+				},
+				{
+					"text": " I",
+					"timestamps": {
+						"from": "00:00:03,700",
+						"to": "00:00:03,790"
+					},
+					"offsets": {
+						"from": 3700,
+						"to": 3790
+					},
+					"id": 314,
+					"p": 0.983329,
+					"t_dtw": -1
+				},
+				{
+					"text": " said",
+					"timestamps": {
+						"from": "00:00:03,790",
+						"to": "00:00:04,150"
+					},
+					"offsets": {
+						"from": 3790,
+						"to": 4150
+					},
+					"id": 531,
+					"p": 0.999573,
+					"t_dtw": -1
+				},
+				{
+					"text": " I",
+					"timestamps": {
+						"from": "00:00:04,150",
+						"to": "00:00:04,240"
+					},
+					"offsets": {
+						"from": 4150,
+						"to": 4240
+					},
+					"id": 314,
+					"p": 0.853084,
+					"t_dtw": -1
+				},
+				{
+					"text": "'ll",
+					"timestamps": {
+						"from": "00:00:04,240",
+						"to": "00:00:04,440"
+					},
+					"offsets": {
+						"from": 4240,
+						"to": 4440
+					},
+					"id": 1183,
+					"p": 0.998376,
+					"t_dtw": -1
+				},
+				{
+					"text": " run",
+					"timestamps": {
+						"from": "00:00:04,660",
+						"to": "00:00:04,780"
+					},
+					"offsets": {
+						"from": 4660,
+						"to": 4780
+					},
+					"id": 1057,
+					"p": 0.999005,
+					"t_dtw": -1
+				},
+				{
+					"text": " it",
+					"timestamps": {
+						"from": "00:00:04,780",
+						"to": "00:00:04,960"
+					},
+					"offsets": {
+						"from": 4780,
+						"to": 4960
+					},
+					"id": 340,
+					"p": 0.998593,
+					"t_dtw": -1
+				},
+				{
+					"text": " on",
+					"timestamps": {
+						"from": "00:00:04,960",
+						"to": "00:00:05,140"
+					},
+					"offsets": {
+						"from": 4960,
+						"to": 5140
+					},
+					"id": 319,
+					"p": 0.997729,
+					"t_dtw": -1
+				},
+				{
+					"text": " your",
+					"timestamps": {
+						"from": "00:00:05,140",
+						"to": "00:00:05,500"
+					},
+					"offsets": {
+						"from": 5140,
+						"to": 5500
+					},
+					"id": 534,
+					"p": 0.998098,
+					"t_dtw": -1
+				},
+				{
+					"text": " workers",
+					"timestamps": {
+						"from": "00:00:05,500",
+						"to": "00:00:06,200"
+					},
+					"offsets": {
+						"from": 5500,
+						"to": 6200
+					},
+					"id": 3259,
+					"p": 0.997168,
+					"t_dtw": -1
+				},
+				{
+					"text": " myself",
+					"timestamps": {
+						"from": "00:00:06,200",
+						"to": "00:00:06,960"
+					},
+					"offsets": {
+						"from": 6200,
+						"to": 6960
+					},
+					"id": 3589,
+					"p": 0.684977,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_348]",
+					"timestamps": {
+						"from": "00:00:06,960",
+						"to": "00:00:06,960"
+					},
+					"offsets": {
+						"from": 6960,
+						"to": 6960
+					},
+					"id": 50711,
+					"p": 0.132989,
+					"t_dtw": -1
+				}
+			]
+		}
+	]
+}

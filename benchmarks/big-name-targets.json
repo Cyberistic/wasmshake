@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T16:15:42.820Z",
+  "generatedAt": "2026-12-22T18:11:01.460Z",
   "cfWorkersFreeTierGzipLimitKiB": 1024,
   "environment": {
     "gateBefore": {
@@ -7,39 +7,39 @@
       "nodeVersion": "v26.8.1",
       "cpus": 12,
       "totalMemMiB": 16384,
-      "availMemMiB": 5772,
-      "load1": 3.52,
-      "load5": 5.5,
-      "load15": 5.16
+      "availMemMiB": 2734,
+      "load1": 25.72,
+      "load5": 22.84,
+      "load15": 36.86
     },
     "gateAfter": {
       "platform": "darwin-arm64",
       "nodeVersion": "v26.8.1",
       "cpus": 12,
       "totalMemMiB": 16384,
-      "availMemMiB": 5512,
-      "load1": 3.9,
-      "load5": 4.96,
-      "load15": 4.98
+      "availMemMiB": 2660,
+      "load1": 21.82,
+      "load5": 22.88,
+      "load15": 35
     },
     "v8CompileNoiseFloor": {
       "binary": "@sqlite.org/sqlite-wasm/dist/sqlite3.wasm",
-      "runAMedianMs": 1.45,
-      "runBMedianMs": 1.39,
-      "deltaMs": -0.06
+      "runAMedianMs": 2.25,
+      "runBMedianMs": 1.92,
+      "deltaMs": -0.33
     },
     "compileRoundsPerBinary": 3
   },
   "totals": {
     "targetCount": 7,
     "allTrapParityPassed": true,
-    "cfFreeTierUnlockedOrFittingTrap": 6,
+    "cfFreeTierUnlockedOrFittingTrap": 7,
     "totalOrigRawBytes": 121415757,
-    "totalTrapRawBytes": 10937361,
+    "totalTrapRawBytes": 7991569,
     "totalOrigGzipBytes": 34024850,
-    "totalTrapGzipBytes": 4029550,
+    "totalTrapGzipBytes": 3074572,
     "totalOrigBrotliBytes": 21227331,
-    "totalTrapBrotliBytes": 3101423
+    "totalTrapBrotliBytes": 2411900
   },
   "targets": [
     {
@@ -62,13 +62,13 @@
         "tableSlots": 25907,
         "dataBytes": 11149564,
         "v8CompileMs": {
-          "medianMs": 46.72,
-          "minMs": 46.14,
-          "maxMs": 47.33,
+          "medianMs": 84.04,
+          "minMs": 70.91,
+          "maxMs": 84.55,
           "samplesMs": [
-            46.14,
-            46.72,
-            47.33
+            84.55,
+            70.91,
+            84.04
           ]
         }
       },
@@ -91,21 +91,21 @@
         "brotliDeltaPct": -7.13,
         "funcs": 45578,
         "icfFoldedFuncs": 378,
-        "shakeMs": 5750.71,
+        "shakeMs": 10951.07,
         "v8CompileMs": {
-          "medianMs": 43.65,
-          "minMs": 43.46,
-          "maxMs": 44.84,
+          "medianMs": 143.01,
+          "minMs": 131.65,
+          "maxMs": 188.6,
           "samplesMs": [
-            43.65,
-            43.46,
-            44.84
+            143.01,
+            188.6,
+            131.65
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 1015.02,
+        "instrumentMs": 2441.87,
         "instancesTraced": 1,
         "hotFuncs": 1730,
         "touchedDataBlocks": 999,
@@ -139,18 +139,18 @@
         "prunedImportsCount": 33,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 343.3,
+        "shakeMs": 379.79,
         "v8CompileMs": {
-          "medianMs": 1.54,
-          "minMs": 1.51,
-          "maxMs": 1.58,
+          "medianMs": 2.43,
+          "minMs": 1.58,
+          "maxMs": 2.52,
           "samplesMs": [
-            1.51,
-            1.58,
-            1.54
+            2.52,
+            2.43,
+            1.58
           ]
         },
-        "v8CompileSpeedup": 30.34,
+        "v8CompileSpeedup": 34.58,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -172,16 +172,16 @@
           "gzipDeltaPct": -96.74,
           "brotliDeltaPct": -95.77,
           "v8CompileMs": {
-            "medianMs": 5.72,
-            "minMs": 5.72,
-            "maxMs": 5.81,
+            "medianMs": 6.22,
+            "minMs": 6.02,
+            "maxMs": 6.9,
             "samplesMs": [
-              5.72,
-              5.81,
-              5.72
+              6.22,
+              6.9,
+              6.02
             ]
           },
-          "v8CompileSpeedup": 8.17
+          "v8CompileSpeedup": 13.51
         },
         "secondary": {
           "rawBytes": 55185004,
@@ -190,7 +190,7 @@
           "fitsCfFreeTier": false,
           "cfHeadroomKiB": -14867.7
         },
-        "shakeMs": 503.1,
+        "shakeMs": 564.83,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -219,13 +219,13 @@
         "tableSlots": 25635,
         "dataBytes": 2639476,
         "v8CompileMs": {
-          "medianMs": 60.74,
-          "minMs": 59.64,
-          "maxMs": 61.8,
+          "medianMs": 73.07,
+          "minMs": 64.93,
+          "maxMs": 77,
           "samplesMs": [
-            59.64,
-            61.8,
-            60.74
+            64.93,
+            73.07,
+            77
           ]
         }
       },
@@ -248,15 +248,15 @@
         "brotliDeltaPct": -20.4,
         "funcs": 44894,
         "icfFoldedFuncs": 46,
-        "shakeMs": 3006.01,
+        "shakeMs": 3161.3,
         "v8CompileMs": {
-          "medianMs": 25.52,
-          "minMs": 25.44,
-          "maxMs": 26.96,
+          "medianMs": 27.05,
+          "minMs": 25.73,
+          "maxMs": 30.2,
           "samplesMs": [
-            26.96,
-            25.44,
-            25.52
+            30.2,
+            27.05,
+            25.73
           ]
         },
         "parityVerified": true
@@ -272,13 +272,13 @@
         "patchedGlobals": 6217,
         "noopedFuncs": 2,
         "snapshotBytes": 2423267,
-        "preinitMs": 128.75
+        "preinitMs": 133.9
       },
       "pgoTrace": {
-        "instrumentMs": 552.71,
+        "instrumentMs": 615.15,
         "instancesTraced": 1,
         "hotFuncs": 5133,
-        "touchedDataBlocks": 6104,
+        "touchedDataBlocks": 6111,
         "executedBlockSites": 10535
       },
       "pgoTrap": {
@@ -293,35 +293,35 @@
           "--trim-data-zeros",
           "--reorder-funcs"
         ],
-        "rawBytes": 2315363,
-        "gzipBytes": 765181,
-        "brotliBytes": 556548,
+        "rawBytes": 2315818,
+        "gzipBytes": 765383,
+        "brotliBytes": 556537,
         "fitsCfFreeTier": true,
-        "cfHeadroomKiB": 276.8,
+        "cfHeadroomKiB": 276.6,
         "rawDeltaPct": -93.55,
         "gzipDeltaPct": -90.54,
         "brotliDeltaPct": -89.79,
         "funcs": 5253,
         "funcImports": 9,
         "tableSlots": 25635,
-        "dataBytes": 273048,
-        "profileDataZeroedBytes": 1712134,
+        "dataBytes": 273494,
+        "profileDataZeroedBytes": 1711729,
         "profilePrunedBlocks": 2033,
         "prunedImportsCount": 122,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 473.77,
+        "shakeMs": 491.18,
         "v8CompileMs": {
-          "medianMs": 3.04,
-          "minMs": 2.97,
-          "maxMs": 3.04,
+          "medianMs": 3.92,
+          "minMs": 3.5,
+          "maxMs": 4.31,
           "samplesMs": [
-            3.04,
-            3.04,
-            2.97
+            4.31,
+            3.5,
+            3.92
           ]
         },
-        "v8CompileSpeedup": 19.98,
+        "v8CompileSpeedup": 18.64,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -338,34 +338,34 @@
           "--reorder-funcs"
         ],
         "primary": {
-          "rawBytes": 4181025,
-          "gzipBytes": 1227451,
-          "brotliBytes": 857742,
+          "rawBytes": 4181480,
+          "gzipBytes": 1227647,
+          "brotliBytes": 858287,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -174.7,
+          "cfHeadroomKiB": -174.9,
           "rawDeltaPct": -88.36,
           "gzipDeltaPct": -84.83,
-          "brotliDeltaPct": -84.27,
+          "brotliDeltaPct": -84.26,
           "v8CompileMs": {
-            "medianMs": 9.27,
-            "minMs": 9.1,
-            "maxMs": 9.41,
+            "medianMs": 11.97,
+            "minMs": 11.76,
+            "maxMs": 15.57,
             "samplesMs": [
-              9.1,
-              9.27,
-              9.41
+              11.76,
+              11.97,
+              15.57
             ]
           },
-          "v8CompileSpeedup": 6.55
+          "v8CompileSpeedup": 6.1
         },
         "secondary": {
-          "rawBytes": 21023537,
-          "gzipBytes": 5111995,
-          "brotliBytes": 3443331,
+          "rawBytes": 21023096,
+          "gzipBytes": 5111899,
+          "brotliBytes": 3443202,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -3968.2
+          "cfHeadroomKiB": -3968.1
         },
-        "shakeMs": 241.6,
+        "shakeMs": 253.4,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": false,
@@ -381,7 +381,7 @@
       "wasmPackage": "@electric-sql/pglite",
       "wasmFile": "@electric-sql/pglite/dist/pglite.wasm",
       "category": "PostgreSQL 17 Database Engine (Emscripten dylink.0)",
-      "workload": "CREATE TABLE/INDEX, INSERT, UPDATE, DELETE, GROUP BY, parameterized SELECT + 22-slot CF trampoline pool",
+      "workload": "CREATE TABLE/INDEX, BEGIN/COMMIT, INSERT/UPDATE/DELETE, JOIN/LEFT JOIN, GROUP BY (COUNT/SUM/AVG/MIN/MAX), parameterized SELECT + 22-slot CF trampoline pool",
       "original": {
         "rawBytes": 9468638,
         "gzipBytes": 3427015,
@@ -394,13 +394,13 @@
         "tableSlots": 7364,
         "dataBytes": 2551996,
         "v8CompileMs": {
-          "medianMs": 9.09,
-          "minMs": 8.99,
-          "maxMs": 11.63,
+          "medianMs": 15.52,
+          "minMs": 12.01,
+          "maxMs": 17.69,
           "samplesMs": [
-            11.63,
-            9.09,
-            8.99
+            15.52,
+            17.69,
+            12.01
           ]
         }
       },
@@ -422,29 +422,31 @@
         "brotliDeltaPct": 0.99,
         "funcs": 14262,
         "icfFoldedFuncs": 0,
-        "shakeMs": 843.17,
+        "shakeMs": 902.23,
         "v8CompileMs": {
-          "medianMs": 9.01,
-          "minMs": 8.89,
-          "maxMs": 9.08,
+          "medianMs": 9.94,
+          "minMs": 9.57,
+          "maxMs": 11.79,
           "samplesMs": [
-            8.89,
-            9.01,
-            9.08
+            9.94,
+            9.57,
+            11.79
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 186.26,
+        "instrumentMs": 208.55,
         "instancesTraced": 2,
-        "hotFuncs": 3585,
-        "touchedDataBlocks": 6171,
-        "executedBlockSites": 7497
+        "hotFuncs": 3609,
+        "touchedDataBlocks": 6209,
+        "executedBlockSites": 7571
       },
       "pgoTrap": {
         "flags": [
           "--on-cold=trap",
+          "--gc-data-profile",
+          "--prune-cold-blocks",
           "--opt",
           "--superopt",
           "--icf=safe",
@@ -452,21 +454,21 @@
           "--reorder-funcs",
           "--cf-trampolines"
         ],
-        "rawBytes": 4801545,
-        "gzipBytes": 1743285,
-        "brotliBytes": 1337938,
-        "fitsCfFreeTier": false,
-        "cfHeadroomKiB": -678.4,
-        "rawDeltaPct": -49.29,
-        "gzipDeltaPct": -49.13,
-        "brotliDeltaPct": -49.6,
-        "funcs": 3699,
-        "funcImports": 83,
+        "rawBytes": 1855298,
+        "gzipBytes": 788105,
+        "brotliBytes": 648426,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 254.4,
+        "rawDeltaPct": -80.41,
+        "gzipDeltaPct": -77,
+        "brotliDeltaPct": -75.57,
+        "funcs": 3723,
+        "funcImports": 74,
         "tableSlots": 7364,
-        "dataBytes": 2551996,
-        "profileDataZeroedBytes": 0,
-        "profilePrunedBlocks": 0,
-        "prunedImportsCount": 72,
+        "dataBytes": 309533,
+        "profileDataZeroedBytes": 1774218,
+        "profilePrunedBlocks": 1977,
+        "prunedImportsCount": 81,
         "cfTrampolines": {
           "baseSlot": 7365,
           "totalSlots": 22,
@@ -507,18 +509,18 @@
           "totalSlots": 22,
           "testedSlot": 7381
         },
-        "shakeMs": 343.14,
+        "shakeMs": 317.4,
         "v8CompileMs": {
-          "medianMs": 3.47,
-          "minMs": 3.45,
-          "maxMs": 3.69,
+          "medianMs": 3.25,
+          "minMs": 2.93,
+          "maxMs": 3.33,
           "samplesMs": [
-            3.45,
-            3.69,
-            3.47
+            3.33,
+            2.93,
+            3.25
           ]
         },
-        "v8CompileSpeedup": 2.62,
+        "v8CompileSpeedup": 4.78,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -526,6 +528,7 @@
       "pgoSplit": {
         "flags": [
           "--on-cold=split",
+          "--gc-data-profile",
           "--opt",
           "--superopt",
           "--icf=safe",
@@ -534,34 +537,34 @@
           "--cf-trampolines"
         ],
         "primary": {
-          "rawBytes": 5462976,
-          "gzipBytes": 1945089,
-          "brotliBytes": 1501226,
+          "rawBytes": 3206989,
+          "gzipBytes": 1206886,
+          "brotliBytes": 985878,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -875.5,
-          "rawDeltaPct": -42.3,
-          "gzipDeltaPct": -43.24,
-          "brotliDeltaPct": -43.44,
+          "cfHeadroomKiB": -154.6,
+          "rawDeltaPct": -66.13,
+          "gzipDeltaPct": -64.78,
+          "brotliDeltaPct": -62.86,
           "v8CompileMs": {
-            "medianMs": 5.15,
-            "minMs": 5.14,
-            "maxMs": 5.27,
+            "medianMs": 7.48,
+            "minMs": 6.78,
+            "maxMs": 8.06,
             "samplesMs": [
-              5.15,
-              5.14,
-              5.27
+              7.48,
+              8.06,
+              6.78
             ]
           },
-          "v8CompileSpeedup": 1.77
+          "v8CompileSpeedup": 2.07
         },
         "secondary": {
-          "rawBytes": 4232990,
-          "gzipBytes": 1569514,
-          "brotliBytes": 1249720,
+          "rawBytes": 6508936,
+          "gzipBytes": 2340175,
+          "brotliBytes": 1802502,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -508.7
+          "cfHeadroomKiB": -1261.3
         },
-        "shakeMs": 87.53,
+        "shakeMs": 173.32,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": false,
@@ -590,13 +593,13 @@
         "tableSlots": 564,
         "dataBytes": 4890633,
         "v8CompileMs": {
-          "medianMs": 1.48,
-          "minMs": 1.44,
-          "maxMs": 1.59,
+          "medianMs": 4.4,
+          "minMs": 2.84,
+          "maxMs": 5.11,
           "samplesMs": [
-            1.44,
-            1.48,
-            1.59
+            4.4,
+            5.11,
+            2.84
           ]
         }
       },
@@ -622,21 +625,21 @@
         "brotliDeltaPct": -0.41,
         "funcs": 1225,
         "icfFoldedFuncs": 0,
-        "shakeMs": 62.82,
+        "shakeMs": 86.19,
         "v8CompileMs": {
-          "medianMs": 1.39,
-          "minMs": 1.35,
-          "maxMs": 1.4,
+          "medianMs": 2.67,
+          "minMs": 2.34,
+          "maxMs": 11.37,
           "samplesMs": [
-            1.35,
-            1.39,
-            1.4
+            2.34,
+            2.67,
+            11.37
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 22.77,
+        "instrumentMs": 26.04,
         "instancesTraced": 1,
         "hotFuncs": 386,
         "touchedDataBlocks": 17267,
@@ -670,18 +673,18 @@
         "prunedImportsCount": 2,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 38.83,
+        "shakeMs": 43.2,
         "v8CompileMs": {
-          "medianMs": 0.63,
-          "minMs": 0.61,
-          "maxMs": 0.66,
+          "medianMs": 1.22,
+          "minMs": 1.03,
+          "maxMs": 1.4,
           "samplesMs": [
-            0.61,
-            0.66,
-            0.63
+            1.4,
+            1.03,
+            1.22
           ]
         },
-        "v8CompileSpeedup": 2.35,
+        "v8CompileSpeedup": 3.61,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -703,16 +706,16 @@
           "gzipDeltaPct": -73.65,
           "brotliDeltaPct": -67.95,
           "v8CompileMs": {
-            "medianMs": 0.83,
-            "minMs": 0.77,
-            "maxMs": 0.85,
+            "medianMs": 2.01,
+            "minMs": 1.15,
+            "maxMs": 2.73,
             "samplesMs": [
-              0.85,
-              0.77,
-              0.83
+              1.15,
+              2.73,
+              2.01
             ]
           },
-          "v8CompileSpeedup": 1.78
+          "v8CompileSpeedup": 2.19
         },
         "secondary": {
           "rawBytes": 4136806,
@@ -721,7 +724,7 @@
           "fitsCfFreeTier": false,
           "cfHeadroomKiB": -792.6
         },
-        "shakeMs": 27.66,
+        "shakeMs": 32.66,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -750,13 +753,13 @@
         "tableSlots": 440,
         "dataBytes": 452788,
         "v8CompileMs": {
-          "medianMs": 2.19,
-          "minMs": 2.18,
-          "maxMs": 2.19,
+          "medianMs": 2.95,
+          "minMs": 2.82,
+          "maxMs": 3.64,
           "samplesMs": [
-            2.18,
-            2.19,
-            2.19
+            3.64,
+            2.82,
+            2.95
           ]
         }
       },
@@ -782,21 +785,21 @@
         "brotliDeltaPct": -6.59,
         "funcs": 1319,
         "icfFoldedFuncs": 0,
-        "shakeMs": 138.06,
+        "shakeMs": 184.06,
         "v8CompileMs": {
-          "medianMs": 1.88,
-          "minMs": 1.86,
-          "maxMs": 1.88,
+          "medianMs": 3.93,
+          "minMs": 3.38,
+          "maxMs": 10.41,
           "samplesMs": [
-            1.88,
-            1.88,
-            1.86
+            3.93,
+            3.38,
+            10.41
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 45.72,
+        "instrumentMs": 53.05,
         "instancesTraced": 1,
         "hotFuncs": 266,
         "touchedDataBlocks": 388,
@@ -830,18 +833,18 @@
         "prunedImportsCount": 7,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 46.2,
+        "shakeMs": 51.42,
         "v8CompileMs": {
-          "medianMs": 0.55,
-          "minMs": 0.54,
-          "maxMs": 0.55,
+          "medianMs": 1.75,
+          "minMs": 1.04,
+          "maxMs": 2.3,
           "samplesMs": [
-            0.54,
-            0.55,
-            0.55
+            1.04,
+            1.75,
+            2.3
           ]
         },
-        "v8CompileSpeedup": 3.98,
+        "v8CompileSpeedup": 1.69,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -863,16 +866,16 @@
           "gzipDeltaPct": -72.63,
           "brotliDeltaPct": -69.9,
           "v8CompileMs": {
-            "medianMs": 0.95,
-            "minMs": 0.89,
-            "maxMs": 0.98,
+            "medianMs": 1.75,
+            "minMs": 1.38,
+            "maxMs": 2.03,
             "samplesMs": [
-              0.98,
-              0.95,
-              0.89
+              2.03,
+              1.75,
+              1.38
             ]
           },
-          "v8CompileSpeedup": 2.31
+          "v8CompileSpeedup": 1.69
         },
         "secondary": {
           "rawBytes": 1856284,
@@ -881,7 +884,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 336.7
         },
-        "shakeMs": 24.09,
+        "shakeMs": 23.73,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -910,13 +913,13 @@
         "tableSlots": 640,
         "dataBytes": 95426,
         "v8CompileMs": {
-          "medianMs": 1.37,
-          "minMs": 1.34,
-          "maxMs": 1.39,
+          "medianMs": 2.08,
+          "minMs": 1.89,
+          "maxMs": 2.59,
           "samplesMs": [
-            1.34,
-            1.39,
-            1.37
+            2.59,
+            1.89,
+            2.08
           ]
         }
       },
@@ -939,21 +942,21 @@
         "brotliDeltaPct": -0.14,
         "funcs": 2720,
         "icfFoldedFuncs": 22,
-        "shakeMs": 123.87,
+        "shakeMs": 139.82,
         "v8CompileMs": {
-          "medianMs": 1.38,
-          "minMs": 1.34,
-          "maxMs": 1.39,
+          "medianMs": 2.79,
+          "minMs": 2.36,
+          "maxMs": 3.05,
           "samplesMs": [
-            1.34,
-            1.38,
-            1.39
+            2.79,
+            3.05,
+            2.36
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 22.94,
+        "instrumentMs": 27.36,
         "instancesTraced": 1,
         "hotFuncs": 774,
         "touchedDataBlocks": 827,
@@ -987,18 +990,18 @@
         "prunedImportsCount": 30,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 56.78,
+        "shakeMs": 61.05,
         "v8CompileMs": {
-          "medianMs": 0.61,
-          "minMs": 0.6,
-          "maxMs": 0.62,
+          "medianMs": 1.61,
+          "minMs": 1.47,
+          "maxMs": 1.83,
           "samplesMs": [
-            0.61,
-            0.6,
-            0.62
+            1.61,
+            1.83,
+            1.47
           ]
         },
-        "v8CompileSpeedup": 2.25,
+        "v8CompileSpeedup": 1.29,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -1020,16 +1023,16 @@
           "gzipDeltaPct": -53.12,
           "brotliDeltaPct": -53.48,
           "v8CompileMs": {
-            "medianMs": 0.86,
-            "minMs": 0.85,
-            "maxMs": 0.88,
+            "medianMs": 1.21,
+            "minMs": 1.16,
+            "maxMs": 1.4,
             "samplesMs": [
-              0.88,
-              0.85,
-              0.86
+              1.4,
+              1.21,
+              1.16
             ]
           },
-          "v8CompileSpeedup": 1.59
+          "v8CompileSpeedup": 1.72
         },
         "secondary": {
           "rawBytes": 507335,
@@ -1038,7 +1041,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 790.1
         },
-        "shakeMs": 15.42,
+        "shakeMs": 18.23,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -1067,13 +1070,13 @@
         "tableSlots": 470,
         "dataBytes": 84533,
         "v8CompileMs": {
-          "medianMs": 0.75,
-          "minMs": 0.74,
-          "maxMs": 0.77,
+          "medianMs": 1.42,
+          "minMs": 1.14,
+          "maxMs": 1.43,
           "samplesMs": [
-            0.74,
-            0.77,
-            0.75
+            1.42,
+            1.43,
+            1.14
           ]
         }
       },
@@ -1096,21 +1099,21 @@
         "brotliDeltaPct": -0.38,
         "funcs": 1321,
         "icfFoldedFuncs": 0,
-        "shakeMs": 54.25,
+        "shakeMs": 64.52,
         "v8CompileMs": {
-          "medianMs": 0.76,
-          "minMs": 0.74,
-          "maxMs": 0.76,
+          "medianMs": 1.52,
+          "minMs": 1.41,
+          "maxMs": 1.9,
           "samplesMs": [
-            0.76,
-            0.76,
-            0.74
+            1.52,
+            1.9,
+            1.41
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 11.61,
+        "instrumentMs": 14.48,
         "instancesTraced": 1,
         "hotFuncs": 425,
         "touchedDataBlocks": 413,
@@ -1144,18 +1147,18 @@
         "prunedImportsCount": 14,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 21.15,
+        "shakeMs": 22.44,
         "v8CompileMs": {
-          "medianMs": 0.4,
-          "minMs": 0.39,
-          "maxMs": 0.42,
+          "medianMs": 0.83,
+          "minMs": 0.75,
+          "maxMs": 2.21,
           "samplesMs": [
-            0.42,
-            0.4,
-            0.39
+            0.83,
+            0.75,
+            2.21
           ]
         },
-        "v8CompileSpeedup": 1.88,
+        "v8CompileSpeedup": 1.71,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -1177,16 +1180,16 @@
           "gzipDeltaPct": -57.93,
           "brotliDeltaPct": -57.93,
           "v8CompileMs": {
-            "medianMs": 0.49,
-            "minMs": 0.49,
-            "maxMs": 0.52,
+            "medianMs": 0.99,
+            "minMs": 0.84,
+            "maxMs": 10.74,
             "samplesMs": [
-              0.49,
-              0.49,
-              0.52
+              0.99,
+              0.84,
+              10.74
             ]
           },
-          "v8CompileSpeedup": 1.53
+          "v8CompileSpeedup": 1.43
         },
         "secondary": {
           "rawBytes": 295113,
@@ -1195,7 +1198,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 881.9
         },
-        "shakeMs": 8.87,
+        "shakeMs": 8.5,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,

@@ -1,71 +1,37 @@
 <template>
   <style>
-    #root {
-      position: absolute;
-      inset: 0;
-      overflow: hidden;
-      pointer-events: none;
-    }
-
-    .ec-wrap {
-      position: absolute;
-      top: 230px;
-      left: 0;
-      right: 0;
-      text-align: center;
-      padding: 0 96px;
-    }
-
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+    .ec-dim { position: absolute; inset: 0; background: #111; opacity: 0; }
+    .ec-wrap { position: absolute; left: 0; right: 0; top: 430px; display: flex; justify-content: center; }
     .ec-card {
-      display: inline-flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 14px;
-      padding: 28px 56px;
-      border-radius: 26px;
-      background: rgba(11, 10, 20, 0.56);
-      border: 2px solid rgba(201, 167, 245, 0.35);
-      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65);
+      display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 40px 70px 48px;
+      background: #fff6e5; border: 7px solid #111; border-radius: 36px; box-shadow: 16px 16px 0 #111;
+      font-family: "Bricolage", sans-serif; color: #111;
     }
-
-    .ec-brand {
-      font-family: "EB Garamond", serif;
-      font-weight: 700;
-      font-size: 98px;
-      line-height: 1;
-      letter-spacing: 0.02em;
-      color: #fff7eb;
-      text-shadow: 0 6px 24px rgba(0, 0, 0, 0.9);
-    }
-
-    .ec-url {
-      font-family: "JetBrains Mono", monospace;
-      font-weight: 700;
-      font-size: 36px;
-      color: #c9a7f5;
-      letter-spacing: 0.02em;
-    }
+    .ec-card img { width: 300px; }
+    .ec-word { font-weight: 800; font-size: 128px; line-height: 0.9; letter-spacing: -0.03em; font-variation-settings: "opsz" 96, "wdth" 85; }
+    .ec-url { font-weight: 800; font-size: 44px; background: #ffd23f; border: 5px solid #111; border-radius: 18px; padding: 8px 24px; box-shadow: 7px 7px 0 #111; }
   </style>
 
   <div id="root" data-composition-id="endcard" data-width="1244" data-height="1660">
+    <div id="ec-dim" class="ec-dim"></div>
     <div class="ec-wrap">
       <div id="ec-card" class="ec-card">
-        <div class="ec-brand">wasmshake</div>
-        <div class="ec-url">wasmshake.sudokw.com</div>
+        <img id="ec-mascot" src="assets/mascot.svg" alt="" />
+        <div class="ec-word">wasmshake</div>
+        <div id="ec-url" class="ec-url">wasmshake.sudokw.com</div>
       </div>
     </div>
   </div>
 
   <script>
     const tl = gsap.timeline({ paused: true });
-    gsap.set("#ec-card", { opacity: 0, y: 20, scale: 0.94 });
-    tl.fromTo(
-      "#ec-card",
-      { opacity: 0, y: 20, scale: 0.94 },
-      { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: "power3.out" },
-      0.15
-    );
-    tl.to({}, { duration: 0.05 }, 3.45);
+    tl.fromTo("#ec-dim", { opacity: 0 }, { opacity: 0.55, duration: 0.4, ease: "power2.out" }, 0);
+    tl.fromTo("#ec-card", { y: 900, rotation: 8 }, { y: 0, rotation: -2, duration: 0.6, ease: "back.out(1.6)" }, 0.1);
+    tl.fromTo("#ec-url", { scale: 0.5, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.3, ease: "back.out(2.5)" }, 0.4);
+    [-6, 6, -4, 3, 0].forEach((r, k) => tl.to("#ec-mascot", { rotation: r, duration: 0.09, ease: "sine.inOut" }, 0.7 + k * 0.09));
+    tl.to({}, { duration: 0.01 }, 2.59);
     window.__timelines = window.__timelines || {};
     window.__timelines["endcard"] = tl;
   </script>

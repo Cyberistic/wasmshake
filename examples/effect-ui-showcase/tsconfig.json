@@ -11,9 +11,9 @@
     "noEmit": true,
     "types": ["vite/client", "node"],
     "paths": {
-      "@wasmshake/image-effect": ["../../packages/image-effect/src/index.ts"],
-      "@wasmshake/image-effect/ui": ["../../packages/image-effect/src/effect-ui.ts"],
-      "@wasmshake/image-effect/thumbhash": ["../../packages/image-effect/src/thumbhash.ts"]
+      "@wasmshake/image-transform-effect": ["../../packages/image-effect/src/index.ts"],
+      "@wasmshake/image-transform-effect/ui": ["../../packages/image-effect/src/effect-ui.ts"],
+      "@wasmshake/image-transform-effect/thumbhash": ["../../packages/image-effect/src/thumbhash.ts"]
     }
   },
   "include": ["src", "vite.config.ts"]

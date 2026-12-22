@@ -1,0 +1,171 @@
+{
+	"systeminfo": "WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | ",
+	"model": {
+		"type": "medium",
+		"multilingual": false,
+		"vocab": 51864,
+		"audio": {
+			"ctx": 1500,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"text": {
+			"ctx": 448,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"mels": 80,
+		"ftype": 1
+	},
+	"params": {
+		"model": "/Users/cyberistic/.cache/hyperframes/whisper/models/ggml-medium.en.bin",
+		"language": "en",
+		"translate": false
+	},
+	"result": {
+		"language": "en"
+	},
+	"transcription": [
+		{
+			"timestamps": {
+				"from": "00:00:00,000",
+				"to": "00:00:08,340"
+			},
+			"offsets": {
+				"from": 0,
+				"to": 8340
+			},
+			"text": " \"Still cheaper than fifty cents.\"",
+			"tokens": [
+				{
+					"text": "[_BEG_]",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,000"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 0
+					},
+					"id": 50363,
+					"p": 0.639537,
+					"t_dtw": -1
+				},
+				{
+					"text": " \"",
+					"timestamps": {
+						"from": "00:00:00,010",
+						"to": "00:00:00,270"
+					},
+					"offsets": {
+						"from": 10,
+						"to": 270
+					},
+					"id": 366,
+					"p": 0.0138526,
+					"t_dtw": -1
+				},
+				{
+					"text": "Still",
+					"timestamps": {
+						"from": "00:00:00,270",
+						"to": "00:00:01,610"
+					},
+					"offsets": {
+						"from": 270,
+						"to": 1610
+					},
+					"id": 9590,
+					"p": 0.824088,
+					"t_dtw": -1
+				},
+				{
+					"text": " cheaper",
+					"timestamps": {
+						"from": "00:00:01,610",
+						"to": "00:00:03,040"
+					},
+					"offsets": {
+						"from": 1610,
+						"to": 3040
+					},
+					"id": 11721,
+					"p": 0.915478,
+					"t_dtw": -1
+				},
+				{
+					"text": " than",
+					"timestamps": {
+						"from": "00:00:03,040",
+						"to": "00:00:04,540"
+					},
+					"offsets": {
+						"from": 3040,
+						"to": 4540
+					},
+					"id": 621,
+					"p": 0.991972,
+					"t_dtw": -1
+				},
+				{
+					"text": " fifty",
+					"timestamps": {
+						"from": "00:00:04,560",
+						"to": "00:00:05,890"
+					},
+					"offsets": {
+						"from": 4560,
+						"to": 5890
+					},
+					"id": 15334,
+					"p": 0.420735,
+					"t_dtw": -1
+				},
+				{
+					"text": " cents",
+					"timestamps": {
+						"from": "00:00:05,960",
+						"to": "00:00:07,070"
+					},
+					"offsets": {
+						"from": 5960,
+						"to": 7070
+					},
+					"id": 16059,
+					"p": 0.986252,
+					"t_dtw": -1
+				},
+				{
+					"text": ".\"",
+					"timestamps": {
+						"from": "00:00:07,240",
+						"to": "00:00:08,280"
+					},
+					"offsets": {
+						"from": 7240,
+						"to": 8280
+					},
+					"id": 526,
+					"p": 0.670746,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_417]",
+					"timestamps": {
+						"from": "00:00:08,340",
+						"to": "00:00:08,340"
+					},
+					"offsets": {
+						"from": 8340,
+						"to": 8340
+					},
+					"id": 50780,
+					"p": 0.0877549,
+					"t_dtw": -1
+				}
+			]
+		}
+	]
+}

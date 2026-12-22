@@ -1,300 +1,76 @@
 <template>
   <style>
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
     #root { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-    .blood-flash { position: absolute; inset: 0; opacity: 0; pointer-events: none; background: radial-gradient(circle at 50% 64%, rgba(235, 24, 62, 0.28) 0%, rgba(164, 12, 38, 0.66) 68%, rgba(82, 4, 16, 0.88) 100%); }
-    .cap-stage { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
-    .cap-group { position: absolute; overflow: visible; opacity: 0; visibility: hidden; will-change: transform, opacity, filter; }
-    .cap-mist { position: absolute; inset: -44px -68px; pointer-events: none; z-index: 0; background: radial-gradient(ellipse at 50% 50%, rgba(7, 6, 14, 0.54) 0%, rgba(7, 6, 14, 0.24) 48%, rgba(7, 6, 14, 0) 74%); }
-    .cap-mist.mist-light { background: radial-gradient(ellipse at 50% 50%, rgba(7, 6, 14, 0.42) 0%, rgba(7, 6, 14, 0.16) 46%, rgba(7, 6, 14, 0) 72%); }
-    .cap-mist.mist-violet { background: radial-gradient(ellipse at 50% 50%, rgba(38, 12, 68, 0.56) 0%, rgba(12, 6, 24, 0.28) 46%, rgba(7, 6, 14, 0) 74%); }
-    .fx-shock { position: absolute; left: 50%; top: 50%; width: 240px; height: 240px; margin: -120px 0 0 -120px; border-radius: 999px; opacity: 0; pointer-events: none; z-index: 0; border: 3px solid rgba(196, 148, 255, 0.72); box-shadow: 0 0 36px rgba(196, 148, 255, 0.48), inset 0 0 24px rgba(196, 148, 255, 0.25); }
-    .fx-shock.shock-mint { border-color: rgba(110, 231, 183, 0.8); box-shadow: 0 0 40px rgba(52, 211, 153, 0.55), inset 0 0 24px rgba(110, 231, 183, 0.28); }
-    .fx-shock.shock-crimson { border-color: rgba(251, 113, 133, 0.82); box-shadow: 0 0 42px rgba(244, 63, 94, 0.58), inset 0 0 24px rgba(251, 113, 133, 0.28); }
-    .cap-lines { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 10px; overflow: visible; }
-    .mode-manic .cap-lines { gap: 18px; }
-    .cap-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 20px; overflow: visible; }
-    .align-left .cap-line { justify-content: flex-start; }
-    .align-center .cap-line { justify-content: center; }
-    .align-right .cap-line { justify-content: flex-end; }
-    .token-join { display: inline-flex; align-items: baseline; gap: 0; overflow: visible; }
-    .word-wrap { position: relative; display: inline-block; overflow: visible; will-change: transform, opacity, filter; }
-    .cap-word { position: relative; z-index: 2; display: inline-block; font-family: "Outfit", sans-serif; font-weight: 800; font-size: 56px; line-height: 1.06; letter-spacing: -0.02em; color: #f6efe4; text-shadow: 0 2px 0 rgba(8, 6, 16, 0.92), 0 5px 18px rgba(4, 3, 10, 0.88), 0 0 26px rgba(246, 239, 228, 0.16); will-change: transform, opacity, filter; }
-    .word-echo { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; opacity: 0; mix-blend-mode: screen; white-space: nowrap; will-change: transform, opacity, filter; }
-    .w-gothic { font-family: "EB Garamond", serif; font-style: italic; font-weight: 700; font-size: 66px; line-height: 1.08; letter-spacing: 0.005em; color: #f9f2e4; text-shadow: 0 2px 0 rgba(9, 7, 18, 0.9), 0 6px 24px rgba(5, 4, 12, 0.9), 0 0 22px rgba(255, 236, 198, 0.28); }
-    .w-gothic-sm { font-family: "EB Garamond", serif; font-style: italic; font-weight: 600; font-size: 54px; line-height: 1.1; letter-spacing: 0.01em; color: rgba(244, 236, 224, 0.92); text-shadow: 0 2px 12px rgba(5, 4, 12, 0.92), 0 0 20px rgba(206, 188, 255, 0.24); }
-    .w-amber { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 74px; line-height: 1.0; letter-spacing: -0.015em; color: #ffd166; text-shadow: 0 4px 0 rgba(28, 16, 4, 0.95), 0 10px 28px rgba(0, 0, 0, 0.85), 0 0 28px rgba(255, 209, 102, 0.36); }
-    .w-mint { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 86px; line-height: 0.98; letter-spacing: -0.02em; color: #6ee7b7; text-shadow: 0 5px 0 rgba(4, 34, 24, 0.95), 0 12px 32px rgba(0, 0, 0, 0.88), 0 0 34px rgba(52, 211, 153, 0.5); }
-    .w-mint-hero { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 112px; line-height: 0.94; letter-spacing: -0.025em; color: #6ee7b7; text-shadow: 0 6px 0 rgba(4, 34, 24, 0.96), 0 14px 40px rgba(0, 0, 0, 0.9), 0 0 42px rgba(52, 211, 153, 0.58); }
-    .w-violet { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 78px; line-height: 1.0; letter-spacing: 0.01em; color: #e4c6ff; text-transform: uppercase; text-shadow: 0 5px 0 rgba(30, 8, 56, 0.96), 0 12px 32px rgba(0, 0, 0, 0.88), 0 0 36px rgba(192, 132, 252, 0.56); }
-    .w-shake { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 98px; line-height: 0.94; letter-spacing: 0.02em; color: #ede0ff; text-transform: uppercase; text-shadow: 0 6px 0 rgba(28, 6, 54, 0.98), 0 14px 36px rgba(0, 0, 0, 0.9), 0 0 42px rgba(192, 132, 252, 0.65); }
-    .w-shake-amber { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 86px; line-height: 0.96; letter-spacing: 0.015em; color: #ffe074; text-transform: uppercase; text-shadow: 0 5px 0 rgba(32, 16, 4, 0.98), 0 12px 32px rgba(0, 0, 0, 0.9), 0 0 36px rgba(255, 209, 102, 0.52); }
-    .w-shake-crimson { font-family: "Archivo Black", sans-serif; font-weight: 400; font-size: 92px; line-height: 0.96; letter-spacing: 0.02em; color: #ff6b86; text-transform: uppercase; text-shadow: 0 6px 0 rgba(58, 6, 18, 0.98), 0 14px 38px rgba(0, 0, 0, 0.92), 0 0 42px rgba(255, 59, 98, 0.64); }
-    .w-tag { font-family: "JetBrains Mono", monospace; font-weight: 800; font-size: 52px; line-height: 1.08; letter-spacing: -0.02em; color: #ffe380; text-shadow: 0 3px 0 rgba(16, 12, 4, 0.95), 0 8px 22px rgba(0, 0, 0, 0.88), 0 0 22px rgba(255, 227, 128, 0.3); }
-    .w-tag-mint { font-family: "JetBrains Mono", monospace; font-weight: 800; font-size: 58px; line-height: 1.06; letter-spacing: -0.02em; color: #6ee7b7; text-shadow: 0 3px 0 rgba(4, 30, 20, 0.95), 0 8px 24px rgba(0, 0, 0, 0.88), 0 0 28px rgba(52, 211, 153, 0.45); }
-    .w-flag { font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 46px; line-height: 1.12; letter-spacing: -0.02em; color: #fde68a; text-shadow: 0 3px 0 rgba(16, 12, 4, 0.94), 0 8px 24px rgba(0, 0, 0, 0.9), 0 0 26px rgba(253, 230, 138, 0.42); }
-    .w-whisper-mint { font-family: "EB Garamond", serif; font-style: italic; font-weight: 700; font-size: 58px; line-height: 1.08; color: #86efac; text-shadow: 0 2px 14px rgba(4, 24, 14, 0.92), 0 0 28px rgba(110, 231, 183, 0.46); }
-    .w-sub { font-family: "Outfit", sans-serif; font-weight: 700; font-size: 46px; line-height: 1.1; color: rgba(246, 239, 228, 0.9); text-shadow: 0 2px 0 rgba(8, 6, 16, 0.92), 0 6px 18px rgba(0, 0, 0, 0.86); }
-    .echo-violet { color: #c084fc; }
-    .echo-mint { color: #34d399; }
-    .echo-crimson { color: #fb7185; }
-    .echo-amber { color: #fbbf24; }
+    .grp { position: absolute; left: 124px; right: 124px; visibility: hidden; opacity: 0; display: flex; }
+    .top { top: 190px; } .mid { top: 700px; } .bot { top: 1250px; }
+    .l { justify-content: flex-start; } .c { justify-content: center; } .r { justify-content: flex-end; }
+    .stk {
+      display: inline-flex; flex-wrap: wrap; gap: 0 0.26em; max-width: 920px;
+      background: #fff6e5; color: #111; border: 6px solid #111; border-radius: 24px;
+      box-shadow: 12px 12px 0 #111; padding: 14px 30px 20px;
+      font-family: "Bricolage", sans-serif; font-weight: 800; font-size: 82px; line-height: 1.02;
+      letter-spacing: -0.02em; font-variation-settings: "opsz" 96, "wdth" 85;
+    }
+    .stk.big { font-size: 120px; }
+    .stk.small { font-size: 58px; }
+    .stk.yellow { background: #ffd23f; }
+    .stk.pink { background: #ff90e8; }
+    .stk.taro { background: #b79cff; }
+    .stk.muffled { background: #e9e2d6; color: #3a3a3a; font-size: 56px; }
+    .w { display: inline-block; opacity: 0; }
+    .em { background: #ff90e8; border-radius: 12px; padding: 0 10px; }
+    .emy { background: #ffd23f; border-radius: 12px; padding: 0 10px; }
   </style>
 
-  <div id="root" data-composition-id="captions" data-width="1244" data-height="1660">
-    <div id="blood-flash" class="blood-flash" data-layout-ignore="true"></div>
-    <div class="cap-stage" id="cap-stage" data-layout-allow-overflow="true" data-layout-allow-caption-zone="true"></div>
+  <div id="root" data-composition-id="captions" data-width="1244" data-height="1660" data-layout-allow-overflow="true">
+    <div id="g1" class="grp bot r" data-in="1.70" data-out="3.10" data-rot="-3"><div class="stk"><span class="w" data-s="1.75">They</span><span class="w" data-s="1.85">said</span><span class="w" data-s="1.98">it</span><span class="w" data-s="2.15">was</span><span class="w emy" data-s="2.40">impossible.</span></div></div>
+    <div id="g2" class="grp bot l" data-in="3.50" data-out="4.58" data-rot="2"><div class="stk"><span class="w" data-s="3.54">That</span><span class="w em" data-s="3.68">WebAssembly</span><span class="w" data-s="4.45">is</span></div></div>
+    <div id="g3" class="grp bot c" data-in="4.60" data-out="6.75" data-rot="-2"><div class="stk big taro"><span class="w" data-s="4.62">this…</span><span class="w" data-s="5.05">unshakable</span><span class="w" data-s="6.00">monster.</span></div></div>
+    <div id="g4" class="grp bot l" data-in="7.02" data-out="8.12" data-rot="-2"><div class="stk"><span class="w" data-s="7.06">And</span><span class="w em" data-s="7.25">Cloudflare</span><span class="w" data-s="7.80">wants…</span></div></div>
+    <div id="g5" class="grp bot r" data-in="8.15" data-out="10.30" data-rot="2"><div class="stk big yellow"><span class="w" data-s="8.18">fifty</span><span class="w" data-s="8.45">cents</span><span class="w" data-s="8.75">per</span><span class="w" data-s="9.15">thousand</span><span class="w" data-s="9.65">images</span></div></div>
+    <div id="g6" class="grp bot c" data-in="10.35" data-out="12.80" data-rot="-2" data-slam="1"><div class="stk big pink"><span class="w" data-s="10.38">to</span><span class="w" data-s="10.75">resize.</span><span class="w" data-s="11.45">A.</span><span class="w" data-s="11.99">Picture!</span></div></div>
+    <div id="g7" class="grp bot l" data-in="12.92" data-out="14.80" data-rot="1.5"><div class="stk"><span class="w" data-s="12.96">So</span><span class="w" data-s="13.12">I</span><span class="w" data-s="13.35">ran</span><span class="w" data-s="13.50">it</span><span class="w" data-s="13.66">on</span><span class="w" data-s="13.85">their</span><span class="w em" data-s="14.30">Workers.</span></div></div>
+    <div id="g8" class="grp bot l" data-in="14.95" data-out="15.75" data-rot="-4"><div class="stk big yellow"><span class="w" data-s="14.98">Myself.</span></div></div>
+    <div id="g9" class="grp bot c" data-in="16.18" data-out="17.95" data-rot="-1.5"><div class="stk"><span class="w" data-s="16.22">But</span><span class="w" data-s="16.30">I</span><span class="w" data-s="16.45">looked</span><span class="w" data-s="16.80">inside</span><span class="w" data-s="17.05">the</span><span class="w em" data-s="17.30">monster.</span></div></div>
+    <div id="g10" class="grp bot c" data-in="18.24" data-out="20.20" data-rot="-1"><div class="stk big taro"><span class="w" data-s="18.28">97%</span><span class="w" data-s="19.30">of</span><span class="w" data-s="19.60">it</span></div></div>
+    <div id="g11" class="grp bot c" data-in="20.22" data-out="21.75" data-rot="2"><div class="stk"><span class="w" data-s="20.26">never</span><span class="w" data-s="20.65">even</span><span class="w em" data-s="20.95">runs.</span></div></div>
+    <div id="g12" class="grp top r" data-in="22.14" data-out="24.10" data-rot="-3" data-shake="1"><div class="stk"><span class="w" data-s="22.18">So</span><span class="w" data-s="22.30">I</span><span class="w" data-s="22.45">shook</span><span class="w" data-s="22.65">it.</span><span class="w" data-s="22.80">I</span><span class="w" data-s="23.05">shook</span><span class="w" data-s="23.40">it</span><span class="w emy" data-s="23.70">HARD!</span></div></div>
+    <div id="g13" class="grp top r" data-in="24.15" data-out="25.78" data-rot="2"><div class="stk"><span class="w" data-s="24.19">Image</span><span class="w" data-s="24.70">optimization…</span></div></div>
+    <div id="g14" class="grp top r" data-in="25.80" data-out="27.32" data-rot="-2"><div class="stk big yellow"><span class="w" data-s="25.84">for</span><span class="w" data-s="26.05">TanStack</span><span class="w" data-s="26.75">Start!</span></div></div>
+    <div id="g15" class="grp top r" data-in="27.36" data-out="29.12" data-rot="2"><div class="stk big taro"><span class="w" data-s="27.40">and</span><span class="w" data-s="27.60">for</span><span class="w" data-s="28.06">Effect</span><span class="w" data-s="28.49">UI!</span></div></div>
+    <div id="g16" class="grp top c" data-in="29.16" data-out="31.00" data-rot="-2" data-shake="1"><div class="stk big pink"><span class="w" data-s="29.20">We</span><span class="w" data-s="29.40">even</span><span class="w" data-s="29.70">got</span><span class="w" data-s="30.16">ThumbHash!</span></div></div>
+    <div id="g17" class="grp mid r" data-in="32.40" data-out="34.20" data-rot="-4"><div class="stk small"><span class="w" data-s="32.47">Oh.</span></div></div>
+    <div id="g18" class="grp mid r" data-in="34.28" data-out="36.60" data-rot="2"><div class="stk small"><span class="w" data-s="34.33">…that's</span><span class="w" data-s="34.69">a</span><span class="w" data-s="34.80">lot</span><span class="w" data-s="35.10">of</span><span class="w em" data-s="35.32">dead</span><span class="w em" data-s="35.68">code.</span></div></div>
+    <div id="g19" class="grp top c" data-in="43.20" data-out="45.95" data-rot="-1.5" data-muffled="1"><div class="stk muffled"><span class="w" data-s="43.24">…still</span><span class="w" data-s="43.61">cheaper</span><span class="w" data-s="44.05">than</span><span class="w emy" data-s="44.44">fifty</span><span class="w emy" data-s="44.90">cents.</span></div></div>
   </div>
 
   <script>
-    // Frame-accurate word timings from monologue_bloody_base.mp4 (whisper.cpp medium.en DTW + 25ms audio RMS)
-    const GROUPS = [
-      // ACT I: Calm gothic sipping (0.00-2.26s is slurping silence)
-      { id: "g01", start: 2.26, end: 3.40, mode: "poetic", mist: "mist-light", align: "left", rot: -1.8, box: { left: 124, top: 300, width: 410 }, lines: [
-        [{ t: "They", s: 2.28, cls: "w-gothic-sm" }, { t: "said", s: 2.50, cls: "w-gothic-sm" }],
-        [{ t: "WASM", s: 2.72, cls: "w-violet", size: 62, echo: "echo-violet" }, { t: "shaking", s: 3.00, cls: "w-gothic", size: 60 }]
-      ] },
-      { id: "g02", start: 3.40, end: 4.48, mode: "poetic", mist: "mist-light", align: "right", rot: -2.4, box: { left: 680, top: 265, width: 440 }, lines: [
-        [{ t: "wasn't", s: 3.42, cls: "w-gothic-sm" }],
-        [{ t: "POSSIBLE.", s: 3.86, cls: "w-violet", size: 68, echo: "echo-violet", slam: true }]
-      ] },
-      { id: "g03", start: 4.52, end: 6.18, mode: "poetic", mist: "mist-light", align: "left", rot: 1.4, box: { left: 124, top: 1200, width: 996 }, lines: [
-        [{ t: "They", s: 4.52, cls: "w-gothic-sm" }, { t: "said", s: 4.74, cls: "w-gothic-sm" }, { t: "binaries", s: 4.98, cls: "w-gothic" }],
-        [{ t: "are", s: 5.44, cls: "w-gothic-sm" }, { t: "brittle,", s: 5.66, cls: "w-gothic", size: 70 }]
-      ] },
-      { id: "g04", start: 6.20, end: 8.42, mode: "poetic", mist: "mist-violet", align: "right", rot: -2.2, box: { left: 600, top: 210, width: 520 }, lines: [
-        [{ t: "MONOLITHS,", s: 6.20, cls: "w-violet", size: 68, echo: "echo-violet", slam: true, shake: true }],
-        [{ t: "untouchable.", s: 7.16, cls: "w-gothic", size: 62 }]
-      ] },
-
-      // ACT II: Escalating stats spiral
-      { id: "g05", start: 8.56, end: 10.76, mode: "stat", mist: "mist-violet", align: "center", rot: -2.6, box: { left: 124, top: 175, width: 996 }, lines: [
-        [{ t: "Vain,", s: 8.58, cls: "w-gothic", size: 62 }, { t: "bloated,", s: 9.04, cls: "w-gothic", size: 62 }],
-        [{ t: "VERMINOUS", s: 9.56, cls: "w-violet", size: 70, echo: "echo-violet", slam: true, shake: true }, { t: "MEGABYTES!", s: 10.12, cls: "w-amber", size: 70, echo: "echo-amber", slam: true, shake: true }]
-      ] },
-      { id: "g06", start: 10.80, end: 12.22, mode: "stat", mist: "", align: "left", rot: -3.2, box: { left: 124, top: 1125, width: 820 }, lines: [
-        [{ t: "30 MB", s: 10.82, cls: "w-amber", size: 80, echo: "echo-amber", slam: true }, { t: "of", s: 11.46, cls: "w-sub" }, { t: "FFmpeg", s: 11.68, cls: "w-violet", size: 74, echo: "echo-violet", slam: true }]
-      ] },
-      { id: "g07", start: 12.24, end: 13.92, mode: "stat", mist: "", shock: "shock-mint", shockAt: 12.26, align: "right", rot: 3.4, box: { left: 124, top: 176, width: 996 }, lines: [
-        [{ t: "→ 370 KB", s: 12.26, cls: "w-mint", size: 92, echo: "echo-mint", slam: true, shake: true }],
-        [{ t: "Brotli!", s: 13.48, cls: "w-tag-mint", size: 60, slam: true }]
-      ] },
-      { id: "g08", start: 13.94, end: 15.76, mode: "stat", mist: "", align: "left", rot: -2.8, box: { left: 124, top: 1140, width: 996 }, lines: [
-        [{ t: "14 MB", s: 13.94, cls: "w-amber", size: 78, echo: "echo-amber", slam: true }, { t: "of", s: 14.66, cls: "w-sub" }, { t: "ONNX", s: 14.80, cls: "w-violet", size: 74, echo: "echo-violet", slam: true }],
-        [{ t: "neural", s: 15.12, cls: "w-sub", size: 54 }, { t: "nets,", s: 15.42, cls: "w-sub", size: 54 }]
-      ] },
-      { id: "g09", start: 15.80, end: 17.75, mode: "stat", mist: "", shock: "shock-mint", shockAt: 15.84, align: "right", rot: 4.0, box: { left: 610, top: 530, width: 510 }, lines: [
-        [{ t: "54", s: 15.84, cls: "w-mint-hero", echo: "echo-mint", slam: true, shake: true }, { t: "KB!", s: 16.25, cls: "w-mint-hero", echo: "echo-mint", slam: true, shake: true }]
-      ] },
-      { id: "g10", start: 17.88, end: 19.62, mode: "stat", mist: "mist-violet", shock: "", shockAt: 19.04, align: "center", rot: -3.0, box: { left: 124, top: 174, width: 996 }, lines: [
-        [{ t: "Rust", s: 17.90, cls: "w-sub", size: 56 }, { t: "Photon?", s: 18.16, cls: "w-amber", size: 62 }],
-        [{ t: "99%", s: 18.50, cls: "w-mint", size: 84, echo: "echo-mint", slam: true }, { t: "VAPORIZED!", s: 19.04, cls: "w-violet", size: 78, echo: "echo-violet", slam: true, shake: true }]
-      ] },
-      { id: "g11", start: 19.62, end: 20.42, mode: "stat", mist: "", shock: "shock-mint", shockAt: 19.64, align: "right", rot: 3.6, box: { left: 124, top: 1150, width: 996 }, lines: [
-        [{ t: "16", s: 19.64, cls: "w-mint-hero", size: 108, echo: "echo-mint", slam: true, shake: true }, { t: "KB!", s: 19.96, cls: "w-mint-hero", size: 108, echo: "echo-mint", slam: true }]
-      ] },
-      { id: "g12", start: 20.42, end: 22.42, mode: "rapid", mist: "", align: "center", rot: -2.4, box: { left: 124, top: 1130, width: 996 }, lines: [
-        [{ t: "PNG,", s: 20.44, cls: "w-tag", slam: true }, { t: "JPEG,", s: 20.72, cls: "w-tag", slam: true }, { t: "WebP,", s: 21.18, cls: "w-tag", slam: true }, { t: "HEIC,", s: 21.52, cls: "w-tag", slam: true }],
-        [{ t: "ThumbHash!", s: 21.96, cls: "w-tag-mint", size: 66, echo: "echo-mint", slam: true }]
-      ] },
-      { id: "g13", start: 22.44, end: 23.54, mode: "stat", mist: "mist-violet", align: "center", rot: 2.2, box: { left: 124, top: 174, width: 996 }, lines: [
-        [{ t: "Full", s: 22.48, cls: "w-sub", size: 52 }, { t: "edge", s: 22.68, cls: "w-sub", size: 52 }, { t: "image", s: 22.86, cls: "w-sub", size: 52 }],
-        [{ t: "OPTIMIZER", s: 23.10, cls: "w-violet", size: 78, echo: "echo-violet", slam: true }]
-      ] },
-      { id: "g14", start: 23.54, end: 25.34, mode: "stat", mist: "", shock: "shock-mint", shockAt: 24.46, align: "center", rot: -3.0, box: { left: 124, top: 1130, width: 996 }, lines: [
-        [{ t: "Cloudflare", s: 23.58, cls: "w-amber", size: 58 }, { t: "Free Tier:", s: 24.00, cls: "w-sub", size: 52 }],
-        [{ t: "336", s: 24.46, cls: "w-mint", size: 96, echo: "echo-mint", slam: true, shake: true }, { t: "KB!", s: 24.82, cls: "w-mint", size: 96, echo: "echo-mint", slam: true }]
-      ] },
-      { id: "g15", start: 25.36, end: 27.10, mode: "stat", mist: "", align: "center", rot: 2.6, box: { left: 124, top: 176, width: 996 }, lines: [
-        [{ t: "ZERO", s: 25.38, cls: "w-mint", size: 80, echo: "echo-mint", slam: true, shake: true }, { t: "Docker.", s: 25.66, cls: "cap-word", size: 64 }],
-        [{ t: "ZERO", s: 26.08, cls: "w-mint", size: 80, echo: "echo-mint", slam: true, shake: true }, { t: "server.", s: 26.36, cls: "cap-word", size: 64 }]
-      ] },
-
-      // ACT III: Manic tree-shaking climax
-      { id: "g16", start: 28.16, end: 29.10, mode: "manic", mist: "mist-violet", shock: "", shockAt: 28.18, align: "right", rot: -4.8, box: { left: 480, top: 210, width: 640 }, lines: [
-        [{ t: "SHAKE", s: 28.18, cls: "w-shake", echo: "echo-violet", slam: true, shake: true }],
-        [{ t: "the", s: 28.44, cls: "w-sub", size: 50 }, { t: "TABLES!", s: 28.60, cls: "w-shake-amber", size: 82, echo: "echo-amber", slam: true, shake: true }]
-      ] },
-      { id: "g17", start: 29.12, end: 30.02, mode: "manic", mist: "mist-violet", shock: "", shockAt: 29.14, align: "right", rot: 4.5, box: { left: 480, top: 575, width: 640 }, lines: [
-        [{ t: "SHAKE", s: 29.14, cls: "w-shake", echo: "echo-violet", slam: true, shake: true }],
-        [{ t: "the", s: 29.42, cls: "w-sub", size: 50 }, { t: "DATA!", s: 29.58, cls: "w-shake-amber", size: 88, echo: "echo-amber", slam: true, shake: true }]
-      ] },
-      { id: "g18", start: 30.04, end: 31.48, mode: "manic", mist: "mist-violet", shock: "shock-crimson", shockAt: 30.54, align: "right", rot: -4.4, box: { left: 370, top: 940, width: 750 }, lines: [
-        [{ t: "SHAKE", s: 30.06, cls: "w-shake", size: 90, echo: "echo-violet", slam: true, shake: true }, { t: "the", s: 30.34, cls: "w-sub", size: 48 }],
-        [{ t: "DEAD", s: 30.54, cls: "w-shake-crimson", size: 86, echo: "echo-crimson", slam: true, shake: true }, { t: "BRANCHES!", s: 30.78, cls: "w-shake-amber", size: 74, echo: "echo-amber", slam: true, shake: true }]
-      ] },
-      { id: "g19", start: 31.56, end: 33.14, mode: "manic", mist: "mist-violet", shock: "", shockAt: 32.08, align: "right", rot: 3.6, box: { left: 370, top: 215, width: 750 }, lines: [
-        [{ t: "Watch", s: 31.60, cls: "w-sub", size: 54 }, { t: "the", s: 31.88, cls: "w-sub", size: 54 }],
-        [{ t: "VTABLES", s: 32.08, cls: "w-shake", size: 84, echo: "echo-violet", slam: true, shake: true }, { t: "FALL!", s: 32.68, cls: "w-shake-amber", size: 84, echo: "echo-amber", slam: true, shake: true }]
-      ] },
-      { id: "g20", start: 33.18, end: 34.95, mode: "manic", mist: "mist-violet", shock: "shock-crimson", shockAt: 33.72, align: "right", rot: -3.8, box: { left: 310, top: 720, width: 810 }, lines: [
-        [{ t: "Watch", s: 33.20, cls: "w-sub", size: 54 }, { t: "the", s: 33.48, cls: "w-sub", size: 54 }, { t: "DEAD", s: 33.72, cls: "w-shake-crimson", size: 86, echo: "echo-crimson", slam: true, shake: true }],
-        [{ t: "MEGABYTES—", s: 34.02, cls: "w-shake", size: 82, echo: "echo-violet", slam: true, shake: true }]
-      ] },
-
-      // ACT IV: Quiet suspense pause beside looming monolith
-      { id: "g21", start: 37.46, end: 38.28, mode: "suspense", mist: "mist-light", align: "center", rot: -1.2, box: { left: 510, top: 650, width: 560 }, lines: [
-        [{ t: "...Wait.", s: 37.48, cls: "w-gothic", size: 68, tremble: true }]
-      ] },
-      { id: "g22", start: 38.30, end: 41.25, mode: "suspense", mist: "mist-light", align: "center", rot: 1.0, box: { left: 410, top: 635, width: 700 }, lines: [
-        [{ t: "Did", s: 38.32, cls: "w-gothic-sm", size: 56 }, { t: "I", s: 38.48, cls: "w-gothic-sm", size: 56 }, { t: "forget", s: 38.68, cls: "w-gothic", size: 62 }],
-        [{ join: [{ t: "--gc-", s: 39.20, cls: "w-flag", tremble: true }, { t: "data-", s: 39.78, cls: "w-flag", tremble: true }, { t: "profile?", s: 40.26, cls: "w-flag", tremble: true }] }]
-      ] },
-
-      // ACT V (42.14-46.40s): ZERO text overlay on scream or crush (crimson impact flash only)
-
-      // ACT VI: Ghostly whispered punchline beneath fallen monolith
-      { id: "g23", start: 48.02, end: 49.88, mode: "whisper", mist: "mist-light", align: "center", rot: 0, box: { left: 124, top: 1418, width: 996 }, lines: [
-        [{ t: "...still", s: 48.04, cls: "w-gothic-sm", size: 52 }, { t: "fits", s: 48.55, cls: "w-gothic-sm", size: 52 }, { t: "on", s: 48.74, cls: "w-gothic-sm", size: 52 }, { t: "Cloudflare.", s: 49.08, cls: "w-whisper-mint", size: 58 }]
-      ] }
-    ];
-
-    const stage = document.getElementById("cap-stage");
     const tl = gsap.timeline({ paused: true });
-
-    // Bloody crimson vignette flash locked to exact 44.16s splat frame (peak 44.24s)
-    tl.fromTo("#blood-flash", { opacity: 0 }, { opacity: 1, duration: 0.08, ease: "power4.out" }, 44.16);
-    tl.to("#blood-flash", { opacity: 0, duration: 0.86, ease: "power2.inOut" }, 44.26);
-
-    function createWordNode(w, idBase) {
-      const wrap = document.createElement("span");
-      wrap.className = "word-wrap";
-      let echoEl = null;
-      if (w.echo) {
-        echoEl = document.createElement("span");
-        echoEl.className = "word-echo " + w.cls + " " + w.echo;
-        echoEl.textContent = w.t;
-        echoEl.setAttribute("data-layout-ignore", "true");
-        echoEl.setAttribute("aria-hidden", "true");
-        if (w.size) echoEl.style.fontSize = w.size + "px";
-        wrap.appendChild(echoEl);
-      }
-      const sp = document.createElement("span");
-      sp.id = idBase;
-      sp.className = "cap-word " + (w.cls || "");
-      sp.textContent = w.t;
-      if (w.size) sp.style.fontSize = w.size + "px";
-      wrap.appendChild(sp);
-      return { wrap, sp, echoEl, spec: w };
-    }
-
-    GROUPS.forEach((g) => {
-      const grpEl = document.createElement("div");
-      grpEl.id = g.id;
-      grpEl.className = "cap-group mode-" + g.mode + " align-" + (g.align || "center");
-      grpEl.style.left = g.box.left + "px";
-      grpEl.style.top = g.box.top + "px";
-      grpEl.style.width = g.box.width + "px";
-
-      const mist = document.createElement("div");
-      mist.className = "cap-mist" + (g.mist ? " " + g.mist : "");
-      mist.setAttribute("data-layout-ignore", "true");
-      grpEl.appendChild(mist);
-
-      let shockEl = null;
-      if (g.shock !== undefined) {
-        shockEl = document.createElement("div");
-        shockEl.className = "fx-shock" + (g.shock ? " " + g.shock : "");
-        shockEl.setAttribute("data-layout-ignore", "true");
-        grpEl.appendChild(shockEl);
-      }
-
-      const linesWrap = document.createElement("div");
-      linesWrap.className = "cap-lines";
-      const wordItems = [];
-      let wIdx = 0;
-
-      g.lines.forEach((lineTokens) => {
-        const lineEl = document.createElement("div");
-        lineEl.className = "cap-line";
-        lineTokens.forEach((tok) => {
-          if (tok.join) {
-            const joinEl = document.createElement("span");
-            joinEl.className = "token-join";
-            tok.join.forEach((sub) => {
-              const item = createWordNode(sub, g.id + "_w" + wIdx++);
-              joinEl.appendChild(item.wrap);
-              wordItems.push(item);
-            });
-            lineEl.appendChild(joinEl);
-          } else {
-            const item = createWordNode(tok, g.id + "_w" + wIdx++);
-            lineEl.appendChild(item.wrap);
-            wordItems.push(item);
-          }
-        });
-        linesWrap.appendChild(lineEl);
-      });
-
-      grpEl.appendChild(linesWrap);
-      stage.appendChild(grpEl);
-
-      const baseRot = g.rot || 0;
-      tl.set(grpEl, { visibility: "visible", opacity: 1, rotation: baseRot, x: 0, y: 0, scale: 1 }, g.start);
-
-      if (g.mode === "poetic") {
-        tl.fromTo(grpEl, { y: 12, rotation: baseRot - 0.6 }, { y: -6, rotation: baseRot + 0.4, duration: Math.max(0.4, g.end - g.start), ease: "sine.out" }, g.start);
-      } else if (g.mode === "suspense") {
-        tl.fromTo(grpEl, { y: 8, scale: 0.96, rotation: baseRot }, { y: -8, scale: 1.02, rotation: baseRot - 0.8, duration: Math.max(0.4, g.end - g.start), ease: "sine.inOut" }, g.start);
-      } else if (g.mode === "whisper") {
-        tl.fromTo(grpEl, { y: 10, scale: 0.97 }, { y: -4, scale: 1.0, duration: Math.max(0.4, g.end - g.start), ease: "power1.out" }, g.start);
-      }
-
-      if (shockEl && g.shockAt !== undefined) {
-        tl.fromTo(shockEl, { opacity: 0.78, scale: 0.35 }, { opacity: 0, scale: 2.05, duration: 0.34, ease: "power3.out" }, g.shockAt);
-      }
-
-      wordItems.forEach(({ wrap, sp, echoEl, spec }, idx) => {
-        const t = Math.max(g.start, spec.s);
-        tl.set(wrap, { opacity: 0 }, g.start);
-
-        if (g.mode === "poetic") {
-          tl.fromTo(wrap, { opacity: 0, y: 14, scale: 0.94, filter: "blur(9px)" }, { opacity: 1, y: 0, scale: 1.0, filter: "blur(0px)", duration: 0.22, ease: "power3.out" }, t);
-        } else if (g.mode === "suspense") {
-          tl.fromTo(wrap, { opacity: 0, y: 6, filter: "blur(7px)" }, { opacity: 0.96, y: 0, filter: "blur(0px)", duration: 0.22, ease: "power2.out" }, t);
-          if (spec.tremble) {
-            tl.to(sp, { x: -2.2, y: 1.2, duration: 0.06, ease: "none" }, t + 0.14);
-            tl.to(sp, { x: 2.0, y: -1.4, duration: 0.06, ease: "none" }, t + 0.20);
-            tl.to(sp, { x: -1.6, y: 0.9, duration: 0.06, ease: "none" }, t + 0.26);
-            tl.to(sp, { x: 1.2, y: -0.6, duration: 0.06, ease: "none" }, t + 0.32);
-            tl.to(sp, { x: 0, y: 0, duration: 0.08, ease: "power1.out" }, t + 0.38);
-          }
-        } else if (g.mode === "whisper") {
-          tl.fromTo(wrap, { opacity: 0, y: 8, filter: "blur(11px)" }, { opacity: 0.92, y: 0, filter: "blur(0px)", duration: 0.26, ease: "power2.out" }, t);
-        } else if (g.mode === "rapid") {
-          const dir = idx % 2 === 0 ? -24 : 24;
-          tl.fromTo(wrap, { opacity: 0, x: dir, scale: 1.26, filter: "blur(5px)" }, { opacity: 1, x: 0, scale: 1.0, filter: "blur(0px)", duration: 0.14, ease: "power4.out" }, t);
-        } else if (g.mode === "manic") {
-          tl.fromTo(wrap, { opacity: 0, scale: spec.slam ? 1.48 : 1.16, y: spec.slam ? -12 : 10, filter: "blur(6px)" }, { opacity: 1, scale: 1.0, y: 0, filter: "blur(0px)", duration: spec.slam ? 0.13 : 0.11, ease: "expo.out" }, t);
-        } else if (spec.slam) {
-          tl.fromTo(wrap, { opacity: 0, scale: 1.44, y: -12, filter: "blur(6px)" }, { opacity: 1, scale: 1.0, y: 0, filter: "blur(0px)", duration: 0.15, ease: "expo.out" }, t);
+    document.querySelectorAll("#root .grp").forEach((g) => {
+      const s = +g.dataset.in, e = +g.dataset.out, rot = +(g.dataset.rot || 0);
+      const stk = g.querySelector(".stk");
+      tl.set(g, { visibility: "visible", opacity: 1 }, s);
+      tl.fromTo(stk, { scale: 0.45, rotation: rot - 9, y: 30 },
+        { scale: 1, rotation: rot, y: 0, duration: 0.3, ease: "back.out(2.4)" }, s);
+      g.querySelectorAll(".w").forEach((w, i) => {
+        const t = Math.max(s, +w.dataset.s);
+        if (g.dataset.slam) {
+          tl.fromTo(w, { opacity: 0, scale: 1.9, y: -20 }, { opacity: 1, scale: 1, y: 0, duration: 0.16, ease: "expo.out" }, t);
+          tl.fromTo(stk, { x: -10 }, { x: 0, duration: 0.22, ease: "elastic.out(1.2, 0.3)" }, t + 0.04);
+        } else if (g.dataset.muffled) {
+          tl.fromTo(w, { opacity: 0, scaleY: 0.6 }, { opacity: 0.9, scaleY: 1, duration: 0.25, ease: "power2.out" }, t);
         } else {
-          tl.fromTo(wrap, { opacity: 0, y: 16, scale: 0.92, filter: "blur(4px)" }, { opacity: 1, y: 0, scale: 1.0, filter: "blur(0px)", duration: 0.14, ease: "power3.out" }, t);
+          tl.fromTo(w, { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.13, ease: "power3.out" }, t);
         }
-
-        if (echoEl) {
-          const shiftX = idx % 2 === 0 ? 10 : -10;
-          tl.fromTo(echoEl, { opacity: 0.78, scale: 1.04, x: shiftX, y: -4, filter: "blur(1px)" }, { opacity: 0, scale: 1.32, x: shiftX * 2.2, y: -10, filter: "blur(8px)", duration: 0.28, ease: "power3.out" }, t + 0.01);
-        }
-
-        if (spec.shake) {
-          const amp = g.mode === "manic" ? 9 : 6;
-          const rAmp = g.mode === "manic" ? 2.8 : 1.8;
-          tl.to(sp, { x: -amp, y: 3, rotation: -rAmp, duration: 0.035, ease: "none" }, t + 0.02);
-          tl.to(sp, { x: amp, y: -3, rotation: rAmp, duration: 0.035, ease: "none" }, t + 0.055);
-          tl.to(sp, { x: -amp * 0.65, y: 2, rotation: -rAmp * 0.6, duration: 0.035, ease: "none" }, t + 0.09);
-          tl.to(sp, { x: amp * 0.35, y: -1, rotation: rAmp * 0.3, duration: 0.035, ease: "none" }, t + 0.125);
-          tl.to(sp, { x: 0, y: 0, rotation: 0, duration: 0.06, ease: "power2.out" }, t + 0.16);
+        if (g.dataset.shake) {
+          [-9, 8, -6, 4, 0].forEach((x, k) => tl.to(w, { x, rotation: x / 3, duration: 0.04, ease: "none" }, t + 0.05 + k * 0.04));
         }
       });
-
-      const softExit = g.mode === "poetic" || g.mode === "suspense" || g.mode === "whisper";
-      const exitDur = softExit ? 0.16 : 0.09;
-      const exitAt = Math.max(g.start + 0.12, g.end - exitDur);
-      tl.to(grpEl, { opacity: 0, y: -10, scale: softExit ? 1 : 0.94, filter: softExit ? "blur(7px)" : "blur(4px)", duration: exitDur, ease: softExit ? "power2.in" : "power3.in" }, exitAt);
-      tl.set(grpEl, { opacity: 0, visibility: "hidden", filter: "none" }, g.end);
+      tl.to(stk, { scale: 0.88, opacity: 0, duration: 0.12, ease: "power2.in" }, e - 0.12);
+      tl.set(g, { opacity: 0, visibility: "hidden" }, e);
     });
-
-    tl.to({}, { duration: 0.05 }, 49.90);
+    tl.to({}, { duration: 0.01 }, 48.59);
     window.__timelines = window.__timelines || {};
     window.__timelines["captions"] = tl;
   </script>

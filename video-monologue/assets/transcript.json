@@ -1,0 +1,422 @@
+[
+  {
+    "text": "50",
+    "start": 0.02,
+    "end": 1.82,
+    "id": "w0"
+  },
+  {
+    "text": "cents",
+    "start": 1.84,
+    "end": 3.23,
+    "id": "w1"
+  },
+  {
+    "text": "per",
+    "start": 3.53,
+    "end": 3.58,
+    "id": "w2"
+  },
+  {
+    "text": "thousand",
+    "start": 3.58,
+    "end": 4.23,
+    "id": "w3"
+  },
+  {
+    "text": "images.",
+    "start": 4.23,
+    "end": 5.12,
+    "id": "w4"
+  },
+  {
+    "text": "That's",
+    "start": 5.12,
+    "end": 5.34,
+    "id": "w5"
+  },
+  {
+    "text": "what",
+    "start": 5.35,
+    "end": 5.49,
+    "id": "w6"
+  },
+  {
+    "text": "Cloudflare",
+    "start": 5.49,
+    "end": 5.88,
+    "id": "w7"
+  },
+  {
+    "text": "charges",
+    "start": 5.88,
+    "end": 6.4,
+    "id": "w8"
+  },
+  {
+    "text": "to",
+    "start": 6.4,
+    "end": 6.58,
+    "id": "w9"
+  },
+  {
+    "text": "resize",
+    "start": 6.58,
+    "end": 6.75,
+    "id": "w10"
+  },
+  {
+    "text": "a",
+    "start": 6.75,
+    "end": 6.78,
+    "id": "w11"
+  },
+  {
+    "text": "picture.",
+    "start": 6.78,
+    "end": 7,
+    "id": "w12"
+  },
+  {
+    "text": "Resize!",
+    "start": 8,
+    "end": 9,
+    "id": "w13"
+  },
+  {
+    "text": "A",
+    "start": 9,
+    "end": 9.18,
+    "id": "w14"
+  },
+  {
+    "text": "picture!",
+    "start": 9.18,
+    "end": 11,
+    "id": "w15"
+  },
+  {
+    "text": "So",
+    "start": 11,
+    "end": 11.22,
+    "id": "w16"
+  },
+  {
+    "text": "I",
+    "start": 11.22,
+    "end": 11.24,
+    "id": "w17"
+  },
+  {
+    "text": "said,",
+    "start": 11.54,
+    "end": 12,
+    "id": "w18"
+  },
+  {
+    "text": "I'll",
+    "start": 12,
+    "end": 12.31,
+    "id": "w19"
+  },
+  {
+    "text": "run",
+    "start": 12.31,
+    "end": 12.54,
+    "id": "w20"
+  },
+  {
+    "text": "it",
+    "start": 12.54,
+    "end": 12.64,
+    "id": "w21"
+  },
+  {
+    "text": "on",
+    "start": 12.64,
+    "end": 12.9,
+    "id": "w22"
+  },
+  {
+    "text": "your",
+    "start": 12.9,
+    "end": 13.14,
+    "id": "w23"
+  },
+  {
+    "text": "workers!",
+    "start": 13.19,
+    "end": 14,
+    "id": "w24"
+  },
+  {
+    "text": "Myself!",
+    "start": 14,
+    "end": 15,
+    "id": "w25"
+  },
+  {
+    "text": "But",
+    "start": 15,
+    "end": 15.51,
+    "id": "w26"
+  },
+  {
+    "text": "image",
+    "start": 15.51,
+    "end": 16.02,
+    "id": "w27"
+  },
+  {
+    "text": "libraries",
+    "start": 16.02,
+    "end": 16.86,
+    "id": "w28"
+  },
+  {
+    "text": "are",
+    "start": 16.87,
+    "end": 17.2,
+    "id": "w29"
+  },
+  {
+    "text": "huge.",
+    "start": 17.2,
+    "end": 18,
+    "id": "w30"
+  },
+  {
+    "text": "30",
+    "start": 18,
+    "end": 18.21,
+    "id": "w31"
+  },
+  {
+    "text": "megabytes",
+    "start": 18.49,
+    "end": 19.03,
+    "id": "w32"
+  },
+  {
+    "text": "of",
+    "start": 19.1,
+    "end": 19.19,
+    "id": "w33"
+  },
+  {
+    "text": "WebAssembly,",
+    "start": 19.19,
+    "end": 20.18,
+    "id": "w34"
+  },
+  {
+    "text": "and",
+    "start": 20.18,
+    "end": 20.45,
+    "id": "w35"
+  },
+  {
+    "text": "97%",
+    "start": 20.45,
+    "end": 21.05,
+    "id": "w36"
+  },
+  {
+    "text": "of",
+    "start": 21.11,
+    "end": 21.25,
+    "id": "w37"
+  },
+  {
+    "text": "it",
+    "start": 21.35,
+    "end": 21.47,
+    "id": "w38"
+  },
+  {
+    "text": "never",
+    "start": 21.47,
+    "end": 21.91,
+    "id": "w39"
+  },
+  {
+    "text": "even",
+    "start": 21.97,
+    "end": 22.3,
+    "id": "w40"
+  },
+  {
+    "text": "runs.",
+    "start": 22.3,
+    "end": 23,
+    "id": "w41"
+  },
+  {
+    "text": "So",
+    "start": 24.01,
+    "end": 24.15,
+    "id": "w42"
+  },
+  {
+    "text": "I",
+    "start": 24.15,
+    "end": 24.22,
+    "id": "w43"
+  },
+  {
+    "text": "shook",
+    "start": 24.22,
+    "end": 24.6,
+    "id": "w44"
+  },
+  {
+    "text": "it!",
+    "start": 24.6,
+    "end": 24.98,
+    "id": "w45"
+  },
+  {
+    "text": "Shake",
+    "start": 24.98,
+    "end": 25.36,
+    "id": "w46"
+  },
+  {
+    "text": "out",
+    "start": 25.36,
+    "end": 25.59,
+    "id": "w47"
+  },
+  {
+    "text": "the",
+    "start": 25.59,
+    "end": 25.82,
+    "id": "w48"
+  },
+  {
+    "text": "dead",
+    "start": 25.82,
+    "end": 26.12,
+    "id": "w49"
+  },
+  {
+    "text": "code!",
+    "start": 26.12,
+    "end": 26.57,
+    "id": "w50"
+  },
+  {
+    "text": "Every",
+    "start": 26.68,
+    "end": 27.03,
+    "id": "w51"
+  },
+  {
+    "text": "function",
+    "start": 27.03,
+    "end": 27.64,
+    "id": "w52"
+  },
+  {
+    "text": "nobody",
+    "start": 27.64,
+    "end": 28.1,
+    "id": "w53"
+  },
+  {
+    "text": "calls!",
+    "start": 28.1,
+    "end": 28.64,
+    "id": "w54"
+  },
+  {
+    "text": "Shake",
+    "start": 28.88,
+    "end": 29.06,
+    "id": "w55"
+  },
+  {
+    "text": "it",
+    "start": 29.11,
+    "end": 29.24,
+    "id": "w56"
+  },
+  {
+    "text": "all",
+    "start": 29.24,
+    "end": 29.47,
+    "id": "w57"
+  },
+  {
+    "text": "out!",
+    "start": 29.47,
+    "end": 30,
+    "id": "w58"
+  },
+  {
+    "text": "That's",
+    "start": 30,
+    "end": 31.002,
+    "id": "w59"
+  },
+  {
+    "text": "a",
+    "start": 31.002,
+    "end": 32.005,
+    "id": "w60"
+  },
+  {
+    "text": "lot",
+    "start": 32.005,
+    "end": 33.008,
+    "id": "w61"
+  },
+  {
+    "text": "of",
+    "start": 33.008,
+    "end": 34.01,
+    "id": "w62"
+  },
+  {
+    "text": "dead",
+    "start": 34.01,
+    "end": 34.16,
+    "id": "w63"
+  },
+  {
+    "text": "code!",
+    "start": 34.16,
+    "end": 36,
+    "id": "w64"
+  },
+  {
+    "text": "Still",
+    "start": 36,
+    "end": 38.007,
+    "id": "w65"
+  },
+  {
+    "text": "cheaper",
+    "start": 38.007,
+    "end": 40.013,
+    "id": "w66"
+  },
+  {
+    "text": "than",
+    "start": 40.013,
+    "end": 42.02,
+    "id": "w67"
+  },
+  {
+    "text": "50",
+    "start": 42.02,
+    "end": 43.31,
+    "id": "w68"
+  },
+  {
+    "text": "cents.",
+    "start": 43.31,
+    "end": 45,
+    "id": "w69"
+  }
+]

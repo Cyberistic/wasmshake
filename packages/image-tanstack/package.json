@@ -1,20 +1,43 @@
 {
-  "name": "@wasmshake/image-tanstack",
+  "name": "@wasmshake/image-transform-tanstack",
   "version": "0.10.0",
-  "description": "Zero-CLS responsive <Image> component (next/image & @unpic/react ergonomics) with built-in ThumbHash blur-up and TanStack Query SSR prefetching for WasmShake Edge Image Transform",
+  "description": "Zero-CLS responsive <Image> component with built-in ThumbHash blur-up, opacity blending, and TanStack Query SSR prefetching for Cloudflare Edge Image Transform",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Cyberistic/wasmshake.git",
+    "directory": "packages/image-tanstack"
+  },
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "import": "./src/index.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
-  "files": ["src"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "peerDependencies": {
     "@tanstack/react-query": ">=5.0.0",
     "react": ">=18.0.0"
   },
+  "keywords": [
+    "wasmshake",
+    "tanstack",
+    "tanstack-start",
+    "tanstack-query",
+    "image-optimization",
+    "thumbhash",
+    "cloudflare-workers",
+    "react"
+  ],
   "sideEffects": false
 }

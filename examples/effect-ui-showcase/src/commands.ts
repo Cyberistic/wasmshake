@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Command } from "effect/ui";
-import { ImageTransformer, makeImageTransformerLayer } from "@wasmshake/image-effect";
-import { ImageFormatSchema } from "@wasmshake/image-effect/ui";
+import { ImageTransformer, makeImageTransformerLayer } from "@wasmshake/image-transform-effect";
+import { ImageFormatSchema } from "@wasmshake/image-transform-effect/ui";
 import { EDGE_CDN_URL, SHOWCASE_PHOTOS } from "./photos";
 
 export const BatchTelemetrySchema = Schema.Struct({

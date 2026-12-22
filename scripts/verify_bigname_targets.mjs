@@ -508,39 +508,77 @@ export class Svc {
 
       if (phase === 'trace') {
         await pg.exec(`
-          CREATE TABLE accounts (id SERIAL PRIMARY KEY, owner TEXT NOT NULL, tier TEXT NOT NULL, balance INT NOT NULL);
+          CREATE TABLE plans (id SERIAL PRIMARY KEY, code TEXT NOT NULL, monthly_fee INT NOT NULL);
+          CREATE TABLE accounts (id SERIAL PRIMARY KEY, plan_id INT NOT NULL, owner TEXT NOT NULL, tier TEXT NOT NULL, balance INT NOT NULL);
           CREATE INDEX idx_accounts_tier ON accounts (tier);
-          INSERT INTO accounts (owner, tier, balance) VALUES
-            ('Alice', 'pro', 1200), ('Bob', 'free', 350),
-            ('Carol', 'pro', 2400), ('Dave', 'free', 150);
+          CREATE INDEX idx_accounts_plan ON accounts (plan_id);
+          INSERT INTO plans (code, monthly_fee) VALUES ('pro', 49), ('free', 0), ('ent', 199);
+          BEGIN;
+          INSERT INTO accounts (plan_id, owner, tier, balance) VALUES
+            (1, 'Alice', 'pro', 1200), (2, 'Bob', 'free', 350),
+            (1, 'Carol', 'pro', 2400), (2, 'Dave', 'free', 150),
+            (99, 'Eve', 'trial', 800);
           UPDATE accounts SET balance = balance + 100 - 20 WHERE tier = 'pro';
           DELETE FROM accounts WHERE balance < 200 OR balance > 5000;
+          COMMIT;
+
+          CREATE TABLE hubs (id SERIAL PRIMARY KEY, tag TEXT NOT NULL, cap INT NOT NULL);
+          CREATE TABLE jobs (id SERIAL PRIMARY KEY, hub_id INT NOT NULL, kind TEXT NOT NULL, cost INT NOT NULL);
+          CREATE INDEX idx_jobs_hub ON jobs (hub_id);
+          INSERT INTO hubs (tag, cap) VALUES ('us', 50), ('eu', 60), ('ap', 40);
+          INSERT INTO jobs (hub_id, kind, cost) VALUES (1, 'a', 10), (2, 'b', 25), (1, 'c', 35), (2, 'a', 5);
         `);
         const r1 = await pg.query(
-          'SELECT tier, COUNT(*)::int AS cnt, SUM(balance)::int AS total FROM accounts GROUP BY tier ORDER BY tier ASC;'
+          'SELECT p.code, COUNT(*)::int AS cnt, SUM(a.balance)::int AS total, ROUND(AVG(a.balance), 2)::float8 AS avg_bal, MIN(a.balance)::int AS min_bal, MAX(a.balance)::int AS max_bal FROM accounts a JOIN plans p ON p.id = a.plan_id GROUP BY p.code ORDER BY p.code ASC;'
         );
         const r2 = await pg.query(
-          'SELECT id, owner, balance FROM accounts WHERE balance >= $1 ORDER BY balance DESC LIMIT $2;',
+          'SELECT a.owner, p.code AS plan_code, p.monthly_fee, a.balance FROM accounts a LEFT JOIN plans p ON p.id = a.plan_id WHERE a.balance >= $1 ORDER BY a.balance DESC LIMIT $2;',
           [300, 2]
         );
+        const r3 = await pg.query(
+          'SELECT j.kind, h.tag AS hub, h.cap, j.cost FROM jobs j LEFT JOIN hubs h ON h.id = j.hub_id WHERE j.cost >= $1 ORDER BY j.cost DESC LIMIT $2;',
+          [10, 3]
+        );
+        const r4 = await pg.query(
+          'SELECT tier, COUNT(*)::int AS cnt, SUM(balance)::int AS total FROM accounts WHERE balance >= $1 GROUP BY tier ORDER BY total DESC;',
+          [200]
+        );
         await pg.close();
-        result = { r1: r1.rows, r2: r2.rows };
+        result = { r1: r1.rows, r2: r2.rows, r3: r3.rows, r4: r4.rows };
       } else {
         await pg.exec(`
-          CREATE TABLE metrics (id SERIAL PRIMARY KEY, svc TEXT NOT NULL, region TEXT NOT NULL, latency_ms INT NOT NULL);
-          CREATE INDEX idx_metrics_region ON metrics (region);
-          INSERT INTO metrics (svc, region, latency_ms) VALUES
-            ('edge-img', 'iad', 18), ('edge-img', 'fra', 24),
-            ('sql-api', 'iad', 42), ('sql-api', 'fra', 55), ('tok-api', 'iad', 9);
-          UPDATE metrics SET latency_ms = latency_ms - 2 WHERE region = 'iad';
+          CREATE TABLE regions (id SERIAL PRIMARY KEY, code TEXT NOT NULL, sla_ms INT NOT NULL);
+          CREATE TABLE metrics (id SERIAL PRIMARY KEY, region_id INT NOT NULL, svc TEXT NOT NULL, latency_ms INT NOT NULL);
+          CREATE INDEX idx_metrics_region ON metrics (region_id);
+          INSERT INTO regions (code, sla_ms) VALUES ('iad', 30), ('fra', 40), ('nrt', 35);
+          BEGIN;
+          INSERT INTO metrics (region_id, svc, latency_ms) VALUES
+            (1, 'edge-img', 18), (2, 'edge-img', 24),
+            (1, 'sql-api', 42), (2, 'sql-api', 55), (1, 'tok-api', 9);
+          UPDATE metrics SET latency_ms = latency_ms - 2 WHERE region_id = 1;
           DELETE FROM metrics WHERE latency_ms > 50;
+          COMMIT;
+
+          CREATE TABLE customers (id SERIAL PRIMARY KEY, cust_name TEXT NOT NULL, country TEXT NOT NULL);
+          CREATE TABLE invoices (id SERIAL PRIMARY KEY, customer_id INT NOT NULL, sku TEXT NOT NULL, cents INT NOT NULL);
+          CREATE INDEX idx_invoices_cust ON invoices (customer_id);
+          INSERT INTO customers (cust_name, country) VALUES ('Acme', 'US'), ('Beta', 'DE');
+          INSERT INTO invoices (customer_id, sku, cents) VALUES
+            (1, 'wasm', 5000), (1, 'edge', 12000), (2, 'wasm', 7500), (99, 'misc', 900);
         `);
         const r1 = await pg.query(
-          'SELECT region, COUNT(*)::int AS cnt, SUM(latency_ms)::int AS total_ms FROM metrics GROUP BY region ORDER BY region ASC;'
+          'SELECT r.code AS region, COUNT(*)::int AS cnt, SUM(m.latency_ms)::int AS total_ms, ROUND(AVG(m.latency_ms), 2)::float8 AS avg_ms, MIN(m.latency_ms)::int AS min_ms, MAX(m.latency_ms)::int AS max_ms FROM metrics m JOIN regions r ON r.id = m.region_id GROUP BY r.code ORDER BY r.code ASC;'
         );
         const r2 = await pg.query(
-          'SELECT svc, region, latency_ms FROM metrics WHERE latency_ms >= $1 ORDER BY latency_ms DESC LIMIT $2;',
+          'SELECT m.svc, r.code AS region, r.sla_ms, m.latency_ms FROM metrics m LEFT JOIN regions r ON r.id = m.region_id WHERE m.latency_ms >= $1 ORDER BY m.latency_ms DESC LIMIT $2;',
           [15, 3]
+        );
+        const r3 = await pg.query(
+          'SELECT c.country, COUNT(*)::int AS invs, SUM(i.cents)::int AS rev FROM invoices i JOIN customers c ON c.id = i.customer_id GROUP BY c.country ORDER BY rev DESC;'
+        );
+        const r4 = await pg.query(
+          'SELECT i.sku, c.cust_name, i.cents FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id WHERE i.cents >= $1 ORDER BY i.cents DESC LIMIT $2;',
+          [1000, 3]
         );
         // Verify CF trampoline slot allocation/release when --cf-trampolines is enabled
         let cfSlotCheck = null;
@@ -551,7 +589,7 @@ export class Svc {
           cfSlotCheck = { baseSlot: cfManifest.baseSlot, totalSlots: cfManifest.totalSlots, testedSlot: slot };
         }
         await pg.close();
-        result = { r1: r1.rows, r2: r2.rows, cfSlotCheck };
+        result = { r1: r1.rows, r2: r2.rows, r3: r3.rows, r4: r4.rows, cfSlotCheck };
       }
     } else if (target === 'tiktoken') {
       const tiktoken = require(path.join(NM, 'tiktoken/init.cjs'));
@@ -1005,13 +1043,18 @@ const TARGETS = [
     version: () => pkgVersion('@electric-sql/pglite'),
     category: 'PostgreSQL 17 Database Engine (Emscripten dylink.0)',
     wasmRel: '@electric-sql/pglite/dist/pglite.wasm',
-    workloadDesc: 'CREATE TABLE/INDEX, INSERT, UPDATE, DELETE, GROUP BY, parameterized SELECT + 22-slot CF trampoline pool',
+    workloadDesc:
+      'CREATE TABLE/INDEX, BEGIN/COMMIT, INSERT/UPDATE/DELETE, JOIN/LEFT JOIN, GROUP BY (COUNT/SUM/AVG/MIN/MAX), parameterized SELECT + 22-slot CF trampoline pool',
     // Preserve 27-byte Custom(dylink.0) required by Emscripten dynamic loader
     staticFlags: ['--opt', '--superopt', '--icf=safe', '--trim-data-zeros', '--reorder-funcs'],
-    // Omit --gc-data-profile (Emscripten JS glue reads "locale -a" via UTF8ToString directly from HEAPU8)
-    // and omit --strip-custom (preserves 27B dylink.0); inject --cf-trampolines!
+    // Open-table call_indirect JS-callback .rodata tracing in `instrument --trace-data` catches
+    // Emscripten `addFunction` callbacks (e.g. `pgl_popen("locale -a", "r")` read via UTF8ToString),
+    // unlocking `--gc-data-profile` + `--prune-cold-blocks` + `--cf-trampolines` well under 1,024 KiB gz!
+    // Omit `--strip-custom` to preserve 27B `Custom(dylink.0)`.
     pgoTrapFlags: [
       '--on-cold=trap',
+      '--gc-data-profile',
+      '--prune-cold-blocks',
       '--opt',
       '--superopt',
       '--icf=safe',
@@ -1022,6 +1065,7 @@ const TARGETS = [
     // Measure split sizes too, while documenting dylink.0 custom-section limitation honestly
     pgoSplitFlags: [
       '--on-cold=split',
+      '--gc-data-profile',
       '--opt',
       '--superopt',
       '--icf=safe',

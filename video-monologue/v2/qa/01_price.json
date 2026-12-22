@@ -1,0 +1,352 @@
+{
+	"systeminfo": "WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | ",
+	"model": {
+		"type": "medium",
+		"multilingual": false,
+		"vocab": 51864,
+		"audio": {
+			"ctx": 1500,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"text": {
+			"ctx": 448,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"mels": 80,
+		"ftype": 1
+	},
+	"params": {
+		"model": "/Users/cyberistic/.cache/hyperframes/whisper/models/ggml-medium.en.bin",
+		"language": "en",
+		"translate": false
+	},
+	"result": {
+		"language": "en"
+	},
+	"transcription": [
+		{
+			"timestamps": {
+				"from": "00:00:00,000",
+				"to": "00:00:04,740"
+			},
+			"offsets": {
+				"from": 0,
+				"to": 4740
+			},
+			"text": " 50 cents per thousand images.",
+			"tokens": [
+				{
+					"text": "[_BEG_]",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,000"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 0
+					},
+					"id": 50363,
+					"p": 0.861165,
+					"t_dtw": -1
+				},
+				{
+					"text": " 50",
+					"timestamps": {
+						"from": "00:00:00,020",
+						"to": "00:00:01,820"
+					},
+					"offsets": {
+						"from": 20,
+						"to": 1820
+					},
+					"id": 2026,
+					"p": 0.525882,
+					"t_dtw": -1
+				},
+				{
+					"text": " cents",
+					"timestamps": {
+						"from": "00:00:01,890",
+						"to": "00:00:03,230"
+					},
+					"offsets": {
+						"from": 1890,
+						"to": 3230
+					},
+					"id": 16059,
+					"p": 0.937308,
+					"t_dtw": -1
+				},
+				{
+					"text": " per",
+					"timestamps": {
+						"from": "00:00:03,530",
+						"to": "00:00:03,560"
+					},
+					"offsets": {
+						"from": 3530,
+						"to": 3560
+					},
+					"id": 583,
+					"p": 0.620953,
+					"t_dtw": -1
+				},
+				{
+					"text": " thousand",
+					"timestamps": {
+						"from": "00:00:03,580",
+						"to": "00:00:04,100"
+					},
+					"offsets": {
+						"from": 3580,
+						"to": 4100
+					},
+					"id": 7319,
+					"p": 0.616583,
+					"t_dtw": -1
+				},
+				{
+					"text": " images",
+					"timestamps": {
+						"from": "00:00:04,100",
+						"to": "00:00:04,490"
+					},
+					"offsets": {
+						"from": 4100,
+						"to": 4490
+					},
+					"id": 4263,
+					"p": 0.996103,
+					"t_dtw": -1
+				},
+				{
+					"text": ".",
+					"timestamps": {
+						"from": "00:00:04,490",
+						"to": "00:00:04,640"
+					},
+					"offsets": {
+						"from": 4490,
+						"to": 4640
+					},
+					"id": 13,
+					"p": 0.370763,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_237]",
+					"timestamps": {
+						"from": "00:00:04,740",
+						"to": "00:00:04,740"
+					},
+					"offsets": {
+						"from": 4740,
+						"to": 4740
+					},
+					"id": 50600,
+					"p": 0.102353,
+					"t_dtw": -1
+				}
+			]
+		},
+		{
+			"timestamps": {
+				"from": "00:00:04,740",
+				"to": "00:00:07,620"
+			},
+			"offsets": {
+				"from": 4740,
+				"to": 7620
+			},
+			"text": " That's what Cloudflare charges to resize a picture.",
+			"tokens": [
+				{
+					"text": " That",
+					"timestamps": {
+						"from": "00:00:04,750",
+						"to": "00:00:05,000"
+					},
+					"offsets": {
+						"from": 4750,
+						"to": 5000
+					},
+					"id": 1320,
+					"p": 0.945013,
+					"t_dtw": -1
+				},
+				{
+					"text": "'s",
+					"timestamps": {
+						"from": "00:00:05,000",
+						"to": "00:00:05,130"
+					},
+					"offsets": {
+						"from": 5000,
+						"to": 5130
+					},
+					"id": 338,
+					"p": 0.990448,
+					"t_dtw": -1
+				},
+				{
+					"text": " what",
+					"timestamps": {
+						"from": "00:00:05,130",
+						"to": "00:00:05,390"
+					},
+					"offsets": {
+						"from": 5130,
+						"to": 5390
+					},
+					"id": 644,
+					"p": 0.9972,
+					"t_dtw": -1
+				},
+				{
+					"text": " Cloud",
+					"timestamps": {
+						"from": "00:00:05,390",
+						"to": "00:00:05,720"
+					},
+					"offsets": {
+						"from": 5390,
+						"to": 5720
+					},
+					"id": 10130,
+					"p": 0.969947,
+					"t_dtw": -1
+				},
+				{
+					"text": "fl",
+					"timestamps": {
+						"from": "00:00:05,720",
+						"to": "00:00:05,850"
+					},
+					"offsets": {
+						"from": 5720,
+						"to": 5850
+					},
+					"id": 2704,
+					"p": 0.819027,
+					"t_dtw": -1
+				},
+				{
+					"text": "are",
+					"timestamps": {
+						"from": "00:00:05,850",
+						"to": "00:00:06,040"
+					},
+					"offsets": {
+						"from": 5850,
+						"to": 6040
+					},
+					"id": 533,
+					"p": 0.999382,
+					"t_dtw": -1
+				},
+				{
+					"text": " charges",
+					"timestamps": {
+						"from": "00:00:06,040",
+						"to": "00:00:06,500"
+					},
+					"offsets": {
+						"from": 6040,
+						"to": 6500
+					},
+					"id": 4530,
+					"p": 0.99158,
+					"t_dtw": -1
+				},
+				{
+					"text": " to",
+					"timestamps": {
+						"from": "00:00:06,500",
+						"to": "00:00:06,630"
+					},
+					"offsets": {
+						"from": 6500,
+						"to": 6630
+					},
+					"id": 284,
+					"p": 0.991,
+					"t_dtw": -1
+				},
+				{
+					"text": " resize",
+					"timestamps": {
+						"from": "00:00:06,630",
+						"to": "00:00:06,960"
+					},
+					"offsets": {
+						"from": 6630,
+						"to": 6960
+					},
+					"id": 47558,
+					"p": 0.943318,
+					"t_dtw": -1
+				},
+				{
+					"text": " a",
+					"timestamps": {
+						"from": "00:00:07,080",
+						"to": "00:00:07,080"
+					},
+					"offsets": {
+						"from": 7080,
+						"to": 7080
+					},
+					"id": 257,
+					"p": 0.997508,
+					"t_dtw": -1
+				},
+				{
+					"text": " picture",
+					"timestamps": {
+						"from": "00:00:07,230",
+						"to": "00:00:07,600"
+					},
+					"offsets": {
+						"from": 7230,
+						"to": 7600
+					},
+					"id": 4286,
+					"p": 0.99518,
+					"t_dtw": -1
+				},
+				{
+					"text": ".",
+					"timestamps": {
+						"from": "00:00:07,600",
+						"to": "00:00:07,620"
+					},
+					"offsets": {
+						"from": 7600,
+						"to": 7620
+					},
+					"id": 13,
+					"p": 0.962581,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_381]",
+					"timestamps": {
+						"from": "00:00:07,620",
+						"to": "00:00:07,620"
+					},
+					"offsets": {
+						"from": 7620,
+						"to": 7620
+					},
+					"id": 50744,
+					"p": 0.226437,
+					"t_dtw": -1
+				}
+			]
+		}
+	]
+}

@@ -9,15 +9,15 @@ export default defineConfig({
     dedupe: ["effect"],
     alias: [
       {
-        find: "@wasmshake/image-effect/ui",
+        find: "@wasmshake/image-transform-effect/ui",
         replacement: path.resolve(root, "../../packages/image-effect/src/effect-ui.ts"),
       },
       {
-        find: "@wasmshake/image-effect/thumbhash",
+        find: "@wasmshake/image-transform-effect/thumbhash",
         replacement: path.resolve(root, "../../packages/image-effect/src/thumbhash.ts"),
       },
       {
-        find: "@wasmshake/image-effect",
+        find: "@wasmshake/image-transform-effect",
         replacement: path.resolve(root, "../../packages/image-effect/src/index.ts"),
       },
     ],

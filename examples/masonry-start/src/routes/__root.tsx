@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
-import { ImageTransformerProvider } from "@wasmshake/image-effect/react";
+import { ImageTransformerProvider } from "@wasmshake/image-transform-effect/react";
 import { useState } from "react";
 import { EDGE_CDN_URL } from "../lib/photos";
 import appCss from "../styles/app.css?url";

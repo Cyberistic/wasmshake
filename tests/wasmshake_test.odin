@@ -2892,3 +2892,108 @@ test_global_rel_trace_data_and_gc_data_profile :: proc(t: ^testing.T) {
 	testing.expect_value(t, gidx, u32(0))
 	testing.expect_value(t, off, i32(256))
 }
+
+@(test)
+test_open_table_call_indirect_trace_data :: proc(t: ^testing.T) {
+	// Emscripten addFunction-style module: exported open table with 1 static Wasm func at slot 1,
+	// `.rodata` C-string at offset 1024 ("locale -a\0"), and `call_indirect` invoking a runtime-added
+	// host callback slot (>= 2) with that `.rodata` pointer (never read by Wasm load instructions).
+	ty0_raw := []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}
+	ty0_pr  := []u8{0x7F}
+	b0      := []u8{0x00, 0x20, 0x00, 0x0B}
+	b1      := []u8{0x00, 0x41, 0x80, 0x08, 0x20, 0x00, 0x11, 0x00, 0x00, 0x0B}
+	tbl_rt  := []u8{0x70}
+	tbl_raw := []u8{0x70, 0x00, 0x02}
+	el_off  := []u8{0x41, 0x01, 0x0B}
+	mem_raw := []u8{0x01, 0x00, 0x01}
+	dat_off := []u8{0x41, 0x80, 0x08, 0x0B}
+	dat_str := transmute([]u8)string("locale -a\x00")
+
+	// 1. Open (exported) table: `call_indirect` in f1 must be rewritten to a direct call to an
+	//    open-table JS-callback wrapper with signature (i32, i32) -> (i32) that invokes call_indirect!
+	m_open: wasm.Module
+	defer wasm.module_destroy(&m_open)
+	append(&m_open.types, wasm.Func_Type{raw = ty0_raw, params = ty0_pr, results = ty0_pr})
+	append(&m_open.func_types, 0, 0)
+	append(&m_open.codes, b0, b1)
+	append(&m_open.tables, wasm.Table_Def{reftype = tbl_rt, flags = 0x00, min = 2, raw = tbl_raw})
+	elem_funcs_open := make([dynamic]u32)
+	append(&elem_funcs_open, 0) // slot 1 -> f0 (static_end == 2)
+	append(&m_open.elems, wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = el_off, func_indices = elem_funcs_open})
+	m_open.has_memory = true
+	m_open.memory_raw = mem_raw
+	append(&m_open.datas, wasm.Data_Segment{flags = 0, offset_expr = dat_off, bytes = dat_str})
+	append(&m_open.exports, wasm.Export{name = "invoke_cb", kind = .Func, index = 1})
+	append(&m_open.exports, wasm.Export{name = "memory", kind = .Memory, index = 0})
+	append(&m_open.exports, wasm.Export{name = "__indirect_function_table", kind = .Table, index = 0})
+
+	inst_open, irep_open, ierr_open := wasm.instrument_module(&m_open, wasm.Instrument_Options{
+		trace_data      = true,
+		data_block_size = 64,
+	})
+	testing.expect_value(t, ierr_open, wasm.Error.None)
+	defer delete(inst_open)
+	testing.expect_value(t, irep_open.data_min, u32(1024))
+
+	mi_open, perr_open := wasm.parse_module(inst_open)
+	testing.expect_value(t, perr_open, wasm.Error.None)
+	defer wasm.module_destroy(&mi_open)
+
+	// f1 must now contain a direct `call` to the wrapper and NO raw `call_indirect`!
+	refs_f1: wasm.Expr_Refs
+	defer wasm.expr_refs_destroy(&refs_f1)
+	testing.expect_value(t, wasm.scan_code_body(mi_open.codes[1], &refs_f1), wasm.Error.None)
+	testing.expect_value(t, len(refs_f1.indirect_calls), 0)
+	testing.expect_value(t, len(refs_f1.calls), 1)
+	wrap_fidx := refs_f1.calls[0]
+	testing.expect(t, int(wrap_fidx) < len(mi_open.codes), "wrapper func index must exist")
+
+	// The wrapper itself must have signature (i32, i32) -> (i32), call $__ws_mark_data_cstr, and call_indirect!
+	wrap_ft := mi_open.types[mi_open.func_types[wrap_fidx]]
+	testing.expect_value(t, len(wrap_ft.params), 2)
+	testing.expect_value(t, len(wrap_ft.results), 1)
+	refs_w: wasm.Expr_Refs
+	defer wasm.expr_refs_destroy(&refs_w)
+	testing.expect_value(t, wasm.scan_code_body(mi_open.codes[wrap_fidx], &refs_w), wasm.Error.None)
+	testing.expect_value(t, len(refs_w.indirect_calls), 1)
+	testing.expect(t, len(refs_w.calls) >= 1, "wrapper must call $__ws_mark_data_cstr")
+
+	// All instrumented bodies must scan cleanly.
+	for body in mi_open.codes {
+		r_all: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&r_all)
+		testing.expect_value(t, wasm.scan_code_body(body, &r_all), wasm.Error.None)
+	}
+
+	// 2. Closed (non-exported, non-imported) table: f1 must retain its raw `call_indirect` untouched!
+	m_closed: wasm.Module
+	defer wasm.module_destroy(&m_closed)
+	append(&m_closed.types, wasm.Func_Type{raw = ty0_raw, params = ty0_pr, results = ty0_pr})
+	append(&m_closed.func_types, 0, 0)
+	append(&m_closed.codes, b0, b1)
+	append(&m_closed.tables, wasm.Table_Def{reftype = tbl_rt, flags = 0x00, min = 2, raw = tbl_raw})
+	elem_funcs_closed := make([dynamic]u32)
+	append(&elem_funcs_closed, 0)
+	append(&m_closed.elems, wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = el_off, func_indices = elem_funcs_closed})
+	m_closed.has_memory = true
+	m_closed.memory_raw = mem_raw
+	append(&m_closed.datas, wasm.Data_Segment{flags = 0, offset_expr = dat_off, bytes = dat_str})
+	append(&m_closed.exports, wasm.Export{name = "invoke_cb", kind = .Func, index = 1})
+	append(&m_closed.exports, wasm.Export{name = "memory", kind = .Memory, index = 0})
+
+	inst_closed, _, ierr_closed := wasm.instrument_module(&m_closed, wasm.Instrument_Options{
+		trace_data      = true,
+		data_block_size = 64,
+	})
+	testing.expect_value(t, ierr_closed, wasm.Error.None)
+	defer delete(inst_closed)
+
+	mi_closed, perr_closed := wasm.parse_module(inst_closed)
+	testing.expect_value(t, perr_closed, wasm.Error.None)
+	defer wasm.module_destroy(&mi_closed)
+
+	refs_closed: wasm.Expr_Refs
+	defer wasm.expr_refs_destroy(&refs_closed)
+	testing.expect_value(t, wasm.scan_code_body(mi_closed.codes[1], &refs_closed), wasm.Error.None)
+	testing.expect_value(t, len(refs_closed.indirect_calls), 1)
+}

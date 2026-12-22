@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 500" width="420" height="500">
+  <!-- WasmShake mascot: neubrutalist taro boba. ink #111, cream #FFF6E5, taro #B79CFF, pink #FF90E8, yellow #FFD23F, mint #7EE0B5 -->
+  <g stroke="#111" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <!-- shake lines -->
+    <path d="M58 236 L30 226 M52 280 L20 280 M58 324 L30 334" fill="none"/>
+    <path d="M362 236 L390 226 M368 280 L400 280 M362 324 L390 334" fill="none"/>
+    <!-- bytes shaken off -->
+    <rect x="46" y="120" width="30" height="30" rx="5" fill="#FFD23F" transform="rotate(-14 61 135)"/>
+    <rect x="344" y="104" width="26" height="26" rx="5" fill="#FF90E8" transform="rotate(18 357 117)"/>
+    <rect x="356" y="392" width="20" height="20" rx="4" fill="#7EE0B5" transform="rotate(-10 366 402)"/>
+  </g>
+  <g transform="rotate(-5 210 300)" stroke="#111" stroke-width="11" stroke-linejoin="round" stroke-linecap="round">
+    <!-- hard shadow -->
+    <g fill="#111" stroke="none" transform="translate(16 16)">
+      <path d="M104 206 L316 206 L290 436 Q288 458 266 458 L154 458 Q132 458 130 436 Z"/>
+      <rect x="82" y="182" width="256" height="40" rx="20"/>
+      <path d="M104 186 C104 96 316 96 316 186 Z"/>
+    </g>
+    <!-- straw -->
+    <rect x="204" y="34" width="36" height="160" rx="10" fill="#7EE0B5" transform="rotate(14 222 114)"/>
+    <!-- cup -->
+    <path d="M104 206 L316 206 L290 436 Q288 458 266 458 L154 458 Q132 458 130 436 Z" fill="#B79CFF"/>
+    <!-- cup highlight -->
+    <path d="M126 240 L132 290" stroke="#FFF6E5" stroke-width="12" fill="none"/>
+    <!-- dome lid -->
+    <path d="M104 186 C104 96 316 96 316 186 Z" fill="#FFF6E5"/>
+    <path d="M140 150 Q150 128 172 118" stroke-width="9" fill="none" stroke="#B79CFF"/>
+    <!-- lid band -->
+    <rect x="82" y="182" width="256" height="40" rx="20" fill="#FFD23F"/>
+    <!-- face -->
+    <g stroke="none">
+      <ellipse cx="174" cy="298" rx="14" ry="19" fill="#111"/>
+      <ellipse cx="246" cy="298" rx="14" ry="19" fill="#111"/>
+      <circle cx="179" cy="290" r="5.5" fill="#FFF6E5"/>
+      <circle cx="251" cy="290" r="5.5" fill="#FFF6E5"/>
+      <ellipse cx="146" cy="330" rx="16" ry="9" fill="#FF90E8"/>
+      <ellipse cx="274" cy="330" rx="16" ry="9" fill="#FF90E8"/>
+    </g>
+    <path d="M196 326 Q203 337 210 326 Q217 337 224 326" fill="none" stroke-width="8"/>
+    <!-- pearls -->
+    <g fill="#111" stroke="none">
+      <circle cx="166" cy="420" r="18"/><circle cx="206" cy="428" r="18"/><circle cx="246" cy="418" r="18"/>
+      <circle cx="186" cy="388" r="17"/><circle cx="228" cy="386" r="17"/>
+    </g>
+    <g fill="#FFF6E5" stroke="none">
+      <circle cx="160" cy="413" r="4.5"/><circle cx="200" cy="421" r="4.5"/><circle cx="240" cy="411" r="4.5"/>
+      <circle cx="180" cy="381" r="4"/><circle cx="222" cy="379" r="4"/>
+    </g>
+  </g>
+</svg>

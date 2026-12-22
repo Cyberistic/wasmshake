@@ -1,0 +1,367 @@
+{
+	"systeminfo": "WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | ",
+	"model": {
+		"type": "medium",
+		"multilingual": false,
+		"vocab": 51864,
+		"audio": {
+			"ctx": 1500,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"text": {
+			"ctx": 448,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"mels": 80,
+		"ftype": 1
+	},
+	"params": {
+		"model": "/Users/cyberistic/.cache/hyperframes/whisper/models/ggml-medium.en.bin",
+		"language": "en",
+		"translate": false
+	},
+	"result": {
+		"language": "en"
+	},
+	"transcription": [
+		{
+			"timestamps": {
+				"from": "00:00:00,000",
+				"to": "00:00:08,000"
+			},
+			"offsets": {
+				"from": 0,
+				"to": 8000
+			},
+			"text": " So I shook it! Shake out the dead code! Every function nobody calls! Shake it all out!",
+			"tokens": [
+				{
+					"text": "[_BEG_]",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,000"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 0
+					},
+					"id": 50363,
+					"p": 0.325502,
+					"t_dtw": -1
+				},
+				{
+					"text": " So",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,400"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 400
+					},
+					"id": 1406,
+					"p": 0.608229,
+					"t_dtw": -1
+				},
+				{
+					"text": " I",
+					"timestamps": {
+						"from": "00:00:00,400",
+						"to": "00:00:00,590"
+					},
+					"offsets": {
+						"from": 400,
+						"to": 590
+					},
+					"id": 314,
+					"p": 0.841503,
+					"t_dtw": -1
+				},
+				{
+					"text": " shook",
+					"timestamps": {
+						"from": "00:00:01,140",
+						"to": "00:00:01,590"
+					},
+					"offsets": {
+						"from": 1140,
+						"to": 1590
+					},
+					"id": 14682,
+					"p": 0.926494,
+					"t_dtw": -1
+				},
+				{
+					"text": " it",
+					"timestamps": {
+						"from": "00:00:01,590",
+						"to": "00:00:02,000"
+					},
+					"offsets": {
+						"from": 1590,
+						"to": 2000
+					},
+					"id": 340,
+					"p": 0.997565,
+					"t_dtw": -1
+				},
+				{
+					"text": "!",
+					"timestamps": {
+						"from": "00:00:02,000",
+						"to": "00:00:02,970"
+					},
+					"offsets": {
+						"from": 2000,
+						"to": 2970
+					},
+					"id": 0,
+					"p": 0.597819,
+					"t_dtw": -1
+				},
+				{
+					"text": " Shake",
+					"timestamps": {
+						"from": "00:00:03,040",
+						"to": "00:00:03,170"
+					},
+					"offsets": {
+						"from": 3040,
+						"to": 3170
+					},
+					"id": 41113,
+					"p": 0.575052,
+					"t_dtw": -1
+				},
+				{
+					"text": " out",
+					"timestamps": {
+						"from": "00:00:03,270",
+						"to": "00:00:03,410"
+					},
+					"offsets": {
+						"from": 3270,
+						"to": 3410
+					},
+					"id": 503,
+					"p": 0.989349,
+					"t_dtw": -1
+				},
+				{
+					"text": " the",
+					"timestamps": {
+						"from": "00:00:03,410",
+						"to": "00:00:03,550"
+					},
+					"offsets": {
+						"from": 3410,
+						"to": 3550
+					},
+					"id": 262,
+					"p": 0.994146,
+					"t_dtw": -1
+				},
+				{
+					"text": " dead",
+					"timestamps": {
+						"from": "00:00:03,650",
+						"to": "00:00:03,770"
+					},
+					"offsets": {
+						"from": 3650,
+						"to": 3770
+					},
+					"id": 2636,
+					"p": 0.970078,
+					"t_dtw": -1
+				},
+				{
+					"text": " code",
+					"timestamps": {
+						"from": "00:00:03,770",
+						"to": "00:00:03,960"
+					},
+					"offsets": {
+						"from": 3770,
+						"to": 3960
+					},
+					"id": 2438,
+					"p": 0.990265,
+					"t_dtw": -1
+				},
+				{
+					"text": "!",
+					"timestamps": {
+						"from": "00:00:04,110",
+						"to": "00:00:04,140"
+					},
+					"offsets": {
+						"from": 4110,
+						"to": 4140
+					},
+					"id": 0,
+					"p": 0.525478,
+					"t_dtw": -1
+				},
+				{
+					"text": " Every",
+					"timestamps": {
+						"from": "00:00:04,140",
+						"to": "00:00:04,370"
+					},
+					"offsets": {
+						"from": 4140,
+						"to": 4370
+					},
+					"id": 3887,
+					"p": 0.733459,
+					"t_dtw": -1
+				},
+				{
+					"text": " function",
+					"timestamps": {
+						"from": "00:00:04,480",
+						"to": "00:00:04,800"
+					},
+					"offsets": {
+						"from": 4480,
+						"to": 4800
+					},
+					"id": 2163,
+					"p": 0.982603,
+					"t_dtw": -1
+				},
+				{
+					"text": " nobody",
+					"timestamps": {
+						"from": "00:00:04,840",
+						"to": "00:00:05,310"
+					},
+					"offsets": {
+						"from": 4840,
+						"to": 5310
+					},
+					"id": 8168,
+					"p": 0.834305,
+					"t_dtw": -1
+				},
+				{
+					"text": " calls",
+					"timestamps": {
+						"from": "00:00:05,310",
+						"to": "00:00:05,550"
+					},
+					"offsets": {
+						"from": 5310,
+						"to": 5550
+					},
+					"id": 3848,
+					"p": 0.991011,
+					"t_dtw": -1
+				},
+				{
+					"text": "!",
+					"timestamps": {
+						"from": "00:00:05,870",
+						"to": "00:00:06,000"
+					},
+					"offsets": {
+						"from": 5870,
+						"to": 6000
+					},
+					"id": 0,
+					"p": 0.844475,
+					"t_dtw": -1
+				},
+				{
+					"text": " Shake",
+					"timestamps": {
+						"from": "00:00:06,000",
+						"to": "00:00:06,290"
+					},
+					"offsets": {
+						"from": 6000,
+						"to": 6290
+					},
+					"id": 41113,
+					"p": 0.623627,
+					"t_dtw": -1
+				},
+				{
+					"text": " it",
+					"timestamps": {
+						"from": "00:00:06,290",
+						"to": "00:00:06,370"
+					},
+					"offsets": {
+						"from": 6290,
+						"to": 6370
+					},
+					"id": 340,
+					"p": 0.992097,
+					"t_dtw": -1
+				},
+				{
+					"text": " all",
+					"timestamps": {
+						"from": "00:00:06,480",
+						"to": "00:00:06,600"
+					},
+					"offsets": {
+						"from": 6480,
+						"to": 6600
+					},
+					"id": 477,
+					"p": 0.981454,
+					"t_dtw": -1
+				},
+				{
+					"text": " out",
+					"timestamps": {
+						"from": "00:00:06,600",
+						"to": "00:00:07,160"
+					},
+					"offsets": {
+						"from": 6600,
+						"to": 7160
+					},
+					"id": 503,
+					"p": 0.973303,
+					"t_dtw": -1
+				},
+				{
+					"text": "!",
+					"timestamps": {
+						"from": "00:00:07,330",
+						"to": "00:00:07,480"
+					},
+					"offsets": {
+						"from": 7330,
+						"to": 7480
+					},
+					"id": 0,
+					"p": 0.895367,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_400]",
+					"timestamps": {
+						"from": "00:00:08,000",
+						"to": "00:00:08,000"
+					},
+					"offsets": {
+						"from": 8000,
+						"to": 8000
+					},
+					"id": 50763,
+					"p": 0.0842883,
+					"t_dtw": -1
+				}
+			]
+		}
+	]
+}

@@ -1,13 +1,16 @@
 {
-  "name": "wasmshake-plugin",
+  "name": "wasmshake",
   "version": "0.10.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Autonomous WebAssembly tree-shaker CLI & bundler plugin (with bundled zero-install wasmshake.wasm) for Vite, Rollup, Rolldown, and esbuild",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "types": "./index.d.ts",
   "bin": {
-    "wasmshake": "./cli.mjs"
+    "wasmshake": "cli.mjs"
   },
   "files": [
     "cli.mjs",

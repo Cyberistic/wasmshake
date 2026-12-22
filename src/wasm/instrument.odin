@@ -999,6 +999,33 @@ instrument_module :: proc(
 	defer delete(imp_wrap_fidx)
 	imp_wrap_list := make([dynamic]u32)
 	defer delete(imp_wrap_list)
+
+	// Open-table `call_indirect` JS-callback wrappers (catches Emscripten `addFunction` callbacks
+	// reading `.rodata` C-strings/slices via `UTF8ToString` directly from `HEAPU8`, e.g. PGlite `pgl_popen`).
+	Ind_Wrap_Key :: struct {
+		type_idx:  u32,
+		table_idx: u32,
+	}
+	Ind_Wrap_Entry :: struct {
+		key:         Ind_Wrap_Key,
+		wrap_fidx:   u32,
+		wrap_ty_idx: u32,
+	}
+	n_tables := int(m.n_table_imports) + len(m.tables)
+	open_table := make([]bool, n_tables)
+	defer delete(open_table)
+	table_static_end := make([]u32, n_tables)
+	defer delete(table_static_end)
+	ind_wrap_map := make(map[Ind_Wrap_Key]u32)
+	defer delete(ind_wrap_map)
+	ind_wrap_list := make([dynamic]Ind_Wrap_Entry)
+	defer delete(ind_wrap_list)
+	owned_type_raws := make([dynamic][]u8)
+	defer {
+		for tr in owned_type_raws { delete(tr) }
+		delete(owned_type_raws)
+	}
+
 	if do_trace_data {
 		next_wrap := next_helper + 10
 		for fi in 0 ..< int(m.n_func_imports) {
@@ -1014,6 +1041,103 @@ instrument_module :: proc(
 				imp_wrap_fidx[fi] = next_wrap
 				append(&imp_wrap_list, u32(fi))
 				next_wrap += 1
+			}
+		}
+
+		// Identify open tables (imported or exported) and their statically initialized elem slot bound.
+		if n_tables > 0 {
+			for t in 0 ..< int(m.n_table_imports) {
+				open_table[t] = true
+			}
+			for ex in m.exports {
+				if ex.kind == .Table && int(ex.index) < n_tables {
+					open_table[ex.index] = true
+				}
+			}
+			has_dyn_off := make([]bool, n_tables)
+			defer delete(has_dyn_off)
+			for seg in m.elems {
+				is_active := seg.flags == 0 || seg.flags == 2 || seg.flags == 4 || seg.flags == 6
+				if !is_active || int(seg.table_idx) >= n_tables { continue }
+				t := int(seg.table_idx)
+				if t < int(m.n_table_imports) {
+					has_dyn_off[t] = true
+					continue
+				}
+				off, ok := eval_const_i32_expr(seg.offset_expr)
+				if !ok || off < 0 {
+					has_dyn_off[t] = true
+					continue
+				}
+				cnt := len(seg.func_indices) if seg.flags <= 3 else len(seg.exprs)
+				end_slot := u32(off) + u32(cnt)
+				if end_slot >= u32(off) && end_slot > table_static_end[t] {
+					table_static_end[t] = end_slot
+				}
+			}
+			for t in 0 ..< n_tables {
+				if has_dyn_off[t] { table_static_end[t] = 0 }
+			}
+
+			// Discover distinct `(type_idx, table_idx)` `call_indirect` sites targeting open tables with >= 1 i32 param.
+			for di in 0 ..< n_defs {
+				orig_body := m.codes[di]
+				expr_off, err := skip_locals(orig_body)
+				if err != .None { return nil, report, err }
+				sr := reader_init(orig_body[expr_off:])
+				for reader_remaining(&sr) > 0 {
+					ip := sr.pos
+					op, serr := step_instruction(&sr)
+					if serr != .None { return nil, report, serr }
+					if op != 0x11 && op != 0x13 { continue }
+					cr := reader_init(orig_body[expr_off + ip + 1 : expr_off + sr.pos])
+					ti, e1 := read_uleb32(&cr)
+					tbl, e2 := read_uleb32(&cr)
+					if e1 != .None || e2 != .None { continue }
+					if int(tbl) >= n_tables || !open_table[tbl] || int(ti) >= len(m.types) { continue }
+					key := Ind_Wrap_Key{type_idx = ti, table_idx = tbl}
+					if _, exists := ind_wrap_map[key]; exists { continue }
+
+					ft := m.types[ti]
+					ptags, perr := parse_param_tags(ft)
+					if perr != .None { continue }
+					has_i32 := false
+					for pt in ptags {
+						if pt == 0x7F { has_i32 = true; break }
+					}
+					np := u32(len(ptags))
+					delete(ptags)
+					if !has_i32 { continue }
+
+					// Build wrapper type: `(params..., i32) -> (results...)`.
+					tr := reader_init(ft.raw[1:])
+					_, pe := read_uleb32(&tr)
+					if pe != .None { continue }
+					pstart := 1 + tr.pos
+					bad_vt := false
+					for _ in 0 ..< np {
+						if skip_valtype(&tr) != .None { bad_vt = true; break }
+					}
+					if bad_vt { continue }
+					rest_start := 1 + tr.pos
+
+					tbuf := make([dynamic]u8, 0, len(ft.raw) + 4)
+					write_byte(&tbuf, 0x60)
+					write_uleb32(&tbuf, np + 1)
+					write_bytes(&tbuf, ft.raw[pstart:rest_start])
+					write_byte(&tbuf, 0x7F) // elem_idx: i32
+					write_bytes(&tbuf, ft.raw[rest_start:])
+					append(&owned_type_raws, tbuf[:])
+					wrap_ty := find_or_append_type(&new_types, tbuf[:])
+
+					ind_wrap_map[key] = next_wrap
+					append(&ind_wrap_list, Ind_Wrap_Entry{
+						key         = key,
+						wrap_fidx   = next_wrap,
+						wrap_ty_idx = wrap_ty,
+					})
+					next_wrap += 1
+				}
 			}
 		}
 	}
@@ -1301,6 +1425,20 @@ instrument_module :: proc(
 				}
 			}
 
+			if trace_data_here && (op == 0x11 || op == 0x13) && len(ind_wrap_map) > 0 {
+				// Redirect open-table call_indirect/return_call_indirect through its JS-callback .rodata wrapper!
+				cr := reader_init(expr[ip + 1 : r.pos])
+				ti, e1 := read_uleb32(&cr)
+				tbl, e2 := read_uleb32(&cr)
+				if e1 == .None && e2 == .None {
+					if wf, ok := ind_wrap_map[Ind_Wrap_Key{type_idx = ti, table_idx = tbl}]; ok {
+						write_byte(&buf, 0x10 if op == 0x11 else 0x12)
+						write_uleb32(&buf, wf)
+						continue
+					}
+				}
+			}
+
 			write_bytes(&buf, expr[ip : r.pos])
 		}
 		append(&new_codes, buf[:])
@@ -1422,6 +1560,48 @@ instrument_module :: proc(
 				write_byte(&wb, 0x20); write_uleb32(&wb, u32(k))
 			}
 			write_byte(&wb, 0x10); write_uleb32(&wb, fi)
+			write_byte(&wb, 0x0B)
+			append(&new_codes, wb[:])
+		}
+
+		// Emit open-table `call_indirect` JS-callback .rodata pointer-marking wrappers.
+		for entry in ind_wrap_list {
+			ft := m.types[entry.key.type_idx]
+			ptags, perr := parse_param_tags(ft)
+			if perr != .None { return nil, report, perr }
+			defer delete(ptags)
+			np := u32(len(ptags))
+			static_end := table_static_end[entry.key.table_idx]
+
+			append(&new_func_types, entry.wrap_ty_idx)
+			wb := make([dynamic]u8, 0, 48 + len(ptags) * 14)
+			write_byte(&wb, 0x00) // 0 extra locals
+			if static_end > 0 {
+				write_byte(&wb, 0x20); write_uleb32(&wb, np) // local.get elem_idx
+				write_byte(&wb, 0x41); write_sleb32(&wb, i32(static_end))
+				write_byte(&wb, 0x4F) // i32.ge_u
+				write_byte(&wb, 0x04); write_byte(&wb, 0x40) // if void
+			}
+			for k in 0 ..< len(ptags) {
+				if ptags[k] == 0x7F {
+					write_byte(&wb, 0x20); write_uleb32(&wb, u32(k))
+					write_byte(&wb, 0x10); write_uleb32(&wb, fn_mark_data_cstr)
+					if k + 1 < len(ptags) && ptags[k + 1] == 0x7F {
+						write_byte(&wb, 0x20); write_uleb32(&wb, u32(k))
+						write_byte(&wb, 0x20); write_uleb32(&wb, u32(k + 1))
+						write_byte(&wb, 0x10); write_uleb32(&wb, fn_mark_data_slice)
+					}
+				}
+			}
+			if static_end > 0 {
+				write_byte(&wb, 0x0B) // end if
+			}
+			for k in 0 ..< np + 1 {
+				write_byte(&wb, 0x20); write_uleb32(&wb, k)
+			}
+			write_byte(&wb, 0x11) // call_indirect
+			write_uleb32(&wb, entry.key.type_idx)
+			write_uleb32(&wb, entry.key.table_idx)
 			write_byte(&wb, 0x0B)
 			append(&new_codes, wb[:])
 		}

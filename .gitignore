@@ -15,6 +15,7 @@ examples/effect-ui-showcase/package-lock.json
 apps/site/dist/
 apps/site/package-lock.json
 packages/*/package-lock.json
+packages/*/dist/
 video-launch/.hyperframes/
 video-launch/.media/
 video-launch/out/

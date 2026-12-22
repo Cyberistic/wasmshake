@@ -1,51 +1,21 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>WasmShake — Shrink &amp; GPU-Lift Any WebAssembly Binary</title>
-    <meta
-      name="description"
-      content="Shrink WebAssembly binaries up to 99%, lift SIMD loops straight to WebGPU WGSL, and run 5-codec edge image transforms under Cloudflare's 1 MiB Free Tier."
-    />
-    <meta name="color-scheme" content="dark light" />
-    <meta property="og:site_name" content="WasmShake" />
-    <meta property="og:title" content="WasmShake — Shrink &amp; GPU-Lift Any WebAssembly Binary" />
-    <meta
-      property="og:description"
-      content="115.8 MiB to 14.4 MiB across 7 monoliths, WebGPU WGSL compute lifting, and a 770.8 KiB Cloudflare Workers Free-Tier image engine."
-    />
-    <meta property="og:image" content="https://wasmshake.sudokw.com/social.jpg" />
+    <title>wasmshake: shake the dead code out of any WebAssembly</title>
+    <meta name="description" content="Tree-shake any WebAssembly binary. No source, no recompiling, same outputs. DuckDB-wasm 34 MB to 2.2 MB. Plus image optimization on Cloudflare Workers." />
+    <meta property="og:site_name" content="wasmshake" />
+    <meta property="og:title" content="wasmshake: shake the dead code out of any WebAssembly" />
+    <meta property="og:description" content="No source, no recompiling, same outputs. DuckDB-wasm 34 MB to 2.2 MB." />
+    <meta property="og:image" content="https://wasmshake.sudokw.com/social.png" />
     <meta property="og:url" content="https://wasmshake.sudokw.com/" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="WasmShake — Shrink &amp; GPU-Lift Any WebAssembly Binary" />
-    <meta name="twitter:image" content="https://wasmshake.sudokw.com/social.jpg" />
-    <link rel="icon" type="image/svg+xml" href="/wasmshake-taro.svg" />
-    <link rel="preload" as="image" href="/art/hero-sky-dark.jpg" />
-    <link rel="preconnect" href="https://api.fontshare.com" />
-    <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap"
-    />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
-    />
-    <script>
-      (function () {
-        var dark = true;
-        try {
-          var stored = localStorage.getItem("wasmshake-site:theme");
-          if (stored === "light") dark = false;
-          else if (stored === "dark") dark = true;
-        } catch (e) {}
-        document.documentElement.classList.toggle("dark", dark);
-      })();
-    </script>
+    <meta name="twitter:image" content="https://wasmshake.sudokw.com/social.png" />
+    <meta name="theme-color" content="#fff6e5" />
+    <link rel="icon" type="image/svg+xml" href="/mascot.svg" />
+    <link rel="preload" href="/fonts/BricolageGrotesque.ttf" as="font" type="font/ttf" crossorigin />
   </head>
   <body>
     <div id="root"></div>

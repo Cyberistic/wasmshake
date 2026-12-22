@@ -18,15 +18,15 @@ export default defineConfig({
     dedupe: ["react", "react-dom", "effect", "@tanstack/react-query"],
     alias: [
       {
-        find: "@wasmshake/image-tanstack",
+        find: "@wasmshake/image-transform-tanstack",
         replacement: path.resolve(root, "../../packages/image-tanstack/src/index.ts"),
       },
       {
-        find: "@wasmshake/image-effect/react",
+        find: "@wasmshake/image-transform-effect/react",
         replacement: path.resolve(root, "../../packages/image-effect/src/react.tsx"),
       },
       {
-        find: "@wasmshake/image-effect",
+        find: "@wasmshake/image-transform-effect",
         replacement: path.resolve(root, "../../packages/image-effect/src/index.ts"),
       },
       {

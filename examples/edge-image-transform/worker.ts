@@ -92,6 +92,25 @@ function parseAllowedDomains(env: Env): readonly string[] {
     .filter((s) => s.length > 0);
 }
 
+// A decoded photo is width*height*4 bytes of RGBA; a page asking for 12 uncached images at once would put
+// all of them in one isolate and blow its 128 MB limit. Queue transforms instead (cache hits never wait).
+const MAX_CONCURRENT_TRANSFORMS = 2;
+let activeTransforms = 0;
+const transformWaiters: Array<() => void> = [];
+
+async function withTransformSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeTransforms >= MAX_CONCURRENT_TRANSFORMS) {
+    await new Promise<void>((resolve) => transformWaiters.push(resolve));
+  }
+  activeTransforms++;
+  try {
+    return await fn();
+  } finally {
+    activeTransforms--;
+    transformWaiters.shift()?.();
+  }
+}
+
 export function isAllowedRemoteUrl(
   rawUrl: string,
   env: Env,
@@ -431,15 +450,17 @@ export default {
 
     let result;
     try {
-      result = await decodeAndTransformImage({
-        bytes: upstreamBytes,
-        targetWidth,
-        targetHeight,
-        fit,
-        quality,
-        outputFormat: neg.format,
-        needRgbaForThumbhash: wantThumbhash,
-      });
+      result = await withTransformSlot(() =>
+        decodeAndTransformImage({
+          bytes: upstreamBytes,
+          targetWidth,
+          targetHeight,
+          fit,
+          quality,
+          outputFormat: neg.format,
+          needRgbaForThumbhash: wantThumbhash,
+        }),
+      );
     } catch (err: unknown) {
       if (err instanceof PayloadTooLargeError) {
         return new Response(JSON.stringify({ error: 'Payload Too Large', reason: err.message }), {

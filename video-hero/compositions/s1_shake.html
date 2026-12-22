@@ -1,0 +1,91 @@
+<template>
+  <style>
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+    @font-face { font-family: "SpaceMono"; src: url("assets/fonts/SpaceMono-Bold.ttf"); font-weight: 700; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Bricolage", sans-serif; color: #111; }
+    .hook { position: absolute; left: 0; right: 0; top: 110px; text-align: center; font-weight: 800; font-size: 84px; letter-spacing: -0.03em; font-variation-settings: "opsz" 96, "wdth" 85; }
+    .hook span { display: inline-block; opacity: 0; }
+    .hook .em { background: #ff90e8; border: 6px solid #111; border-radius: 18px; padding: 0 16px; box-shadow: 8px 8px 0 #111; }
+    .card {
+      position: absolute; left: 160px; top: 290px; width: 1080px; padding: 44px 54px 50px;
+      background: #fffdf8; border: 7px solid #111; border-radius: 34px; box-shadow: 16px 16px 0 #111;
+    }
+    .name { font-weight: 800; font-size: 86px; letter-spacing: -0.02em; line-height: 1; }
+    .file { font-family: "SpaceMono", monospace; font-weight: 700; font-size: 36px; margin-top: 10px; color: #444; }
+    .track { display: flex; align-items: center; gap: 30px; margin-top: 44px; height: 96px; }
+    .barbox { position: relative; flex: 1; height: 96px; }
+    .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; background: #ff6b6b; border: 6px solid #111; border-radius: 999px; }
+    .size { width: 290px; text-align: right; font-family: "SpaceMono", monospace; font-weight: 700; font-size: 66px; transform-origin: right center; }
+    .funcs { margin-top: 36px; font-family: "SpaceMono", monospace; font-weight: 700; font-size: 60px; }
+    .stamp {
+      position: absolute; left: 1010px; top: 700px; padding: 10px 30px; background: #ffd23f; border: 7px solid #111; border-radius: 22px;
+      box-shadow: 10px 10px 0 #111; font-weight: 800; font-size: 104px; letter-spacing: -0.03em; opacity: 0;
+    }
+    .mascot { position: absolute; left: 1360px; top: 300px; width: 460px; }
+    .bit { position: absolute; width: 40px; height: 40px; border: 5px solid #111; border-radius: 7px; opacity: 0; }
+  </style>
+
+  <div id="root" data-composition-id="s1" data-width="1920" data-height="1080" data-layout-allow-overflow="true" data-layout-allow-overlap="true">
+    <div id="hook" class="hook"><span>Most</span> <span>of</span> <span>your</span> <span class="em">WebAssembly</span> <span>never</span> <span>runs.</span></div>
+    <div id="card" class="card">
+      <div class="name">@duckdb/duckdb-wasm</div>
+      <div class="file">duckdb-eh.wasm</div>
+      <div class="track"><div class="barbox"><div id="bar" class="bar"></div></div><div id="size" class="size">34.3 MB</div></div>
+      <div id="funcs" class="funcs">62,515 functions</div>
+    </div>
+    <div id="bits"></div>
+    <div id="stamp" class="stamp">−94%</div>
+    <img id="mascot" class="mascot" src="assets/mascot.svg" alt="" />
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // hook line, word by word
+    document.querySelectorAll("#hook span").forEach((w, i) =>
+      tl.fromTo(w, { opacity: 0, y: 30, scale: 0.8 }, { opacity: 1, y: 0, scale: 1, duration: 0.22, ease: "back.out(2)" }, 0.1 + i * 0.13));
+    // heavy file drops in
+    tl.fromTo("#card", { y: -1100, rotation: -6 }, { y: 0, rotation: -1.5, duration: 0.55, ease: "power3.in" }, 0.75);
+    tl.to("#card", { scaleY: 0.86, scaleX: 1.06, duration: 0.05 }, 1.3);
+    tl.to("#card", { scaleY: 1, scaleX: 1, duration: 0.4, ease: "elastic.out(1, 0.4)" }, 1.35);
+    // mascot bounces in
+    tl.fromTo("#mascot", { x: 800, rotation: 30 }, { x: 0, rotation: 0, duration: 0.5, ease: "back.out(1.7)" }, 1.75);
+    // THE SHAKE: 2.5 -> 5.3
+    const S0 = 2.5, S1 = 5.3, step = 0.07;
+    for (let t = S0, k = 0; t < S1; t += step, k++) {
+      const s = k % 2 ? 1 : -1;
+      tl.to("#mascot", { rotation: 16 * s, x: 14 * s, duration: step, ease: "sine.inOut" }, t);
+      tl.to("#card", { rotation: -1.5 + 1.6 * s, x: 12 * s, duration: step, ease: "sine.inOut" }, t);
+    }
+    tl.to("#mascot", { rotation: 0, x: 0, duration: 0.25, ease: "back.out(3)" }, S1);
+    tl.to("#card", { rotation: -1.5, x: 0, duration: 0.25, ease: "back.out(3)" }, S1);
+    // dead code flies out (seeded, deterministic)
+    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const colors = ["#ff90e8", "#ffd23f", "#b79cff", "#7ee0b5", "#ff6b6b"];
+    const bits = document.getElementById("bits");
+    for (let i = 0; i < 46; i++) {
+      const b = document.createElement("div");
+      b.className = "bit"; b.style.background = colors[i % colors.length];
+      b.style.left = 500 + rnd() * 400 + "px"; b.style.top = 480 + rnd() * 200 + "px";
+      bits.appendChild(b);
+      const a = rnd() * Math.PI * 2, d = 800 + rnd() * 700, t = S0 + 0.1 + rnd() * (S1 - S0 - 0.6);
+      tl.set(b, { opacity: 1 }, t);
+      tl.fromTo(b, { x: 0, y: 0, rotation: 0, scale: 0.5 },
+        { x: Math.cos(a) * d, y: Math.sin(a) * d * 0.75 - 100, rotation: (rnd() - 0.5) * 720, scale: 1.3, duration: 1.1, ease: "power1.out", immediateRender: false }, t);
+      tl.set(b, { opacity: 0 }, t + 1.1);
+    }
+    // counter + bar shrink
+    const fn = { v: 62515 };
+    tl.to(fn, { v: 5253, duration: S1 - S0, ease: "power1.inOut",
+      onUpdate: () => { document.getElementById("funcs").textContent = Math.round(fn.v).toLocaleString("en-US") + " functions"; } }, S0);
+    tl.to("#bar", { width: "6.4%", duration: S1 - S0 + 0.2, ease: "power2.inOut" }, S0 + 0.1);
+    tl.to("#bar", { backgroundColor: "#7ee0b5", duration: 0.2 }, S1 + 0.05);
+    tl.set("#size", { textContent: "2.2 MB" }, S1 + 0.1);
+    tl.fromTo("#size", { scale: 1.6 }, { scale: 1, duration: 0.3, ease: "back.out(3)", immediateRender: false }, S1 + 0.1);
+    // stamp
+    tl.fromTo("#stamp", { opacity: 0, scale: 2.4, rotation: -20 }, { opacity: 1, scale: 1, rotation: -8, duration: 0.22, ease: "power4.in" }, 5.75);
+    tl.to("#card", { y: 10, duration: 0.08, yoyo: true, repeat: 1 }, 5.97);
+    tl.to({}, { duration: 0.01 }, 7.49);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s1"] = tl;
+  </script>
+</template>

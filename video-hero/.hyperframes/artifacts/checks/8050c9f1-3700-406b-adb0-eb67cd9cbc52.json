@@ -1,0 +1,339 @@
+{
+  "ok": true,
+  "strict": false,
+  "browserSkipped": false,
+  "lint": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 1,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "gsap_repeated_fromto_without_baseline",
+        "severity": "warning",
+        "message": "3 tl.fromTo() calls target \"#card\" with no stable baseline. The last-authored fromTo \"from\" values become the element's resting state for any seek before the first tween actually runs, because GSAP applies fromTo from-values at authoring time (immediateRender), not at tween position.",
+        "selector": "#card",
+        "dataAttributes": {},
+        "sourceFile": "/Users/cyberistic/Documents/wasmshake/video-hero/compositions/s1_shake.html",
+        "bbox": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0
+        },
+        "time": 0,
+        "fixHint": "Add `immediateRender: false` to every fromTo except the earliest-positioned one (at 0.75s), so pre-first-tween seeks keep its \"from\" values. A hiding `tl.set(..., 0)` baseline trips gsap_timeline_set_initial_hide, and a `gsap.set` authored before the fromTo calls is overwritten by them."
+      }
+    ],
+    "filesScanned": 5
+  },
+  "runtime": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "layout": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 1,
+    "infoCount": 1,
+    "findings": [
+      {
+        "code": "rotation_pivot_drift",
+        "severity": "warning",
+        "time": 6.028,
+        "selector": "#mascot",
+        "dataAttributes": {},
+        "sourceFile": "index.html",
+        "bbox": {
+          "x": 1290,
+          "y": 300,
+          "width": 440,
+          "height": 523.8
+        },
+        "rect": {
+          "left": 1290,
+          "top": 300,
+          "right": 1730,
+          "bottom": 823.8,
+          "width": 440,
+          "height": 523.8
+        },
+        "message": "Rotating element's bounding-box center drifts 814px across rotation — it is not spinning about its own center (check transformOrigin/svgOrigin).",
+        "fixHint": "The bounding-box center should stay fixed while the element spins; check its transformOrigin/svgOrigin so rotation pivots about the element's own center rather than a point in a coordinate space it was resized out of.",
+        "firstSeen": 6.028,
+        "lastSeen": 6.028,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          6.028
+        ]
+      },
+      {
+        "code": "text_occluded",
+        "severity": "info",
+        "time": 6.028,
+        "selector": "div.name",
+        "message": "Text is hidden beneath an opaque element.",
+        "rect": {
+          "left": 278.42,
+          "top": 365.02,
+          "right": 1026.15,
+          "bottom": 465.52,
+          "width": 747.73,
+          "height": 100.5
+        },
+        "containerSelector": "#stamp",
+        "text": "@duckdb/duckdb-wasm",
+        "fixHint": "Give the text its own zone, raise its stacking order above the covering element, or mark intentional layering with data-layout-allow-occlusion.",
+        "coveredFraction": 0.22,
+        "dataAttributes": {},
+        "sourceFile": "compositions/s1_shake.html",
+        "bbox": {
+          "x": 278.42,
+          "y": 365.02,
+          "width": 747.73,
+          "height": 100.5
+        },
+        "firstSeen": 6.028,
+        "lastSeen": 6.028,
+        "occurrences": 1,
+        "heldMs": 0,
+        "times": [
+          6.028
+        ]
+      }
+    ],
+    "duration": 15.5,
+    "samples": [
+      0.861,
+      2.583,
+      4.306,
+      6.028,
+      7.75,
+      9.472,
+      11.194,
+      12.917,
+      14.639,
+      15.467
+    ],
+    "transitionSamples": [],
+    "transitionSamplesDropped": 0,
+    "tolerance": 2,
+    "totalIssueCount": 2,
+    "truncated": false,
+    "faceCheck": {
+      "ran": true,
+      "candidates": 0,
+      "faces": 0
+    }
+  },
+  "motion": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": false,
+    "samples": 0
+  },
+  "contrast": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": [],
+    "enabled": true,
+    "samples": [
+      0.861,
+      4.306,
+      7.75,
+      11.194,
+      14.639
+    ],
+    "checked": 41,
+    "passed": 41
+  },
+  "craft": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 2,
+    "infoCount": 0,
+    "findings": [
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "The film's last line \"npx wasmshake auto\" (3 words) is on screen 1.60 s (±0.01 s), under the 2.00 s a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.",
+        "text": "npx wasmshake auto",
+        "selector": "#k1",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s4_end.html",
+        "bbox": {
+          "x": 367.09,
+          "y": 736.88,
+          "width": 506.74999999999994,
+          "height": 69
+        },
+        "time": 13.906,
+        "words": 3,
+        "seconds": 1.598,
+        "floorSeconds": 2,
+        "measured": [
+          {
+            "time": 13.625,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 13.75,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 13.875,
+            "opacity": 0.3,
+            "heightPx": 69
+          },
+          {
+            "time": 14,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.125,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.25,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.375,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.125,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.25,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.375,
+            "opacity": 1,
+            "heightPx": 69
+          }
+        ]
+      },
+      {
+        "code": "line_unread",
+        "severity": "warning",
+        "message": "The film's last line \"wasmshake.sudokw.com\" (3 words) is on screen 1.46 s (±0.01 s), under the 2.00 s a closing line needs: hold it about 0.5 s + 0.3 s a word and at least 2 s before the film ends; see references/motion.md.",
+        "text": "wasmshake.sudokw.com",
+        "selector": "#k2",
+        "dataAttributes": {},
+        "sourceFile": "compositions/s4_end.html",
+        "bbox": {
+          "x": 989.84,
+          "y": 739.12,
+          "width": 563.0499999999998,
+          "height": 69
+        },
+        "time": 14.039,
+        "words": 3,
+        "seconds": 1.465,
+        "floorSeconds": 2,
+        "measured": [
+          {
+            "time": 13.75,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 13.875,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 14,
+            "opacity": null,
+            "heightPx": null
+          },
+          {
+            "time": 14.125,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.25,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.375,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 14.5,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.125,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.25,
+            "opacity": 1,
+            "heightPx": 69
+          },
+          {
+            "time": 15.375,
+            "opacity": 1,
+            "heightPx": 69
+          }
+        ]
+      }
+    ],
+    "enabled": true,
+    "step": 0.125,
+    "samples": 124
+  },
+  "audio": {
+    "ok": true,
+    "errorCount": 0,
+    "warningCount": 0,
+    "infoCount": 0,
+    "findings": []
+  },
+  "hdr": {
+    "autoPromotion": null,
+    "inspection": "available"
+  },
+  "snapshots": {
+    "enabled": false,
+    "files": [],
+    "times": [],
+    "findingFiles": []
+  }
+}

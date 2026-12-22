@@ -1,0 +1,25 @@
+<template>
+  <style>
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Bricolage", sans-serif; color: #111; }
+    .line { position: absolute; left: 0; right: 0; top: 400px; display: flex; justify-content: center; gap: 44px; }
+    .stk { padding: 18px 40px 26px; border: 7px solid #111; border-radius: 30px; box-shadow: 14px 14px 0 #111; font-weight: 800; font-size: 104px; letter-spacing: -0.03em; font-variation-settings: "opsz" 96, "wdth" 85; opacity: 0; }
+  </style>
+  <div id="root" data-composition-id="s3" data-width="1920" data-height="1080">
+    <div class="line">
+      <div id="c1" class="stk" style="background:#fffdf8">No source.</div>
+      <div id="c2" class="stk" style="background:#b79cff">No recompiling.</div>
+    </div>
+    <div class="line" style="top: 610px">
+      <div id="c3" class="stk" style="background:#7ee0b5">Same outputs.</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    [["#c1", 0.05, -3], ["#c2", 0.45, 2], ["#c3", 0.85, -1.5]].forEach(([id, t, r]) =>
+      tl.fromTo(id, { opacity: 0, scale: 2.2, rotation: r * 5 }, { opacity: 1, scale: 1, rotation: r, duration: 0.2, ease: "power4.in" }, t));
+    tl.to({}, { duration: 0.01 }, 1.49);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s3"] = tl;
+  </script>
+</template>

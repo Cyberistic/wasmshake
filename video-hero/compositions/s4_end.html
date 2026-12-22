@@ -1,0 +1,33 @@
+<template>
+  <style>
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+    @font-face { font-family: "SpaceMono"; src: url("assets/fonts/SpaceMono-Bold.ttf"); font-weight: 700; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Bricolage", sans-serif; color: #111; }
+    .lock { position: absolute; left: 0; right: 0; top: 250px; display: flex; justify-content: center; align-items: center; gap: 40px; }
+    .lock img { width: 330px; }
+    .word { font-weight: 800; font-size: 190px; letter-spacing: -0.035em; font-variation-settings: "opsz" 96, "wdth" 85; clip-path: inset(0 100% 0 0); }
+    .cta { position: absolute; left: 0; right: 0; top: 720px; display: flex; justify-content: center; gap: 36px; }
+    .chip { padding: 16px 34px; border: 6px solid #111; border-radius: 22px; box-shadow: 10px 10px 0 #111; font-family: "SpaceMono", monospace; font-weight: 700; font-size: 46px; opacity: 0; }
+  </style>
+  <div id="root" data-composition-id="s4" data-width="1920" data-height="1080">
+    <div class="lock">
+      <img id="m" src="assets/mascot.svg" alt="" />
+      <div id="w" class="word">wasmshake</div>
+    </div>
+    <div class="cta">
+      <div id="k1" class="chip" style="background:#ffd23f">npx wasmshake auto</div>
+      <div id="k2" class="chip" style="background:#fffdf8">wasmshake.sudokw.com</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#m", { y: -900, rotation: -25 }, { y: 0, rotation: 0, duration: 0.45, ease: "bounce.out" }, 0.0);
+    tl.to("#w", { clipPath: "inset(0 0% 0 0)", duration: 0.4, ease: "power3.out" }, 0.45);
+    tl.fromTo("#k1", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.25, ease: "back.out(2)" }, 0.85);
+    tl.fromTo("#k2", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.25, ease: "back.out(2)" }, 1.0);
+    [-8, 8, -5, 4, 0].forEach((r, k) => tl.to("#m", { rotation: r, duration: 0.08, ease: "sine.inOut" }, 1.3 + k * 0.08));
+    tl.to({}, { duration: 0.01 }, 3.29);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s4"] = tl;
+  </script>
+</template>

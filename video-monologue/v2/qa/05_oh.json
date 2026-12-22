@@ -1,0 +1,185 @@
+{
+	"systeminfo": "WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | ",
+	"model": {
+		"type": "medium",
+		"multilingual": false,
+		"vocab": 51864,
+		"audio": {
+			"ctx": 1500,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"text": {
+			"ctx": 448,
+			"state": 1024,
+			"head": 16,
+			"layer": 24
+		},
+		"mels": 80,
+		"ftype": 1
+	},
+	"params": {
+		"model": "/Users/cyberistic/.cache/hyperframes/whisper/models/ggml-medium.en.bin",
+		"language": "en",
+		"translate": false
+	},
+	"result": {
+		"language": "en"
+	},
+	"transcription": [
+		{
+			"timestamps": {
+				"from": "00:00:00,000",
+				"to": "00:00:05,560"
+			},
+			"offsets": {
+				"from": 0,
+				"to": 5560
+			},
+			"text": " That's a lot of dead code!",
+			"tokens": [
+				{
+					"text": "[_BEG_]",
+					"timestamps": {
+						"from": "00:00:00,000",
+						"to": "00:00:00,000"
+					},
+					"offsets": {
+						"from": 0,
+						"to": 0
+					},
+					"id": 50363,
+					"p": 0.597566,
+					"t_dtw": -1
+				},
+				{
+					"text": " That",
+					"timestamps": {
+						"from": "00:00:00,020",
+						"to": "00:00:00,990"
+					},
+					"offsets": {
+						"from": 20,
+						"to": 990
+					},
+					"id": 1320,
+					"p": 0.151666,
+					"t_dtw": -1
+				},
+				{
+					"text": "'s",
+					"timestamps": {
+						"from": "00:00:00,990",
+						"to": "00:00:01,480"
+					},
+					"offsets": {
+						"from": 990,
+						"to": 1480
+					},
+					"id": 338,
+					"p": 0.96866,
+					"t_dtw": -1
+				},
+				{
+					"text": " a",
+					"timestamps": {
+						"from": "00:00:01,490",
+						"to": "00:00:01,730"
+					},
+					"offsets": {
+						"from": 1490,
+						"to": 1730
+					},
+					"id": 257,
+					"p": 0.972815,
+					"t_dtw": -1
+				},
+				{
+					"text": " lot",
+					"timestamps": {
+						"from": "00:00:01,730",
+						"to": "00:00:02,470"
+					},
+					"offsets": {
+						"from": 1730,
+						"to": 2470
+					},
+					"id": 1256,
+					"p": 0.997251,
+					"t_dtw": -1
+				},
+				{
+					"text": " of",
+					"timestamps": {
+						"from": "00:00:02,470",
+						"to": "00:00:02,970"
+					},
+					"offsets": {
+						"from": 2470,
+						"to": 2970
+					},
+					"id": 286,
+					"p": 0.997664,
+					"t_dtw": -1
+				},
+				{
+					"text": " dead",
+					"timestamps": {
+						"from": "00:00:02,990",
+						"to": "00:00:03,970"
+					},
+					"offsets": {
+						"from": 2990,
+						"to": 3970
+					},
+					"id": 2636,
+					"p": 0.962045,
+					"t_dtw": -1
+				},
+				{
+					"text": " code",
+					"timestamps": {
+						"from": "00:00:03,970",
+						"to": "00:00:05,000"
+					},
+					"offsets": {
+						"from": 3970,
+						"to": 5000
+					},
+					"id": 2438,
+					"p": 0.992881,
+					"t_dtw": -1
+				},
+				{
+					"text": "!",
+					"timestamps": {
+						"from": "00:00:05,000",
+						"to": "00:00:05,350"
+					},
+					"offsets": {
+						"from": 5000,
+						"to": 5350
+					},
+					"id": 0,
+					"p": 0.447599,
+					"t_dtw": -1
+				},
+				{
+					"text": "[_TT_278]",
+					"timestamps": {
+						"from": "00:00:05,560",
+						"to": "00:00:05,560"
+					},
+					"offsets": {
+						"from": 5560,
+						"to": 5560
+					},
+					"id": 50641,
+					"p": 0.0772047,
+					"t_dtw": -1
+				}
+			]
+		}
+	]
+}

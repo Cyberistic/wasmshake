@@ -5,7 +5,7 @@ import { Switch } from "effect/ui/kit";
 import {
   EdgeImageComponent,
   ImageFormatSchema,
-} from "@wasmshake/image-effect/ui";
+} from "@wasmshake/image-transform-effect/ui";
 import { BatchTelemetrySchema, ProbeCdnBatch } from "./commands";
 import { EDGE_CDN_URL, SHOWCASE_PHOTOS, type ShowcasePhoto } from "./photos";
 
@@ -162,6 +162,8 @@ function renderCard(
           props: {
             src: photo.src,
             alt: photo.title,
+            // stored with the photo record, so the blur is in the first render (no request needed)
+            thumbhash: model.useThumbhash ? photo.thumbhash : undefined,
             cdnUrl: EDGE_CDN_URL,
             width: Math.min(photo.width, model.maxWidth),
             height: Math.round(
@@ -594,7 +596,7 @@ export const ShowcaseAppNoDeps = Html.component({
                         })
                       : undefined;
                   }),
-                h.span.children(`IMG ${Math.round(model.imageOpacity * 100)}%`),
+                h.span.class("fixed-num").style({ width: "4.6em" }).children(`IMG ${Math.round(model.imageOpacity * 100)}%`),
               ),
 
               // ThumbHash Kit Switch
@@ -615,7 +617,7 @@ export const ShowcaseAppNoDeps = Html.component({
             ),
 
             h.div.class("control-group").children(
-              h.span.class("mono").style({ fontSize: "0.75rem", fontWeight: "600" }).children(
+              h.span.class("mono fixed-num").style({ fontSize: "0.75rem", fontWeight: "600", width: "8em" }).children(
                 `LOADED ${loadedCount}/${SHOWCASE_PHOTOS.length}`,
               ),
               h.button
@@ -631,24 +633,28 @@ export const ShowcaseAppNoDeps = Html.component({
           ),
 
           // Live CDN Batch Probe Telemetry Banner
-          model.batchStats !== null &&
-            h.div
-              .class("telemetry-banner nb-box-sm mono bg-matcha")
-              .attr("data-testid", "cdn-batch-telemetry")
-              .children(
-                h.span.children(
-                  `● LIVE CLOUDFLARE CDN BATCH (EFFECT COMMAND · FMT=${model.batchStats.format.toUpperCase()} Q=${model.batchStats.quality})`,
-                ),
-                h.span.children(
-                  `WALL: ${model.batchStats.wallMs} ms · CF-CDN HIT: ${model.batchStats.cfHits}/${model.batchStats.total} · WORKER CACHE HIT: ${model.batchStats.workerHits}/${model.batchStats.total} · META: ${(model.batchStats.totalBytes / 1024).toFixed(1)} KB`,
-                ),
-              ),
-
-          model.batchError !== null &&
-            h.div
-              .class("telemetry-banner nb-box-sm mono bg-coral")
-              .attr("role", "alert")
-              .children(`Batch probe failed: ${model.batchError}`),
+          // One fixed-height slot for probe results, errors and the idle hint (no layout shift)
+          model.batchStats !== null
+            ? h.div
+                .class("telemetry-banner nb-box-sm mono bg-matcha")
+                .attr("data-testid", "cdn-batch-telemetry")
+                .children(
+                  h.span.children(
+                    `● LIVE CLOUDFLARE CDN BATCH (EFFECT COMMAND · FMT=${model.batchStats.format.toUpperCase()} Q=${model.batchStats.quality})`,
+                  ),
+                  h.span.children(
+                    `WALL: ${model.batchStats.wallMs} ms · CF-CDN HIT: ${model.batchStats.cfHits}/${model.batchStats.total} · WORKER CACHE HIT: ${model.batchStats.workerHits}/${model.batchStats.total} · META: ${(model.batchStats.totalBytes / 1024).toFixed(1)} KB`,
+                  ),
+                )
+            : model.batchError !== null
+              ? h.div
+                  .class("telemetry-banner nb-box-sm mono bg-coral")
+                  .attr("role", "alert")
+                  .children(`Batch probe failed: ${model.batchError}`)
+              : h.div
+                  .class("telemetry-banner nb-box-sm mono")
+                  .attr("data-testid", "cdn-batch-telemetry")
+                  .children(`CLOUDFLARE CDN BATCH · press probe to fetch all ${SHOWCASE_PHOTOS.length} images at once`),
 
           // Live Elm-Architecture Message Timeline Panel
           h.section
@@ -670,15 +676,9 @@ export const ShowcaseAppNoDeps = Html.component({
                     .attr("type", "button")
                     .on("click", ShowcaseMessage.ClearedTimeline())
                     .children("Clear"),
-                  h.button
-                    .class("timeline-mini-btn")
-                    .attr("type", "button")
-                    .on("click", ShowcaseMessage.ToggledTimeline())
-                    .children(model.timelineOpen ? "Collapse" : "Expand"),
                 ),
               ),
-              model.timelineOpen &&
-                h.div
+              h.div
                   .class("timeline-list mono")
                   .attr("data-testid", "message-timeline")
                   .children(
@@ -707,7 +707,7 @@ export const ShowcaseAppNoDeps = Html.component({
           ),
 
           h.footer.class("footer-note mono").children(
-            "Powered by @wasmshake/image-effect/ui · effect@4.2.1 (effect/ui · effect/ui/html · effect/ui/kit) · Cloudflare Edge Image Worker",
+            "Powered by @wasmshake/image-transform-effect/ui · effect@4.2.1 (effect/ui · effect/ui/html · effect/ui/kit) · Cloudflare Edge Image Worker",
           ),
         ),
       );

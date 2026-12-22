@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "typeRoots": ["../../examples/masonry-start/node_modules/@types"],
+    "paths": {
+      "react": ["../../examples/masonry-start/node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["../../examples/masonry-start/node_modules/@types/react/jsx-runtime.d.ts"],
+      "@tanstack/react-query": ["../../examples/masonry-start/node_modules/@tanstack/react-query"]
+    }
+  },
+  "include": ["src"]
+}

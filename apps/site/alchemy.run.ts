@@ -7,7 +7,7 @@ const SITE_DOMAIN = "wasmshake.sudokw.com";
 const siteAssetHeaders = [
   "/assets/*",
   "  Cache-Control: public, max-age=31536000, immutable",
-  "/art/*",
+  "/fonts/*",
   "  Cache-Control: public, max-age=31536000, immutable",
   "/media/*",
   "  Cache-Control: public, max-age=31536000, immutable",
