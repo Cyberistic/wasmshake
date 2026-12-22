@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Bricolage"; src: url("fonts/BricolageGrotesque.ttf"); font-weight: 200 800; font-stretch: 75% 100%; }
+  @font-face { font-family: "SpaceMono"; src: url("fonts/SpaceMono-Bold.ttf"); font-weight: 700; }
+  :root { --ink:#111; --cream:#FFF6E5; --taro:#B79CFF; --pink:#FF90E8; --yellow:#FFD23F; --mint:#7EE0B5; }
+  html, body { margin: 0; background: transparent; }
+  .banner {
+    width: 2400px; height: 920px; box-sizing: border-box;
+    background: var(--cream); border: 12px solid var(--ink); border-radius: 56px;
+    display: flex; align-items: center; justify-content: center; gap: 72px;
+  }
+  .banner img { height: 700px; }
+  .word {
+    font: 800 300px/0.9 "Bricolage"; font-variation-settings: "opsz" 96, "wdth" 85;
+    letter-spacing: -0.025em; color: var(--ink); margin: 0 0 48px -8px;
+  }
+  .chip {
+    display: inline-block; font: 700 54px/1 "SpaceMono"; color: var(--ink);
+    background: var(--yellow); border: 8px solid var(--ink); border-radius: 22px;
+    padding: 26px 40px; box-shadow: 14px 14px 0 var(--ink);
+  }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <img src="mascot.svg" alt="">
+    <div>
+      <div class="word">wasmshake</div>
+      <div class="chip">tree-shake any .wasm</div>
+    </div>
+  </div>
+</body>
+</html>

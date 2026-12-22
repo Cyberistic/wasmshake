@@ -120,8 +120,8 @@ export function BenchmarksSection({ rows }: { readonly rows: readonly BenchmarkR
         </div>
       </div>
 
-      {/* Interactive Paired Double-Bar Chart Panel */}
-      <div className="craft-card mt-4 overflow-hidden rounded-2xl p-4 sm:p-6">
+      {/* Interactive Paired Double-Bar Chart Panel (locked min-h prevents layout shifts on filter/tab clicks) */}
+      <div className="craft-card mt-4 overflow-hidden rounded-2xl p-4 sm:min-h-[1044px] sm:p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-mono-code text-xs font-bold text-[var(--ink-2)]">

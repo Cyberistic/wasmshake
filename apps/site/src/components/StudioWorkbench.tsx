@@ -281,8 +281,8 @@ export function StudioWorkbench() {
         </span>
       </div>
 
-      {/* 3-Pane Chart Workbench */}
-      <div className="grid grid-cols-1 lg:grid-cols-[190px_minmax(0,1fr)_205px]">
+      {/* 3-Pane Chart Workbench (fixed min-h prevents vertical layout shift across tab switches) */}
+      <div className="grid grid-cols-1 lg:min-h-[448px] lg:grid-cols-[190px_minmax(0,1fr)_205px]">
         {/* Left Mode Rail */}
         <aside className="border-b border-[var(--line)] p-3 lg:border-r lg:border-b-0">
           <div className="grid grid-cols-3 gap-1.5 lg:grid-cols-1">

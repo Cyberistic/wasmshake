@@ -227,34 +227,34 @@
     <div class="h3-stage" data-beat="ts-and-webgpu-flash">
       <!-- LEFT PANEL: STRICT TS FROM RAW .WASM -->
       <div id="h3-left" class="h3-panel">
-        <span class="h3-eyebrow-ts">AUTO .d.ts SYNTHESIS</span>
-        <div class="h3-head">STRICT TS FROM<br />RAW .WASM</div>
+        <span class="h3-eyebrow-ts">.d.ts</span>
+        <div class="h3-head">STRICT TS</div>
 
         <div class="h3-ts-cards">
           <div id="h3-card-red" class="h3-card-red">
             <div class="h3-code-dead">deadExport()</div>
-            <span class="h3-pill-red">TS2339 BLOCKED</span>
+            <span class="h3-pill-red">TS2339</span>
           </div>
 
           <div id="h3-card-green" class="h3-card-green">
             <div class="h3-code-live">resize(w, h)</div>
-            <span class="h3-pill-green">TYPED .d.ts ✓</span>
+            <span class="h3-pill-green">TYPED ✓</span>
           </div>
         </div>
 
-        <div class="h3-foot-note">100% STATIC TYPE SAFETY</div>
+        <div class="h3-foot-note">0 RUNTIME COST</div>
       </div>
 
       <!-- RIGHT PANEL: RAW WASM -> WEBGPU -->
       <div id="h3-right" class="h3-panel">
-        <span class="h3-eyebrow-gpu">64-LANE WEBGPU LIFTER</span>
-        <div class="h3-head">RAW WASM →<br />WEBGPU</div>
+        <span class="h3-eyebrow-gpu">WEBGPU</span>
+        <div class="h3-head">WASM → GPU</div>
 
         <div class="h3-gpu-box">
           <div id="h3-cpu-row" class="h3-cpu-row">
             <div class="h3-cpu-left">
               <span class="h3-cpu-dot" data-layout-ignore></span>
-              <span class="h3-cpu-label">1 SCALAR CPU LOOP</span>
+              <span class="h3-cpu-label">1 CPU LOOP</span>
             </div>
             <span class="h3-cpu-tag">→ 64 GPU</span>
           </div>
@@ -282,7 +282,7 @@
           </div>
         </div>
 
-        <div id="h3-gpu-stamp" class="h3-gpu-stamp">546 B WGSL · 64/64 EXACT</div>
+        <div id="h3-gpu-stamp" class="h3-gpu-stamp">546 B WGSL · 64/64</div>
       </div>
     </div>
   </div>
