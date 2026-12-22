@@ -384,7 +384,10 @@ export function makeImageTransformerLayer(config: ImageTransformerConfig = {}): 
 
   const fetchMeta: ImageTransformerShape["fetchMeta"] = (src, opts = {}) => {
     const metaUrl = buildEdgeMetaUrl(src, { ...opts, cdnUrl: opts.cdnUrl ?? cdnUrl });
-    const bypassMemo = opts.fetchCache === "no-cache" || opts.fetchCache === "reload";
+    const bypassMemo =
+      opts.fetchCache === "no-cache" ||
+      opts.fetchCache === "no-store" ||
+      opts.fetchCache === "reload";
     return Effect.tryPromise({
       try: (signal) => {
         if (!bypassMemo) {

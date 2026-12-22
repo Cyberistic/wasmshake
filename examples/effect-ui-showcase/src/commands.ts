@@ -56,7 +56,7 @@ export class ProbeCdnBatch extends Command.Service<ProbeCdnBatch>()(
               quality: 70,
               format,
               concurrency: 6,
-              fetchCache: "no-cache",
+              fetchCache: "no-store",
             },
           );
         }).pipe(

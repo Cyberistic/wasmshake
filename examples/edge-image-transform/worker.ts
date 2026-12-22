@@ -299,7 +299,8 @@ function parsePositiveInt(val: string | null, min: number, max: number): number 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, HEAD, OPTIONS',
-  'access-control-allow-headers': 'Accept, Content-Type',
+  'access-control-allow-headers':
+    'Accept, Content-Type, Cache-Control, Pragma, If-None-Match, If-Modified-Since',
   'access-control-expose-headers':
     'x-image-width, x-image-height, x-original-width, x-original-height, x-thumbhash, x-cache, cf-cache-status',
   'cross-origin-resource-policy': 'cross-origin',
