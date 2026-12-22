@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "types": ["vite/client", "node"],
+    "paths": {
+      "effect": ["./node_modules/effect/dist/index.d.ts"],
+      "effect/*": ["./node_modules/effect/dist/*.d.ts"],
+      "react": ["./node_modules/@types/react"],
+      "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"],
+      "@tanstack/react-query": ["./node_modules/@tanstack/react-query"],
+      "@wasmshake/image-tanstack": ["../../packages/image-tanstack/src/index.ts"],
+      "@wasmshake/image-effect": ["../../packages/image-effect/src/index.ts"],
+      "@wasmshake/image-effect/react": ["../../packages/image-effect/src/react.tsx"]
+    }
+  },
+  "include": ["src", "vite.config.ts", "../../packages/image-tanstack/src", "../../packages/image-effect/src"]
+}

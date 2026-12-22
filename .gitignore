@@ -7,6 +7,9 @@ corpus/
 examples/ts-e2e/dist/
 examples/edge-image-transform/dist/
 examples/edge-image-transform/package-lock.json
+examples/masonry-start/dist/
+examples/masonry-start/package-lock.json
+examples/masonry-start/.tanstack/
 .env
 .env.*
 .alchemy/

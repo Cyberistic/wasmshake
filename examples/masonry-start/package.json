@@ -1,0 +1,32 @@
+{
+  "name": "wasmshake-masonry-start",
+  "version": "0.10.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --port 4180",
+    "build": "vite build",
+    "preview": "vite preview --port 4180",
+    "check-types": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.108.9",
+    "@tanstack/react-router": "1.170.44",
+    "@tanstack/react-start": "1.169.2",
+    "@wasmshake/image-effect": "file:../../packages/image-effect",
+    "@wasmshake/image-tanstack": "file:../../packages/image-tanstack",
+    "effect": "4.1.2",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.2",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "6.0.3",
+    "tailwindcss": "4.3.2",
+    "typescript": "^5.8.0",
+    "vite": "8.3.4"
+  }
+}

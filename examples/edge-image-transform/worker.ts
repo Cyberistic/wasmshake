@@ -296,10 +296,30 @@ function parsePositiveInt(val: string | null, min: number, max: number): number 
   return Math.min(max, n);
 }
 
+const CORS_HEADERS: Readonly<Record<string, string>> = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Accept, Content-Type',
+  'access-control-expose-headers':
+    'x-image-width, x-image-height, x-original-width, x-original-height, x-thumbhash, x-cache, cf-cache-status',
+  'cross-origin-resource-policy': 'cross-origin',
+  'timing-allow-origin': '*',
+};
+
+function withCorsHeaders(headers: Headers): Headers {
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    headers.set(k, v);
+  }
+  return headers;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: withCorsHeaders(new Headers()) });
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return new Response('Method Not Allowed', { status: 405 });
+      return new Response('Method Not Allowed', { status: 405, headers: withCorsHeaders(new Headers()) });
     }
 
     const reqUrl = new URL(request.url);
@@ -326,7 +346,7 @@ export default {
         }),
         {
           status: 200,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
+          headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })),
         },
       );
     }
@@ -373,6 +393,7 @@ export default {
       if (hit !== undefined) {
         const cloned = new Response(hit.body, hit);
         cloned.headers.set('x-cache', 'HIT');
+        withCorsHeaders(cloned.headers);
         return cloned;
       }
     }
@@ -447,30 +468,36 @@ export default {
       };
       response = new Response(JSON.stringify(meta), {
         status: 200,
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
+        headers: withCorsHeaders(
+          new Headers({
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'public, max-age=31536000, immutable',
+            'cdn-cache-control': 'public, max-age=31536000, immutable',
+            vary: 'Accept',
+            'x-image-width': String(result.width),
+            'x-image-height': String(result.height),
+            'x-original-width': String(result.originalWidth),
+            'x-original-height': String(result.originalHeight),
+            'x-thumbhash': thumbhashB64,
+            'x-cache': 'MISS',
+          }),
+        ),
+      });
+    } else {
+      const headers = withCorsHeaders(
+        new Headers({
+          'content-type': result.contentType,
+          'content-length': String(result.bytes.byteLength),
           'cache-control': 'public, max-age=31536000, immutable',
+          'cdn-cache-control': 'public, max-age=31536000, immutable',
           vary: 'Accept',
           'x-image-width': String(result.width),
           'x-image-height': String(result.height),
           'x-original-width': String(result.originalWidth),
           'x-original-height': String(result.originalHeight),
-          'x-thumbhash': thumbhashB64,
           'x-cache': 'MISS',
-        },
-      });
-    } else {
-      const headers = new Headers({
-        'content-type': result.contentType,
-        'content-length': String(result.bytes.byteLength),
-        'cache-control': 'public, max-age=31536000, immutable',
-        vary: 'Accept',
-        'x-image-width': String(result.width),
-        'x-image-height': String(result.height),
-        'x-original-width': String(result.originalWidth),
-        'x-original-height': String(result.originalHeight),
-        'x-cache': 'MISS',
-      });
+        }),
+      );
       if (wantThumbhash && thumbhashB64.length > 0) {
         headers.set('x-thumbhash', thumbhashB64);
       }

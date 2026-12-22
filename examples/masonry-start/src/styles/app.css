@@ -1,0 +1,86 @@
+@import "tailwindcss";
+
+:root {
+  --bg-obsidian: #0c0b0a;
+  --bg-plate: #141210;
+  --ink-silver: #f2ede4;
+  --ink-muted: #9b9387;
+  --border-hair: rgba(242, 237, 228, 0.12);
+  --safelight: #f05a28;
+  --safelight-soft: rgba(240, 90, 40, 0.16);
+  --emerald-hit: #4ade80;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg-obsidian);
+  color: var(--ink-silver);
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle photographic grain overlay */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  opacity: 0.035;
+  background-image: radial-gradient(rgba(242, 237, 228, 0.7) 0.5px, transparent 0.5px);
+  background-size: 4px 4px;
+}
+
+.font-editorial {
+  font-family: "Instrument Serif", Georgia, serif;
+}
+
+.font-mono-tech {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Responsive CSS Masonry columns with zero item fragmentation */
+.masonry-grid {
+  column-count: 1;
+  column-gap: 1.25rem;
+}
+
+@media (min-width: 640px) {
+  .masonry-grid {
+    column-count: 2;
+  }
+}
+
+@media (min-width: 1024px) {
+  .masonry-grid {
+    column-count: 3;
+  }
+}
+
+@media (min-width: 1400px) {
+  .masonry-grid {
+    column-count: 4;
+  }
+}
+
+.masonry-card {
+  break-inside: avoid;
+  margin-bottom: 1.25rem;
+  animation: frameReveal 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes frameReveal {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
