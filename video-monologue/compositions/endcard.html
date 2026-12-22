@@ -1,0 +1,72 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    .ec-wrap {
+      position: absolute;
+      top: 230px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      padding: 0 96px;
+    }
+
+    .ec-card {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      padding: 28px 56px;
+      border-radius: 26px;
+      background: rgba(11, 10, 20, 0.56);
+      border: 2px solid rgba(201, 167, 245, 0.35);
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .ec-brand {
+      font-family: "EB Garamond", serif;
+      font-weight: 700;
+      font-size: 98px;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      color: #fff7eb;
+      text-shadow: 0 6px 24px rgba(0, 0, 0, 0.9);
+    }
+
+    .ec-url {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 36px;
+      color: #c9a7f5;
+      letter-spacing: 0.02em;
+    }
+  </style>
+
+  <div id="root" data-composition-id="endcard" data-width="1244" data-height="1660">
+    <div class="ec-wrap">
+      <div id="ec-card" class="ec-card">
+        <div class="ec-brand">wasmshake</div>
+        <div class="ec-url">wasmshake.sudokw.com</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    gsap.set("#ec-card", { opacity: 0, y: 20, scale: 0.94 });
+    tl.fromTo(
+      "#ec-card",
+      { opacity: 0, y: 20, scale: 0.94 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.55, ease: "power3.out" },
+      0.15
+    );
+    tl.to({}, { duration: 0.05 }, 3.45);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["endcard"] = tl;
+  </script>
+</template>

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-22T10:19:44.515Z",
+  "generatedAt": "2026-12-22T16:15:42.820Z",
   "cfWorkersFreeTierGzipLimitKiB": 1024,
   "environment": {
     "gateBefore": {
@@ -7,39 +7,39 @@
       "nodeVersion": "v26.8.1",
       "cpus": 12,
       "totalMemMiB": 16384,
-      "availMemMiB": 7244,
-      "load1": 1.99,
-      "load5": 2.15,
-      "load15": 3.2
+      "availMemMiB": 5772,
+      "load1": 3.52,
+      "load5": 5.5,
+      "load15": 5.16
     },
     "gateAfter": {
       "platform": "darwin-arm64",
       "nodeVersion": "v26.8.1",
       "cpus": 12,
       "totalMemMiB": 16384,
-      "availMemMiB": 7021,
-      "load1": 4.85,
-      "load5": 3.91,
-      "load15": 3.8
+      "availMemMiB": 5512,
+      "load1": 3.9,
+      "load5": 4.96,
+      "load15": 4.98
     },
     "v8CompileNoiseFloor": {
       "binary": "@sqlite.org/sqlite-wasm/dist/sqlite3.wasm",
-      "runAMedianMs": 1.37,
-      "runBMedianMs": 1.35,
-      "deltaMs": -0.02
+      "runAMedianMs": 1.45,
+      "runBMedianMs": 1.39,
+      "deltaMs": -0.06
     },
     "compileRoundsPerBinary": 3
   },
   "totals": {
     "targetCount": 7,
     "allTrapParityPassed": true,
-    "cfFreeTierUnlockedOrFittingTrap": 5,
+    "cfFreeTierUnlockedOrFittingTrap": 6,
     "totalOrigRawBytes": 121415757,
-    "totalTrapRawBytes": 15136869,
+    "totalTrapRawBytes": 10937361,
     "totalOrigGzipBytes": 34024850,
-    "totalTrapGzipBytes": 5197982,
+    "totalTrapGzipBytes": 4029550,
     "totalOrigBrotliBytes": 21227331,
-    "totalTrapBrotliBytes": 3905232
+    "totalTrapBrotliBytes": 3101423
   },
   "targets": [
     {
@@ -62,13 +62,13 @@
         "tableSlots": 25907,
         "dataBytes": 11149564,
         "v8CompileMs": {
-          "medianMs": 44.25,
-          "minMs": 43.93,
-          "maxMs": 45.4,
+          "medianMs": 46.72,
+          "minMs": 46.14,
+          "maxMs": 47.33,
           "samplesMs": [
-            44.25,
-            43.93,
-            45.4
+            46.14,
+            46.72,
+            47.33
           ]
         }
       },
@@ -91,21 +91,21 @@
         "brotliDeltaPct": -7.13,
         "funcs": 45578,
         "icfFoldedFuncs": 378,
-        "shakeMs": 6435.06,
+        "shakeMs": 5750.71,
         "v8CompileMs": {
-          "medianMs": 55.36,
-          "minMs": 54.73,
-          "maxMs": 81.24,
+          "medianMs": 43.65,
+          "minMs": 43.46,
+          "maxMs": 44.84,
           "samplesMs": [
-            81.24,
-            55.36,
-            54.73
+            43.65,
+            43.46,
+            44.84
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 1760.96,
+        "instrumentMs": 1015.02,
         "instancesTraced": 1,
         "hotFuncs": 1730,
         "touchedDataBlocks": 999,
@@ -135,21 +135,22 @@
         "tableSlots": 1772,
         "dataBytes": 61846,
         "profileDataZeroedBytes": 9766775,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 33,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 546.3,
+        "shakeMs": 343.3,
         "v8CompileMs": {
-          "medianMs": 2.39,
-          "minMs": 2.33,
-          "maxMs": 2.53,
+          "medianMs": 1.54,
+          "minMs": 1.51,
+          "maxMs": 1.58,
           "samplesMs": [
-            2.39,
-            2.53,
-            2.33
+            1.51,
+            1.58,
+            1.54
           ]
         },
-        "v8CompileSpeedup": 18.51,
+        "v8CompileSpeedup": 30.34,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -171,16 +172,16 @@
           "gzipDeltaPct": -96.74,
           "brotliDeltaPct": -95.77,
           "v8CompileMs": {
-            "medianMs": 9.5,
-            "minMs": 6.34,
-            "maxMs": 11.18,
+            "medianMs": 5.72,
+            "minMs": 5.72,
+            "maxMs": 5.81,
             "samplesMs": [
-              9.5,
-              6.34,
-              11.18
+              5.72,
+              5.81,
+              5.72
             ]
           },
-          "v8CompileSpeedup": 4.66
+          "v8CompileSpeedup": 8.17
         },
         "secondary": {
           "rawBytes": 55185004,
@@ -189,7 +190,7 @@
           "fitsCfFreeTier": false,
           "cfHeadroomKiB": -14867.7
         },
-        "shakeMs": 857.21,
+        "shakeMs": 503.1,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -218,13 +219,13 @@
         "tableSlots": 25635,
         "dataBytes": 2639476,
         "v8CompileMs": {
-          "medianMs": 57.99,
-          "minMs": 57.75,
-          "maxMs": 58.55,
+          "medianMs": 60.74,
+          "minMs": 59.64,
+          "maxMs": 61.8,
           "samplesMs": [
-            58.55,
-            57.99,
-            57.75
+            59.64,
+            61.8,
+            60.74
           ]
         }
       },
@@ -237,39 +238,54 @@
           "--trim-data-zeros",
           "--reorder-funcs"
         ],
-        "rawBytes": 24992824,
-        "gzipBytes": 6497570,
-        "brotliBytes": 4320572,
+        "rawBytes": 24717070,
+        "gzipBytes": 6512436,
+        "brotliBytes": 4340227,
         "fitsCfFreeTier": false,
-        "cfHeadroomKiB": -5321.3,
-        "rawDeltaPct": -30.41,
-        "gzipDeltaPct": -19.69,
-        "brotliDeltaPct": -20.77,
+        "cfHeadroomKiB": -5335.8,
+        "rawDeltaPct": -31.18,
+        "gzipDeltaPct": -19.5,
+        "brotliDeltaPct": -20.4,
         "funcs": 44894,
         "icfFoldedFuncs": 46,
-        "shakeMs": 2874.47,
+        "shakeMs": 3006.01,
         "v8CompileMs": {
-          "medianMs": 23.38,
-          "minMs": 22.94,
-          "maxMs": 23.46,
+          "medianMs": 25.52,
+          "minMs": 25.44,
+          "maxMs": 26.96,
           "samplesMs": [
-            22.94,
-            23.46,
-            23.38
+            26.96,
+            25.44,
+            25.52
           ]
         },
         "parityVerified": true
       },
+      "pgoPreinit": {
+        "checkpoint": "post-instantiate",
+        "dropStart": true,
+        "noopFuncs": [
+          "__wasm_apply_data_relocs",
+          "__wasm_call_ctors"
+        ],
+        "exposedGlobals": 6217,
+        "patchedGlobals": 6217,
+        "noopedFuncs": 2,
+        "snapshotBytes": 2423267,
+        "preinitMs": 128.75
+      },
       "pgoTrace": {
-        "instrumentMs": 318.23,
+        "instrumentMs": 552.71,
         "instancesTraced": 1,
-        "hotFuncs": 5303,
-        "touchedDataBlocks": 0,
-        "executedBlockSites": 10733
+        "hotFuncs": 5133,
+        "touchedDataBlocks": 6104,
+        "executedBlockSites": 10535
       },
       "pgoTrap": {
         "flags": [
           "--on-cold=trap",
+          "--gc-data-profile",
+          "--prune-cold-blocks",
           "--exports=_Unwind_DeleteException,_Unwind_RaiseException,__cxa_decrement_exception_refcount,__cxa_increment_exception_refcount,__dl_seterr,__errno_location,__get_exception_message,__syscall_shutdown,__wasm_apply_data_relocs,__wasm_call_ctors,_emscripten_stack_alloc,_emscripten_stack_restore,_emscripten_tempret_get,_emscripten_tempret_set,_emscripten_timeout,_emval_coro_resume,calloc,duckdb_web_clear_response,duckdb_web_collect_file_stats,duckdb_web_connect,duckdb_web_copy_file_to_buffer,duckdb_web_copy_file_to_path,duckdb_web_disconnect,duckdb_web_export_file_stats,duckdb_web_fail_with,duckdb_web_flush_file,duckdb_web_flush_files,duckdb_web_fs_drop_file,duckdb_web_fs_drop_files,duckdb_web_fs_get_file_info_by_id,duckdb_web_fs_get_file_info_by_name,duckdb_web_fs_glob_add_path,duckdb_web_fs_glob_file_infos,duckdb_web_fs_register_file_buffer,duckdb_web_fs_register_file_url,duckdb_web_get_feature_flags,duckdb_web_get_global_file_info,duckdb_web_get_tablenames,duckdb_web_get_tablenames_buffer,duckdb_web_get_version,duckdb_web_insert_arrow_from_ipc_stream,duckdb_web_insert_csv_from_path,duckdb_web_insert_json_from_path,duckdb_web_open,duckdb_web_pending_query_cancel,duckdb_web_pending_query_poll,duckdb_web_pending_query_start,duckdb_web_pending_query_start_buffer,duckdb_web_prepared_close,duckdb_web_prepared_create,duckdb_web_prepared_create_buffer,duckdb_web_prepared_run,duckdb_web_prepared_send,duckdb_web_query_fetch_results,duckdb_web_query_run,duckdb_web_query_run_buffer,duckdb_web_reset,duckdb_web_tokenize,duckdb_web_tokenize_buffer,duckdb_web_udf_scalar_create,emscripten_GetProcAddress,emscripten_builtin_calloc,emscripten_builtin_free,emscripten_builtin_malloc,emscripten_builtin_memalign,emscripten_builtin_memcpy,emscripten_builtin_memset,emscripten_builtin_mmap,emscripten_builtin_munmap,emscripten_builtin_pthread_create,emscripten_builtin_pthread_detach,emscripten_builtin_pthread_exit,emscripten_builtin_pthread_join,emscripten_compute_dom_pk_code,emscripten_console_errorf,emscripten_console_logf,emscripten_console_tracef,emscripten_console_warnf,emscripten_current_thread_process_queued_calls,emscripten_dlopen,emscripten_dlopen_promise,emscripten_dom_pk_code_to_string,emscripten_dom_vk_to_string,emscripten_errf,emscripten_fiber_init,emscripten_fiber_init_from_current_context,emscripten_futex_wait,emscripten_futex_wake,emscripten_get_heap_size,emscripten_get_sbrk_ptr,emscripten_has_threading_support,emscripten_is_main_runtime_thread,emscripten_main_runtime_thread_id,emscripten_main_thread_process_queued_calls,emscripten_num_logical_cores,emscripten_outf,emscripten_proxy_async,emscripten_proxy_execute_queue,emscripten_proxy_finish,emscripten_proxy_get_system_queue,emscripten_proxy_sync,emscripten_proxy_sync_with_ctx,emscripten_scan_stack,emscripten_set_thread_name,emscripten_stack_get_base,emscripten_stack_get_current,emscripten_stack_get_end,emscripten_stack_get_free,emscripten_stack_init,emscripten_stack_set_limits,emscripten_thread_sleep,emscripten_webgl1_get_proc_address,emscripten_webgl_get_proc_address,emscripten_webgl_init_context_attributes,emscripten_wget,fflush,free,getTempRet0,htonl,htons,main,malloc,ntohs,orig$emscripten_builtin_mmap,realloc,sched_yield,setTempRet0,setThrew,strerror",
           "--opt",
           "--superopt",
@@ -277,34 +293,35 @@
           "--trim-data-zeros",
           "--reorder-funcs"
         ],
-        "rawBytes": 6514871,
-        "gzipBytes": 1933613,
-        "brotliBytes": 1360357,
-        "fitsCfFreeTier": false,
-        "cfHeadroomKiB": -864.3,
-        "rawDeltaPct": -81.86,
-        "gzipDeltaPct": -76.1,
-        "brotliDeltaPct": -75.05,
-        "funcs": 5432,
-        "funcImports": 21,
+        "rawBytes": 2315363,
+        "gzipBytes": 765181,
+        "brotliBytes": 556548,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 276.8,
+        "rawDeltaPct": -93.55,
+        "gzipDeltaPct": -90.54,
+        "brotliDeltaPct": -89.79,
+        "funcs": 5253,
+        "funcImports": 9,
         "tableSlots": 25635,
-        "dataBytes": 2639476,
-        "profileDataZeroedBytes": 0,
-        "prunedImportsCount": 110,
+        "dataBytes": 273048,
+        "profileDataZeroedBytes": 1712134,
+        "profilePrunedBlocks": 2033,
+        "prunedImportsCount": 122,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 559.45,
+        "shakeMs": 473.77,
         "v8CompileMs": {
-          "medianMs": 4.54,
-          "minMs": 4.46,
-          "maxMs": 4.6,
+          "medianMs": 3.04,
+          "minMs": 2.97,
+          "maxMs": 3.04,
           "samplesMs": [
-            4.6,
-            4.54,
-            4.46
+            3.04,
+            3.04,
+            2.97
           ]
         },
-        "v8CompileSpeedup": 12.77,
+        "v8CompileSpeedup": 19.98,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -312,6 +329,7 @@
       "pgoSplit": {
         "flags": [
           "--on-cold=split",
+          "--gc-data-profile",
           "--exports=_Unwind_DeleteException,_Unwind_RaiseException,__cxa_decrement_exception_refcount,__cxa_increment_exception_refcount,__dl_seterr,__errno_location,__get_exception_message,__syscall_shutdown,__wasm_apply_data_relocs,__wasm_call_ctors,_emscripten_stack_alloc,_emscripten_stack_restore,_emscripten_tempret_get,_emscripten_tempret_set,_emscripten_timeout,_emval_coro_resume,calloc,duckdb_web_clear_response,duckdb_web_collect_file_stats,duckdb_web_connect,duckdb_web_copy_file_to_buffer,duckdb_web_copy_file_to_path,duckdb_web_disconnect,duckdb_web_export_file_stats,duckdb_web_fail_with,duckdb_web_flush_file,duckdb_web_flush_files,duckdb_web_fs_drop_file,duckdb_web_fs_drop_files,duckdb_web_fs_get_file_info_by_id,duckdb_web_fs_get_file_info_by_name,duckdb_web_fs_glob_add_path,duckdb_web_fs_glob_file_infos,duckdb_web_fs_register_file_buffer,duckdb_web_fs_register_file_url,duckdb_web_get_feature_flags,duckdb_web_get_global_file_info,duckdb_web_get_tablenames,duckdb_web_get_tablenames_buffer,duckdb_web_get_version,duckdb_web_insert_arrow_from_ipc_stream,duckdb_web_insert_csv_from_path,duckdb_web_insert_json_from_path,duckdb_web_open,duckdb_web_pending_query_cancel,duckdb_web_pending_query_poll,duckdb_web_pending_query_start,duckdb_web_pending_query_start_buffer,duckdb_web_prepared_close,duckdb_web_prepared_create,duckdb_web_prepared_create_buffer,duckdb_web_prepared_run,duckdb_web_prepared_send,duckdb_web_query_fetch_results,duckdb_web_query_run,duckdb_web_query_run_buffer,duckdb_web_reset,duckdb_web_tokenize,duckdb_web_tokenize_buffer,duckdb_web_udf_scalar_create,emscripten_GetProcAddress,emscripten_builtin_calloc,emscripten_builtin_free,emscripten_builtin_malloc,emscripten_builtin_memalign,emscripten_builtin_memcpy,emscripten_builtin_memset,emscripten_builtin_mmap,emscripten_builtin_munmap,emscripten_builtin_pthread_create,emscripten_builtin_pthread_detach,emscripten_builtin_pthread_exit,emscripten_builtin_pthread_join,emscripten_compute_dom_pk_code,emscripten_console_errorf,emscripten_console_logf,emscripten_console_tracef,emscripten_console_warnf,emscripten_current_thread_process_queued_calls,emscripten_dlopen,emscripten_dlopen_promise,emscripten_dom_pk_code_to_string,emscripten_dom_vk_to_string,emscripten_errf,emscripten_fiber_init,emscripten_fiber_init_from_current_context,emscripten_futex_wait,emscripten_futex_wake,emscripten_get_heap_size,emscripten_get_sbrk_ptr,emscripten_has_threading_support,emscripten_is_main_runtime_thread,emscripten_main_runtime_thread_id,emscripten_main_thread_process_queued_calls,emscripten_num_logical_cores,emscripten_outf,emscripten_proxy_async,emscripten_proxy_execute_queue,emscripten_proxy_finish,emscripten_proxy_get_system_queue,emscripten_proxy_sync,emscripten_proxy_sync_with_ctx,emscripten_scan_stack,emscripten_set_thread_name,emscripten_stack_get_base,emscripten_stack_get_current,emscripten_stack_get_end,emscripten_stack_get_free,emscripten_stack_init,emscripten_stack_set_limits,emscripten_thread_sleep,emscripten_webgl1_get_proc_address,emscripten_webgl_get_proc_address,emscripten_webgl_init_context_attributes,emscripten_wget,fflush,free,getTempRet0,htonl,htons,main,malloc,ntohs,orig$emscripten_builtin_mmap,realloc,sched_yield,setTempRet0,setThrew,strerror",
           "--opt",
           "--superopt",
@@ -320,34 +338,34 @@
           "--reorder-funcs"
         ],
         "primary": {
-          "rawBytes": 7575435,
-          "gzipBytes": 2194420,
-          "brotliBytes": 1533334,
+          "rawBytes": 4181025,
+          "gzipBytes": 1227451,
+          "brotliBytes": 857742,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -1119,
-          "rawDeltaPct": -78.91,
-          "gzipDeltaPct": -72.88,
-          "brotliDeltaPct": -71.88,
+          "cfHeadroomKiB": -174.7,
+          "rawDeltaPct": -88.36,
+          "gzipDeltaPct": -84.83,
+          "brotliDeltaPct": -84.27,
           "v8CompileMs": {
-            "medianMs": 9.56,
-            "minMs": 9.54,
-            "maxMs": 9.73,
+            "medianMs": 9.27,
+            "minMs": 9.1,
+            "maxMs": 9.41,
             "samplesMs": [
-              9.73,
-              9.56,
-              9.54
+              9.1,
+              9.27,
+              9.41
             ]
           },
-          "v8CompileSpeedup": 6.07
+          "v8CompileSpeedup": 6.55
         },
         "secondary": {
-          "rawBytes": 18937961,
-          "gzipBytes": 4403373,
-          "brotliBytes": 2925993,
+          "rawBytes": 21023537,
+          "gzipBytes": 5111995,
+          "brotliBytes": 3443331,
           "fitsCfFreeTier": false,
-          "cfHeadroomKiB": -3276.2
+          "cfHeadroomKiB": -3968.2
         },
-        "shakeMs": 240.38,
+        "shakeMs": 241.6,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": false,
@@ -376,13 +394,13 @@
         "tableSlots": 7364,
         "dataBytes": 2551996,
         "v8CompileMs": {
-          "medianMs": 8.68,
-          "minMs": 8.67,
-          "maxMs": 8.82,
+          "medianMs": 9.09,
+          "minMs": 8.99,
+          "maxMs": 11.63,
           "samplesMs": [
-            8.67,
-            8.82,
-            8.68
+            11.63,
+            9.09,
+            8.99
           ]
         }
       },
@@ -404,24 +422,24 @@
         "brotliDeltaPct": 0.99,
         "funcs": 14262,
         "icfFoldedFuncs": 0,
-        "shakeMs": 824.24,
+        "shakeMs": 843.17,
         "v8CompileMs": {
-          "medianMs": 9.25,
-          "minMs": 9.07,
-          "maxMs": 9.61,
+          "medianMs": 9.01,
+          "minMs": 8.89,
+          "maxMs": 9.08,
           "samplesMs": [
-            9.25,
-            9.07,
-            9.61
+            8.89,
+            9.01,
+            9.08
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 163.53,
+        "instrumentMs": 186.26,
         "instancesTraced": 2,
         "hotFuncs": 3585,
-        "touchedDataBlocks": 6174,
+        "touchedDataBlocks": 6171,
         "executedBlockSites": 7497
       },
       "pgoTrap": {
@@ -447,6 +465,7 @@
         "tableSlots": 7364,
         "dataBytes": 2551996,
         "profileDataZeroedBytes": 0,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 72,
         "cfTrampolines": {
           "baseSlot": 7365,
@@ -488,18 +507,18 @@
           "totalSlots": 22,
           "testedSlot": 7381
         },
-        "shakeMs": 332.14,
+        "shakeMs": 343.14,
         "v8CompileMs": {
-          "medianMs": 3.32,
-          "minMs": 3.31,
-          "maxMs": 3.4,
+          "medianMs": 3.47,
+          "minMs": 3.45,
+          "maxMs": 3.69,
           "samplesMs": [
-            3.4,
-            3.31,
-            3.32
+            3.45,
+            3.69,
+            3.47
           ]
         },
-        "v8CompileSpeedup": 2.61,
+        "v8CompileSpeedup": 2.62,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -525,15 +544,15 @@
           "brotliDeltaPct": -43.44,
           "v8CompileMs": {
             "medianMs": 5.15,
-            "minMs": 5.08,
-            "maxMs": 5.17,
+            "minMs": 5.14,
+            "maxMs": 5.27,
             "samplesMs": [
               5.15,
-              5.08,
-              5.17
+              5.14,
+              5.27
             ]
           },
-          "v8CompileSpeedup": 1.69
+          "v8CompileSpeedup": 1.77
         },
         "secondary": {
           "rawBytes": 4232990,
@@ -542,7 +561,7 @@
           "fitsCfFreeTier": false,
           "cfHeadroomKiB": -508.7
         },
-        "shakeMs": 78.27,
+        "shakeMs": 87.53,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": false,
@@ -571,13 +590,13 @@
         "tableSlots": 564,
         "dataBytes": 4890633,
         "v8CompileMs": {
-          "medianMs": 1.47,
-          "minMs": 1.46,
-          "maxMs": 1.49,
+          "medianMs": 1.48,
+          "minMs": 1.44,
+          "maxMs": 1.59,
           "samplesMs": [
-            1.49,
-            1.46,
-            1.47
+            1.44,
+            1.48,
+            1.59
           ]
         }
       },
@@ -603,21 +622,21 @@
         "brotliDeltaPct": -0.41,
         "funcs": 1225,
         "icfFoldedFuncs": 0,
-        "shakeMs": 62.68,
+        "shakeMs": 62.82,
         "v8CompileMs": {
-          "medianMs": 1.4,
-          "minMs": 1.36,
-          "maxMs": 1.68,
+          "medianMs": 1.39,
+          "minMs": 1.35,
+          "maxMs": 1.4,
           "samplesMs": [
-            1.4,
-            1.68,
-            1.36
+            1.35,
+            1.39,
+            1.4
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 24.55,
+        "instrumentMs": 22.77,
         "instancesTraced": 1,
         "hotFuncs": 386,
         "touchedDataBlocks": 17267,
@@ -647,21 +666,22 @@
         "tableSlots": 25,
         "dataBytes": 1104693,
         "profileDataZeroedBytes": 3642965,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 2,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 37.81,
+        "shakeMs": 38.83,
         "v8CompileMs": {
           "medianMs": 0.63,
-          "minMs": 0.62,
-          "maxMs": 0.63,
+          "minMs": 0.61,
+          "maxMs": 0.66,
           "samplesMs": [
-            0.63,
-            0.63,
-            0.62
+            0.61,
+            0.66,
+            0.63
           ]
         },
-        "v8CompileSpeedup": 2.33,
+        "v8CompileSpeedup": 2.35,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -683,16 +703,16 @@
           "gzipDeltaPct": -73.65,
           "brotliDeltaPct": -67.95,
           "v8CompileMs": {
-            "medianMs": 0.82,
-            "minMs": 0.78,
-            "maxMs": 0.83,
+            "medianMs": 0.83,
+            "minMs": 0.77,
+            "maxMs": 0.85,
             "samplesMs": [
-              0.83,
-              0.82,
-              0.78
+              0.85,
+              0.77,
+              0.83
             ]
           },
-          "v8CompileSpeedup": 1.79
+          "v8CompileSpeedup": 1.78
         },
         "secondary": {
           "rawBytes": 4136806,
@@ -701,7 +721,7 @@
           "fitsCfFreeTier": false,
           "cfHeadroomKiB": -792.6
         },
-        "shakeMs": 23.31,
+        "shakeMs": 27.66,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -730,13 +750,13 @@
         "tableSlots": 440,
         "dataBytes": 452788,
         "v8CompileMs": {
-          "medianMs": 2.17,
-          "minMs": 2.14,
-          "maxMs": 2.17,
+          "medianMs": 2.19,
+          "minMs": 2.18,
+          "maxMs": 2.19,
           "samplesMs": [
-            2.14,
-            2.17,
-            2.17
+            2.18,
+            2.19,
+            2.19
           ]
         }
       },
@@ -762,21 +782,21 @@
         "brotliDeltaPct": -6.59,
         "funcs": 1319,
         "icfFoldedFuncs": 0,
-        "shakeMs": 136.89,
+        "shakeMs": 138.06,
         "v8CompileMs": {
-          "medianMs": 1.84,
-          "minMs": 1.84,
-          "maxMs": 1.85,
+          "medianMs": 1.88,
+          "minMs": 1.86,
+          "maxMs": 1.88,
           "samplesMs": [
-            1.85,
-            1.84,
-            1.84
+            1.88,
+            1.88,
+            1.86
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 39.78,
+        "instrumentMs": 45.72,
         "instancesTraced": 1,
         "hotFuncs": 266,
         "touchedDataBlocks": 388,
@@ -806,21 +826,22 @@
         "tableSlots": 39,
         "dataBytes": 24560,
         "profileDataZeroedBytes": 334106,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 7,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 44.79,
+        "shakeMs": 46.2,
         "v8CompileMs": {
-          "medianMs": 0.56,
+          "medianMs": 0.55,
           "minMs": 0.54,
-          "maxMs": 0.63,
+          "maxMs": 0.55,
           "samplesMs": [
-            0.56,
-            0.63,
-            0.54
+            0.54,
+            0.55,
+            0.55
           ]
         },
-        "v8CompileSpeedup": 3.87,
+        "v8CompileSpeedup": 3.98,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -842,16 +863,16 @@
           "gzipDeltaPct": -72.63,
           "brotliDeltaPct": -69.9,
           "v8CompileMs": {
-            "medianMs": 0.92,
-            "minMs": 0.91,
-            "maxMs": 0.93,
+            "medianMs": 0.95,
+            "minMs": 0.89,
+            "maxMs": 0.98,
             "samplesMs": [
-              0.93,
-              0.91,
-              0.92
+              0.98,
+              0.95,
+              0.89
             ]
           },
-          "v8CompileSpeedup": 2.36
+          "v8CompileSpeedup": 2.31
         },
         "secondary": {
           "rawBytes": 1856284,
@@ -860,7 +881,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 336.7
         },
-        "shakeMs": 21.61,
+        "shakeMs": 24.09,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -889,12 +910,12 @@
         "tableSlots": 640,
         "dataBytes": 95426,
         "v8CompileMs": {
-          "medianMs": 1.35,
+          "medianMs": 1.37,
           "minMs": 1.34,
-          "maxMs": 1.37,
+          "maxMs": 1.39,
           "samplesMs": [
-            1.35,
             1.34,
+            1.39,
             1.37
           ]
         }
@@ -918,21 +939,21 @@
         "brotliDeltaPct": -0.14,
         "funcs": 2720,
         "icfFoldedFuncs": 22,
-        "shakeMs": 122.44,
+        "shakeMs": 123.87,
         "v8CompileMs": {
-          "medianMs": 1.34,
-          "minMs": 1.32,
-          "maxMs": 1.35,
+          "medianMs": 1.38,
+          "minMs": 1.34,
+          "maxMs": 1.39,
           "samplesMs": [
             1.34,
-            1.35,
-            1.32
+            1.38,
+            1.39
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 22.77,
+        "instrumentMs": 22.94,
         "instancesTraced": 1,
         "hotFuncs": 774,
         "touchedDataBlocks": 827,
@@ -962,21 +983,22 @@
         "tableSlots": 640,
         "dataBytes": 48538,
         "profileDataZeroedBytes": 40856,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 30,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 56.2,
+        "shakeMs": 56.78,
         "v8CompileMs": {
-          "medianMs": 0.62,
-          "minMs": 0.61,
-          "maxMs": 0.67,
+          "medianMs": 0.61,
+          "minMs": 0.6,
+          "maxMs": 0.62,
           "samplesMs": [
-            0.62,
-            0.67,
-            0.61
+            0.61,
+            0.6,
+            0.62
           ]
         },
-        "v8CompileSpeedup": 2.18,
+        "v8CompileSpeedup": 2.25,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -1000,14 +1022,14 @@
           "v8CompileMs": {
             "medianMs": 0.86,
             "minMs": 0.85,
-            "maxMs": 0.91,
+            "maxMs": 0.88,
             "samplesMs": [
-              0.86,
+              0.88,
               0.85,
-              0.91
+              0.86
             ]
           },
-          "v8CompileSpeedup": 1.57
+          "v8CompileSpeedup": 1.59
         },
         "secondary": {
           "rawBytes": 507335,
@@ -1016,7 +1038,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 790.1
         },
-        "shakeMs": 14.54,
+        "shakeMs": 15.42,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,
@@ -1045,13 +1067,13 @@
         "tableSlots": 470,
         "dataBytes": 84533,
         "v8CompileMs": {
-          "medianMs": 0.79,
-          "minMs": 0.73,
-          "maxMs": 0.81,
+          "medianMs": 0.75,
+          "minMs": 0.74,
+          "maxMs": 0.77,
           "samplesMs": [
-            0.73,
-            0.79,
-            0.81
+            0.74,
+            0.77,
+            0.75
           ]
         }
       },
@@ -1074,21 +1096,21 @@
         "brotliDeltaPct": -0.38,
         "funcs": 1321,
         "icfFoldedFuncs": 0,
-        "shakeMs": 53.03,
+        "shakeMs": 54.25,
         "v8CompileMs": {
-          "medianMs": 0.78,
-          "minMs": 0.77,
-          "maxMs": 0.8,
+          "medianMs": 0.76,
+          "minMs": 0.74,
+          "maxMs": 0.76,
           "samplesMs": [
-            0.78,
-            0.77,
-            0.8
+            0.76,
+            0.76,
+            0.74
           ]
         },
         "parityVerified": true
       },
       "pgoTrace": {
-        "instrumentMs": 11.07,
+        "instrumentMs": 11.61,
         "instancesTraced": 1,
         "hotFuncs": 425,
         "touchedDataBlocks": 413,
@@ -1118,21 +1140,22 @@
         "tableSlots": 61,
         "dataBytes": 25877,
         "profileDataZeroedBytes": 53230,
+        "profilePrunedBlocks": 0,
         "prunedImportsCount": 14,
         "cfTrampolines": null,
         "cfSlotVerified": null,
-        "shakeMs": 20.77,
+        "shakeMs": 21.15,
         "v8CompileMs": {
-          "medianMs": 0.44,
-          "minMs": 0.44,
-          "maxMs": 0.47,
+          "medianMs": 0.4,
+          "minMs": 0.39,
+          "maxMs": 0.42,
           "samplesMs": [
-            0.44,
-            0.44,
-            0.47
+            0.42,
+            0.4,
+            0.39
           ]
         },
-        "v8CompileSpeedup": 1.8,
+        "v8CompileSpeedup": 1.88,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true
@@ -1154,16 +1177,16 @@
           "gzipDeltaPct": -57.93,
           "brotliDeltaPct": -57.93,
           "v8CompileMs": {
-            "medianMs": 0.54,
-            "minMs": 0.52,
-            "maxMs": 0.57,
+            "medianMs": 0.49,
+            "minMs": 0.49,
+            "maxMs": 0.52,
             "samplesMs": [
-              0.52,
-              0.57,
-              0.54
+              0.49,
+              0.49,
+              0.52
             ]
           },
-          "v8CompileSpeedup": 1.46
+          "v8CompileSpeedup": 1.53
         },
         "secondary": {
           "rawBytes": 295113,
@@ -1172,7 +1195,7 @@
           "fitsCfFreeTier": true,
           "cfHeadroomKiB": 881.9
         },
-        "shakeMs": 8.3,
+        "shakeMs": 8.87,
         "wasmshakeCheck": true,
         "wasmValidate": true,
         "parityVerified": true,

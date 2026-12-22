@@ -1,0 +1,362 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    /* Bloody crimson impact vignette flash at 43.80s */
+    .blood-flash {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(
+        circle at 50% 62%,
+        rgba(220, 20, 60, 0.25) 0%,
+        rgba(153, 12, 36, 0.62) 72%,
+        rgba(90, 4, 18, 0.85) 100%
+      );
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Full-width centered container in lower portrait safe band (never covers speaker's face) */
+    .cap-stage {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 110px;
+      height: 220px;
+      overflow: visible;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 84px;
+    }
+
+    .cap-group {
+      position: absolute;
+      left: 84px;
+      right: 84px;
+      text-align: center;
+      overflow: visible;
+      opacity: 0;
+      visibility: hidden;
+    }
+
+    .cap-pill {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: center;
+      gap: 14px 26px;
+      padding: 16px 38px;
+      border-radius: 22px;
+      background: rgba(11, 10, 20, 0.58);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+      overflow: visible;
+    }
+
+    .cap-pill.pill-crunch {
+      background: rgba(95, 8, 24, 0.86);
+      border: 3px solid #ff4d6d;
+      box-shadow: 0 18px 50px rgba(220, 20, 60, 0.55);
+      padding: 20px 64px;
+    }
+
+    .cap-pill.pill-whisper {
+      background: rgba(11, 10, 20, 0.72);
+      border: 2px solid rgba(201, 167, 245, 0.4);
+    }
+
+    .cap-word {
+      display: inline-block;
+      font-family: "Outfit", sans-serif;
+      font-weight: 900;
+      font-size: 62px;
+      line-height: 1.12;
+      letter-spacing: -0.02em;
+      color: #f6efe4;
+      text-shadow:
+        0 4px 0 rgba(10, 8, 18, 0.95),
+        0 8px 22px rgba(0, 0, 0, 0.85);
+      opacity: 0.38;
+      will-change: transform, opacity;
+    }
+
+    .cap-word.w-gothic {
+      font-family: "EB Garamond", serif;
+      font-style: italic;
+      font-weight: 700;
+      font-size: 68px;
+      letter-spacing: 0;
+    }
+
+    .cap-word.w-stat {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 66px;
+      color: #86efac;
+    }
+
+    .cap-word.w-butter {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 66px;
+      color: #ffe169;
+    }
+
+    .cap-word.w-manic {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 68px;
+      color: #d8b4fe;
+      text-transform: uppercase;
+    }
+
+    .cap-word.w-crimson {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 80px;
+      color: #ff4d6d;
+      letter-spacing: 0.04em;
+      text-shadow:
+        0 6px 0 #3b0410,
+        0 14px 36px rgba(255, 45, 85, 0.7);
+    }
+  </style>
+
+  <div id="root" data-composition-id="captions" data-width="1244" data-height="1660">
+    <div id="blood-flash" class="blood-flash" data-layout-ignore="true"></div>
+    <div class="cap-stage" id="cap-stage" data-layout-allow-overflow="true" data-layout-allow-caption-zone="true">
+      <!-- Populated deterministically at init from exact verified Whisper word timings -->
+    </div>
+  </div>
+
+  <script>
+    const GROUPS = [
+      {
+        id: "g01", start: 0.20, end: 1.92,
+        words: [
+          { t: "They", s: 0.22 }, { t: "said", s: 0.60 }, { t: "Wasm", s: 1.19, cls: "w-manic" }
+        ]
+      },
+      {
+        id: "g02", start: 1.94, end: 4.56,
+        words: [
+          { t: "shaking", s: 1.96 }, { t: "wasn't", s: 2.86 }, { t: "POSSIBLE.", s: 3.85, cls: "w-manic", shake: true }
+        ]
+      },
+      {
+        id: "g03", start: 4.58, end: 6.14,
+        words: [
+          { t: "They", s: 4.59 }, { t: "said", s: 4.79 }, { t: "binaries", s: 4.99 }, { t: "are", s: 5.40 }, { t: "brittle,", s: 5.57, cls: "w-gothic" }
+        ]
+      },
+      {
+        id: "g04", start: 6.18, end: 7.98,
+        words: [
+          { t: "MONOLITHS,", s: 6.21, cls: "w-manic", shake: true }, { t: "untouchable.", s: 7.16, cls: "w-gothic" }
+        ]
+      },
+      {
+        id: "g05", start: 8.00, end: 10.95,
+        words: [
+          { t: "Vain,", s: 8.01, cls: "w-gothic" }, { t: "bloated,", s: 8.48, cls: "w-gothic" }, { t: "VERMINOUS", s: 9.22, cls: "w-manic", shake: true }, { t: "MEGABYTES!", s: 9.95, cls: "w-butter", shake: true }
+        ]
+      },
+      {
+        id: "g06", start: 10.98, end: 12.00,
+        words: [
+          { t: "30 MB", s: 11.00, cls: "w-butter" }, { t: "of", s: 11.60 }, { t: "FFmpeg", s: 11.72, cls: "w-manic" }
+        ]
+      },
+      {
+        id: "g07", start: 12.01, end: 14.12,
+        words: [
+          { t: "370 KB", s: 12.02, cls: "w-stat", shake: true }, { t: "Brotli!", s: 13.45, cls: "w-stat" }
+        ]
+      },
+      {
+        id: "g08", start: 14.16, end: 15.90,
+        words: [
+          { t: "14 MB", s: 14.20, cls: "w-butter" }, { t: "of", s: 14.58 }, { t: "ONNX", s: 14.70, cls: "w-manic" }, { t: "neural", s: 15.14 }, { t: "nets,", s: 15.54 }
+        ]
+      },
+      {
+        id: "g09", start: 15.92, end: 17.00,
+        words: [
+          { t: "54 KB!", s: 15.93, cls: "w-stat", shake: true }
+        ]
+      },
+      {
+        id: "g10", start: 17.02, end: 18.68,
+        words: [
+          { t: "Rust", s: 17.02 }, { t: "Photon?", s: 17.26 }, { t: "99%", s: 17.68, cls: "w-stat" }, { t: "VAPORIZED!", s: 18.07, cls: "w-manic", shake: true }
+        ]
+      },
+      {
+        id: "g11", start: 18.70, end: 19.65,
+        words: [
+          { t: "16 KB!", s: 18.70, cls: "w-stat", shake: true }
+        ]
+      },
+      {
+        id: "g12", start: 19.66, end: 22.05,
+        words: [
+          { t: "PNG,", s: 19.66, cls: "w-butter" }, { t: "JPEG,", s: 19.94, cls: "w-butter" }, { t: "WebP,", s: 20.48, cls: "w-butter" }, { t: "HEIC,", s: 20.85, cls: "w-butter" }, { t: "ThumbHash!", s: 21.26, cls: "w-stat" }
+        ]
+      },
+      {
+        id: "g13", start: 22.07, end: 23.95,
+        words: [
+          { t: "Full", s: 22.11 }, { t: "edge", s: 22.27 }, { t: "image", s: 22.43 }, { t: "optimizer", s: 22.69, cls: "w-manic" }
+        ]
+      },
+      {
+        id: "g14", start: 23.96, end: 25.22,
+        words: [
+          { t: "Cloudflare", s: 23.97, cls: "w-butter" }, { t: "Free Tier:", s: 24.16, cls: "w-butter" }, { t: "336 KB!", s: 24.36, cls: "w-stat", shake: true }
+        ]
+      },
+      {
+        id: "g15", start: 25.23, end: 27.00,
+        words: [
+          { t: "ZERO", s: 25.23, cls: "w-stat", shake: true }, { t: "Docker.", s: 25.57 }, { t: "ZERO", s: 26.18, cls: "w-stat", shake: true }, { t: "server.", s: 26.50 }
+        ]
+      },
+      {
+        id: "g16", start: 27.02, end: 28.56,
+        words: [
+          { t: "SHAKE", s: 27.02, cls: "w-manic", shake: true }, { t: "the", s: 27.46 }, { t: "tables!", s: 27.74, cls: "w-butter" }
+        ]
+      },
+      {
+        id: "g17", start: 28.58, end: 29.98,
+        words: [
+          { t: "SHAKE", s: 28.58, cls: "w-manic", shake: true }, { t: "the", s: 29.04 }, { t: "data!", s: 29.32, cls: "w-butter" }
+        ]
+      },
+      {
+        id: "g18", start: 30.00, end: 31.00,
+        words: [
+          { t: "SHAKE", s: 30.00, cls: "w-manic", shake: true }, { t: "the", s: 30.21 }, { t: "DEAD", s: 30.42, cls: "w-crimson" }, { t: "branches!", s: 30.51 }
+        ]
+      },
+      {
+        id: "g19", start: 31.02, end: 33.75,
+        words: [
+          { t: "Watch", s: 31.02 }, { t: "the", s: 31.61 }, { t: "VTABLES", s: 31.97, cls: "w-manic", shake: true }, { t: "FALL!", s: 32.89, cls: "w-butter", shake: true }
+        ]
+      },
+      {
+        id: "g20", start: 33.80, end: 36.95,
+        words: [
+          { t: "Watch", s: 33.80 }, { t: "the", s: 34.46 }, { t: "DEAD", s: 34.84, cls: "w-crimson" }, { t: "MEGABYTES—", s: 35.57, cls: "w-manic", shake: true }
+        ]
+      },
+      {
+        id: "g21", start: 37.02, end: 39.25,
+        words: [
+          { t: "...Wait.", s: 37.02, cls: "w-gothic" }
+        ]
+      },
+      {
+        id: "g22", start: 39.30, end: 43.40,
+        words: [
+          { t: "Did", s: 39.32 }, { t: "I", s: 40.00 }, { t: "forget", s: 40.35 }, { t: "--gc-data-profile?", s: 41.20, cls: "w-butter" }
+        ]
+      },
+      {
+        id: "g23", start: 44.10, end: 45.45, pillCls: "pill-crunch",
+        words: [
+          { t: "CRUNCH!!", s: 44.10, cls: "w-crimson", shake: true }
+        ]
+      },
+      {
+        id: "g24", start: 46.50, end: 49.70, pillCls: "pill-whisper",
+        words: [
+          { t: "...still", s: 46.55, cls: "w-gothic" }, { t: "fits", s: 47.20, cls: "w-gothic" }, { t: "on", s: 47.70, cls: "w-gothic" }, { t: "Cloudflare.", s: 48.10, cls: "w-stat" }
+        ]
+      }
+    ];
+
+    const stage = document.getElementById("cap-stage");
+    const tl = gsap.timeline({ paused: true });
+
+    // Bloody crimson vignette flash right at the 44.10s bloody splatter impact!
+    tl.fromTo(
+      "#blood-flash",
+      { opacity: 0 },
+      { opacity: 1, duration: 0.08, ease: "power4.out" },
+      44.10
+    );
+    tl.to(
+      "#blood-flash",
+      { opacity: 0, duration: 0.78, ease: "power2.inOut" },
+      44.22
+    );
+
+    GROUPS.forEach((g) => {
+      const grpEl = document.createElement("div");
+      grpEl.id = g.id;
+      grpEl.className = "cap-group";
+
+      const pill = document.createElement("div");
+      pill.className = "cap-pill" + (g.pillCls ? " " + g.pillCls : "");
+
+      const wordEls = g.words.map((w, wi) => {
+        const sp = document.createElement("span");
+        sp.id = g.id + "_w" + wi;
+        sp.className = "cap-word" + (w.cls ? " " + w.cls : "");
+        sp.textContent = w.t;
+        pill.appendChild(sp);
+        return { el: sp, spec: w };
+      });
+
+      grpEl.appendChild(pill);
+      stage.appendChild(grpEl);
+
+      // Show group cleanly with snappy entrance
+      tl.set(grpEl, { visibility: "visible" }, g.start);
+      tl.fromTo(
+        grpEl,
+        { opacity: 0, scale: 0.88, y: 18 },
+        { opacity: 1, scale: 1, y: 0, duration: 0.12, ease: "back.out(1.9)" },
+        g.start
+      );
+
+      // Word-by-word kinetic pop + optional manic/impact tremor (zero letter overlap)
+      wordEls.forEach(({ el, spec }) => {
+        const t = Math.max(g.start + 0.02, spec.s);
+        tl.fromTo(
+          el,
+          { opacity: 0.42, scale: 0.95, y: 8 },
+          { opacity: 1, scale: 1.11, y: -4, duration: 0.11, ease: "back.out(2.2)" },
+          t
+        );
+        tl.to(
+          el,
+          { scale: 1.0, y: 0, duration: 0.14, ease: "power2.out" },
+          t + 0.11
+        );
+        if (spec.shake) {
+          tl.to(el, { x: -5, rotation: -1.6, duration: 0.04, ease: "none" }, t + 0.02);
+          tl.to(el, { x: 5, rotation: 1.6, duration: 0.04, ease: "none" }, t + 0.06);
+          tl.to(el, { x: -3, rotation: -0.9, duration: 0.04, ease: "none" }, t + 0.10);
+          tl.to(el, { x: 0, rotation: 0, duration: 0.06, ease: "power2.out" }, t + 0.14);
+        }
+      });
+
+      // Hard kill cleanly at end so zero stale captions remain
+      tl.to(grpEl, { opacity: 0, y: -8, duration: 0.10, ease: "power2.in" }, g.end - 0.10);
+      tl.set(grpEl, { opacity: 0, visibility: "hidden" }, g.end);
+    });
+
+    tl.to({}, { duration: 0.05 }, 49.90);
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines["captions"] = tl;
+  </script>
+</template>

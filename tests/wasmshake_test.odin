@@ -2804,3 +2804,91 @@ test_v010_cf_trampolines_pool_and_edge_default :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_tbl_exp, "created table must be exported as __indirect_function_table")
 }
+
+@(test)
+test_global_rel_trace_data_and_gc_data_profile :: proc(t: ^testing.T) {
+	// Relocatable dylink.0-style module: active data segment uses `global.get $__memory_base`,
+	// plus an exported `__wasm_apply_data_relocs` writer that touches all blocks (must be skipped
+	// during data tracing so untouched cold blocks are still pruned!).
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+
+	// Import 0: env.__memory_base (immutable i32 global -> global idx 0)
+	append(&m.imports, wasm.Import{
+		module_name = "env",
+		field_name  = "__memory_base",
+		kind        = .Global,
+		raw_desc    = []u8{0x7F, 0x00},
+	})
+	m.n_global_imports = 1
+
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.func_types, 0, 1) // f0 = hot loader, f1 = __wasm_apply_data_relocs
+
+	// f0: global.get 0; i32.load align=2 offset=0; end
+	b0 := []u8{0x00, 0x23, 0x00, 0x28, 0x02, 0x00, 0x0B}
+	// f1 (__wasm_apply_data_relocs): global.get 0; i32.const 42; i32.store align=2 offset=256; end
+	b1 := []u8{0x00, 0x23, 0x00, 0x41, 42, 0x36, 0x02, 0x80, 0x02, 0x0B}
+	append(&m.codes, b0, b1)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+
+	payload := make([]u8, 512)
+	defer delete(payload)
+	for i in 0 ..< 512 { payload[i] = u8((i % 251) + 1) }
+	append(&m.datas, wasm.Data_Segment{
+		flags       = 0,
+		offset_expr = []u8{0x23, 0x00, 0x0B}, // global.get 0; end
+		bytes       = payload,
+	})
+	append(&m.exports, wasm.Export{name = "hot", kind = .Func, index = 0})
+	append(&m.exports, wasm.Export{name = "__wasm_apply_data_relocs", kind = .Func, index = 1})
+	append(&m.exports, wasm.Export{name = "memory", kind = .Memory, index = 0})
+
+	// 1. Instrument with --trace-data --data-block=256
+	inst_bytes, irep, ierr := wasm.instrument_module(&m, wasm.Instrument_Options{
+		trace_data      = true,
+		data_block_size = 256,
+	})
+	testing.expect_value(t, ierr, wasm.Error.None)
+	defer delete(inst_bytes)
+	testing.expect_value(t, irep.data_min, u32(0))
+	testing.expect_value(t, irep.data_max, u32(512))
+	testing.expect_value(t, irep.data_num_blocks, 2)
+
+	mi, perr := wasm.parse_module(inst_bytes)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&mi)
+	for body in mi.codes {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+	}
+
+	// 2. Shake with --gc-data-profile (only block 1 touched -> block 0 zeroed & split to global.get 0 + 256!)
+	hot_defs := []bool{true, true}
+	hot_data := []bool{false, true}
+	shaken, srep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		has_profile        = true,
+		profile_hot_defs   = hot_defs,
+		cold_policy        = .Trap,
+		gc_data_profile    = true,
+		profile_data_min   = 0,
+		profile_data_block = 256,
+		profile_hot_data   = hot_data,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect_value(t, srep.profile_data_zeroed_bytes, 256)
+	testing.expect_value(t, srep.kept_data_bytes, 256)
+
+	ms, mserr := wasm.parse_module(shaken)
+	testing.expect_value(t, mserr, wasm.Error.None)
+	defer wasm.module_destroy(&ms)
+	testing.expect_value(t, len(ms.datas), 1)
+	gidx, off, gok := wasm.eval_global_rel_i32_expr(ms.datas[0].offset_expr)
+	testing.expect(t, gok, "split active segment must preserve global.get + i32.const offset")
+	testing.expect_value(t, gidx, u32(0))
+	testing.expect_value(t, off, i32(256))
+}

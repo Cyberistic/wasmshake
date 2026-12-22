@@ -56,11 +56,26 @@ Passive_Init_Site :: struct {
 
 Data_Layout :: struct {
 	has_data:          bool,
+	has_base_global:   bool,
+	base_global_idx:   u32,
 	data_min:          u32,
 	data_max:          u32,
 	passive_dst:       []i64, // len == len(m.datas); >= 0 iff passive seg has unique const init in start
 	start_init_sites:  [dynamic]Passive_Init_Site,
 	start_def_idx:     int,   // defined func index of start_func, or -1
+}
+
+is_immutable_i32_global_import :: proc(m: ^Module, gidx: u32) -> bool {
+	if gidx >= m.n_global_imports { return false }
+	cur: u32 = 0
+	for imp in m.imports {
+		if imp.kind != .Global { continue }
+		if cur == gidx {
+			return len(imp.raw_desc) == 2 && imp.raw_desc[0] == 0x7F && imp.raw_desc[1] == 0x00
+		}
+		cur += 1
+	}
+	return false
 }
 
 data_layout_destroy :: proc(dl: ^Data_Layout) {
@@ -223,6 +238,42 @@ analyze_data_layout :: proc(m: ^Module, allocator := context.allocator) -> Data_
 	if dl.has_data {
 		// Align data_min down to 16 bytes so unaligned loads near data_min are covered.
 		dl.data_min = dl.data_min & ~u32(15)
+	} else {
+		// 3. Relocatable `dylink.0` active segments in memory 0 relative to a single immutable
+		//    i32 imported base global (e.g., Emscripten `env.__memory_base`).
+		base_g: u32 = 0
+		have_base := false
+		all_match := true
+		for seg in m.datas {
+			if seg.flags != 0 && !(seg.flags == 2 && seg.mem_idx == 0) { continue }
+			if len(seg.bytes) == 0 { continue }
+			gidx, off, ok := eval_global_rel_i32_expr(seg.offset_expr)
+			if !ok || off < 0 || !is_immutable_i32_global_import(m, gidx) {
+				all_match = false
+				break
+			}
+			if !have_base {
+				base_g = gidx
+				have_base = true
+			} else if base_g != gidx {
+				all_match = false
+				break
+			}
+			lo := u32(off)
+			hi := lo + u32(len(seg.bytes))
+			if hi < lo {
+				all_match = false
+				break
+			}
+			if lo < dl.data_min { dl.data_min = lo }
+			if hi > dl.data_max { dl.data_max = hi }
+		}
+		if all_match && have_base && dl.data_max > dl.data_min {
+			dl.has_data = true
+			dl.has_base_global = true
+			dl.base_global_idx = base_g
+			dl.data_min = dl.data_min & ~u32(15)
+		}
 	}
 	return dl
 }

@@ -21,6 +21,13 @@ video-launch/out/
 video-speedrun/.hyperframes/
 video-speedrun/.media/
 video-speedrun/out/
+video-monologue/.hyperframes/
+video-monologue/.media/
+video-monologue/out/
+video-monologue/assets/monologue_bloody_base.mp4
+video-hook/.hyperframes/
+video-hook/.media/
+video-hook/out/
 .env
 .env.*
 .alchemy/

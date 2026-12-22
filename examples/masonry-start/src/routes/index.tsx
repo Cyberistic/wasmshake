@@ -43,6 +43,7 @@ function MasonryGalleryPage() {
   const [engine, setEngine] = useState<EngineMode>("tanstack");
   const [format, setFormat] = useState<ImageFormat>("auto");
   const [useThumbhash, setUseThumbhash] = useState(true);
+  const [imageOpacity, setImageOpacity] = useState(1);
   const [loadedMap, setLoadedMap] = useState<
     Record<string, { src: string; thumbhash?: string | null }>
   >({});
@@ -261,6 +262,25 @@ function MasonryGalleryPage() {
               />
               <span>ThumbHash</span>
             </label>
+
+            <label className="font-mono-tech nb-box-sm inline-flex items-center gap-2 rounded-lg bg-[#C9A7F5]/35 px-3 py-1.5 text-xs font-semibold text-[#121212]">
+              <span>TH</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(imageOpacity * 100)}
+                onChange={(e) => {
+                  const pct = Number(e.target.value);
+                  setImageOpacity(pct / 100);
+                  if (pct < 100 && !useThumbhash) setUseThumbhash(true);
+                }}
+                aria-label="Opacity between ThumbHash and image"
+                data-testid="opacity-slider"
+                className="w-24 cursor-pointer accent-[#121212]"
+              />
+              <span className="w-14 text-right">IMG {Math.round(imageOpacity * 100)}%</span>
+            </label>
           </div>
 
           <div className="flex items-center gap-3">
@@ -311,6 +331,7 @@ function MasonryGalleryPage() {
               engine={engine}
               format={format}
               useThumbhash={useThumbhash}
+              imageOpacity={imageOpacity}
               metrics={loadedMap[photo.id]}
               onLoaded={(info) =>
                 setLoadedMap((prev) => ({
@@ -332,6 +353,7 @@ function MasonryFrame({
   engine,
   format,
   useThumbhash,
+  imageOpacity,
   metrics,
   onLoaded,
 }: {
@@ -340,6 +362,7 @@ function MasonryFrame({
   readonly engine: EngineMode;
   readonly format: ImageFormat;
   readonly useThumbhash: boolean;
+  readonly imageOpacity: number;
   readonly metrics?: { readonly src: string; readonly thumbhash?: string | null };
   readonly onLoaded: (info: { src: string; thumbhash?: string | null }) => void;
 }) {
@@ -358,6 +381,7 @@ function MasonryFrame({
     sizes: "(min-width: 1400px) 24vw, (min-width: 1024px) 32vw, (min-width: 640px) 48vw, 96vw",
     priority: index < 4,
     placeholder: useThumbhash ? ("thumbhash" as const) : ("empty" as const),
+    imageOpacity,
     onMetrics: (info: {
       readonly src: string;
       readonly thumbhash?: string | null | undefined;

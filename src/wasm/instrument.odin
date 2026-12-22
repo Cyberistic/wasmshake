@@ -224,6 +224,19 @@ emit_set_data_bit_fn :: proc(base_gidx: u32, n_words: int, allocator := context.
 	return b[:]
 }
 
+@(private="file")
+emit_effective_data_min :: proc(b: ^[dynamic]u8, data_min: u32, has_base_global: bool, base_gidx: u32) {
+	if !has_base_global {
+		write_byte(b, 0x41); write_sleb32(b, i32(data_min))
+		return
+	}
+	write_byte(b, 0x23); write_uleb32(b, base_gidx)
+	if data_min != 0 {
+		write_byte(b, 0x41); write_sleb32(b, i32(data_min))
+		write_byte(b, 0x6A) // i32.add
+	}
+}
+
 // Emit `$__ws_mark_data(ea: i32) -> ()` with O(1) range check and straddling-16B boundary handling.
 @(private="file")
 emit_mark_data_fn :: proc(
@@ -232,16 +245,18 @@ emit_mark_data_fn :: proc(
 	block_size: u32,
 	shift: u32,
 	fn_set_bit: u32,
+	has_base_global := false,
+	base_gidx: u32 = 0,
 	allocator := context.allocator,
 ) -> []u8 {
-	b := make([dynamic]u8, 0, 96, allocator)
+	b := make([dynamic]u8, 0, 108, allocator)
 	// param 0 = ea (i32), local 1 = rel (i32), local 2 = rel2 (i32)
 	write_uleb32(&b, 1)
 	write_uleb32(&b, 2); write_byte(&b, 0x7F)
 
-	// rel = ea - data_min
+	// rel = ea - effective_data_min
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_min))
+	emit_effective_data_min(&b, data_min, has_base_global, base_gidx)
 	write_byte(&b, 0x6B) // i32.sub
 	write_byte(&b, 0x22); write_uleb32(&b, 1) // local.tee 1
 
@@ -292,14 +307,16 @@ emit_mark_data_range_fn :: proc(
 	data_max: u32,
 	shift: u32,
 	fn_set_bit: u32,
+	has_base_global := false,
+	base_gidx: u32 = 0,
 	allocator := context.allocator,
 ) -> []u8 {
-	b := make([dynamic]u8, 0, 160, allocator)
+	b := make([dynamic]u8, 0, 192, allocator)
 	// params: 0 = ptr (i32), 1 = len (i32)
-	// locals: 2 = b_cur (i32), 3 = b_end (i32), 4 = start64 (i64), 5 = end64 (i64)
+	// locals: 2 = b_cur (i32), 3 = b_end (i32), 4 = start64 (i64), 5 = end64 (i64), 6 = dmin64 (i64), 7 = dmax64 (i64)
 	write_uleb32(&b, 2)
 	write_uleb32(&b, 2); write_byte(&b, 0x7F) // locals 2, 3: i32
-	write_uleb32(&b, 2); write_byte(&b, 0x7E) // locals 4, 5: i64
+	write_uleb32(&b, 4); write_byte(&b, 0x7E) // locals 4..7: i64
 
 	// if len == 0: return
 	write_byte(&b, 0x20); write_uleb32(&b, 1)
@@ -307,6 +324,14 @@ emit_mark_data_range_fn :: proc(
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
 	write_byte(&b, 0x0F)
 	write_byte(&b, 0x0B)
+
+	// dmin64 = u64(effective_data_min), dmax64 = dmin64 + u64(data_max - data_min)
+	emit_effective_data_min(&b, data_min, has_base_global, base_gidx)
+	write_byte(&b, 0xAD) // i64.extend_i32_u
+	write_byte(&b, 0x22); write_uleb32(&b, 6)
+	write_byte(&b, 0x42); write_sleb64(&b, i64(data_max - data_min))
+	write_byte(&b, 0x7C) // i64.add
+	write_byte(&b, 0x21); write_uleb32(&b, 7)
 
 	// start64 = u64(ptr), end64 = start64 + u64(len)
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
@@ -317,48 +342,50 @@ emit_mark_data_range_fn :: proc(
 	write_byte(&b, 0x7C) // i64.add
 	write_byte(&b, 0x21); write_uleb32(&b, 5)
 
-	// if end64 <= data_min || start64 >= data_max: return
+	// if end64 <= dmin64 || start64 >= dmax64: return
 	write_byte(&b, 0x20); write_uleb32(&b, 5)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 6)
 	write_byte(&b, 0x57) // i64.le_u
 	write_byte(&b, 0x20); write_uleb32(&b, 4)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_max))
+	write_byte(&b, 0x20); write_uleb32(&b, 7)
 	write_byte(&b, 0x59) // i64.ge_u
 	write_byte(&b, 0x72) // i32.or
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
 	write_byte(&b, 0x0F)
 	write_byte(&b, 0x0B)
 
-	// clamp start64 = max(start64, data_min)
+	// clamp start64 = max(start64, dmin64)
 	write_byte(&b, 0x20); write_uleb32(&b, 4)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 6)
 	write_byte(&b, 0x54) // i64.lt_u
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 6)
 	write_byte(&b, 0x21); write_uleb32(&b, 4)
 	write_byte(&b, 0x0B)
 
-	// clamp end64 = min(end64, data_max)
+	// clamp end64 = min(end64, dmax64)
 	write_byte(&b, 0x20); write_uleb32(&b, 5)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_max))
+	write_byte(&b, 0x20); write_uleb32(&b, 7)
 	write_byte(&b, 0x56) // i64.gt_u
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_max))
+	write_byte(&b, 0x20); write_uleb32(&b, 7)
 	write_byte(&b, 0x21); write_uleb32(&b, 5)
 	write_byte(&b, 0x0B)
 
-	// b_cur = i32((start64 - data_min) >> shift)
+	// b_cur = i32((start64 - dmin64) >> shift)
 	write_byte(&b, 0x20); write_uleb32(&b, 4)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 6)
 	write_byte(&b, 0x7D) // i64.sub
 	write_byte(&b, 0x42); write_sleb64(&b, i64(shift))
 	write_byte(&b, 0x88) // i64.shr_u
 	write_byte(&b, 0xA7) // i32.wrap_i64
 	write_byte(&b, 0x21); write_uleb32(&b, 2)
 
-	// b_end = i32((end64 - 1 - data_min) >> shift)
+	// b_end = i32((end64 - 1 - dmin64) >> shift)
 	write_byte(&b, 0x20); write_uleb32(&b, 5)
-	write_byte(&b, 0x42); write_sleb64(&b, i64(data_min) + 1)
+	write_byte(&b, 0x42); write_sleb64(&b, 1)
+	write_byte(&b, 0x7D) // i64.sub
+	write_byte(&b, 0x20); write_uleb32(&b, 6)
 	write_byte(&b, 0x7D) // i64.sub
 	write_byte(&b, 0x42); write_sleb64(&b, i64(shift))
 	write_byte(&b, 0x88) // i64.shr_u
@@ -381,8 +408,8 @@ emit_mark_data_range_fn :: proc(
 	return b[:]
 }
 
-// Emit `$__ws_mark_data_cstr(ptr: i32) -> ()`: if `ptr` is inside `[data_min, data_max)`,
-// marks `ptr`'s block and scans bytes via `i32.load8_u` until a null byte (up to 4096 B / data_max)
+// Emit `$__ws_mark_data_cstr(ptr: i32) -> ()`: if `ptr` is inside `[dmin, dmax)`,
+// marks `ptr`'s block and scans bytes via `i32.load8_u` until a null byte (up to 4096 B / dmax)
 // so C-strings / structs in `.rodata` passed directly to JS imports (Embind / UTF8ToString) are marked!
 @(private="file")
 emit_mark_data_cstr_fn :: proc(
@@ -390,16 +417,25 @@ emit_mark_data_cstr_fn :: proc(
 	data_max: u32,
 	block_size: u32,
 	fn_mark_data: u32,
+	has_base_global := false,
+	base_gidx: u32 = 0,
 	allocator := context.allocator,
 ) -> []u8 {
-	b := make([dynamic]u8, 0, 140, allocator)
-	// param 0 = ptr (i32), local 1 = p (i32), local 2 = limit (i32)
+	b := make([dynamic]u8, 0, 168, allocator)
+	// param 0 = ptr (i32), local 1 = p (i32), local 2 = limit (i32), local 3 = dmin (i32), local 4 = dmax (i32)
 	write_uleb32(&b, 1)
-	write_uleb32(&b, 2); write_byte(&b, 0x7F)
+	write_uleb32(&b, 4); write_byte(&b, 0x7F)
 
-	// if u32(ptr - data_min) >= (data_max - data_min): return
+	// dmin = effective_data_min; dmax = dmin + (data_max - data_min)
+	emit_effective_data_min(&b, data_min, has_base_global, base_gidx)
+	write_byte(&b, 0x22); write_uleb32(&b, 3)
+	write_byte(&b, 0x41); write_sleb32(&b, i32(data_max - data_min))
+	write_byte(&b, 0x6A) // i32.add
+	write_byte(&b, 0x21); write_uleb32(&b, 4)
+
+	// if u32(ptr - dmin) >= (data_max - data_min): return
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 3)
 	write_byte(&b, 0x6B) // i32.sub
 	write_byte(&b, 0x41); write_sleb32(&b, i32(data_max - data_min))
 	write_byte(&b, 0x4F) // i32.ge_u
@@ -411,16 +447,16 @@ emit_mark_data_cstr_fn :: proc(
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
 	write_byte(&b, 0x10); write_uleb32(&b, fn_mark_data)
 
-	// p = ptr; limit = min(data_max, ptr + 4096) (clamped safely using u64 or u32 check)
+	// p = ptr; limit = min(dmax, ptr + 4096)
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
 	write_byte(&b, 0x21); write_uleb32(&b, 1) // p = ptr
 
-	// limit = data_max; if (data_max - ptr) > 4096 { limit = ptr + 4096 }
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_max))
+	// limit = dmax; if (dmax - ptr) > 4096 { limit = ptr + 4096 }
+	write_byte(&b, 0x20); write_uleb32(&b, 4)
 	write_byte(&b, 0x21); write_uleb32(&b, 2)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_max))
+	write_byte(&b, 0x20); write_uleb32(&b, 4)
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
-	write_byte(&b, 0x6B) // data_max - ptr
+	write_byte(&b, 0x6B) // dmax - ptr
 	write_byte(&b, 0x41); write_sleb32(&b, 4096)
 	write_byte(&b, 0x4B) // i32.gt_u
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
@@ -432,7 +468,7 @@ emit_mark_data_cstr_fn :: proc(
 
 	// loop:
 	//   if i32.load8_u(p) == 0: mark(p); return
-	//   if ((p - data_min) & (block_size - 1)) == 0: mark(p)
+	//   if ((p - dmin) & (block_size - 1)) == 0: mark(p)
 	//   p += 1; br_if 0 (p < limit)
 	write_byte(&b, 0x03); write_byte(&b, 0x40) // loop void
 	write_byte(&b, 0x20); write_uleb32(&b, 1)
@@ -445,8 +481,8 @@ emit_mark_data_cstr_fn :: proc(
 	write_byte(&b, 0x0B)
 
 	write_byte(&b, 0x20); write_uleb32(&b, 1)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_min))
-	write_byte(&b, 0x6B) // p - data_min
+	write_byte(&b, 0x20); write_uleb32(&b, 3)
+	write_byte(&b, 0x6B) // p - dmin
 	write_byte(&b, 0x41); write_sleb32(&b, i32(block_size - 1))
 	write_byte(&b, 0x71) // i32.and
 	write_byte(&b, 0x45) // i32.eqz
@@ -467,24 +503,32 @@ emit_mark_data_cstr_fn :: proc(
 	return b[:]
 }
 
-// Emit `$__ws_mark_data_slice(ptr: i32, len: i32) -> ()`: marks `[ptr, ptr+len)` when `ptr` is in `[data_min, data_max)`,
-// `0 < len <= 65536`, and `len` does not itself look like a `.data` pointer (i.e. `len < data_min || len <= 256`).
+// Emit `$__ws_mark_data_slice(ptr: i32, len: i32) -> ()`: marks `[ptr, ptr+len)` when `ptr` is in `[dmin, dmax)`,
+// `0 < len < 65536`, and `len` does not itself point inside `[dmin, dmax)`.
 // Catches Rust/wasm-bindgen `(ptr, len)` `&'static str` passed to JS imports without confusing adjacent Embind pointers!
 @(private="file")
 emit_mark_data_slice_fn :: proc(
 	data_min: u32,
 	data_max: u32,
 	fn_mark_data_range: u32,
+	has_base_global := false,
+	base_gidx: u32 = 0,
 	allocator := context.allocator,
 ) -> []u8 {
-	b := make([dynamic]u8, 0, 80, allocator)
-	write_byte(&b, 0x00) // 0 locals
-	max_slice := min(u32(65536), max(data_min, u32(256)))
-	// if u32(ptr - data_min) < (data_max - data_min) && len > 0 && u32(len) < max_slice:
+	b := make([dynamic]u8, 0, 96, allocator)
+	// params: 0 = ptr (i32), 1 = len (i32); local 2 = dmin (i32)
+	write_uleb32(&b, 1)
+	write_uleb32(&b, 1); write_byte(&b, 0x7F)
+	emit_effective_data_min(&b, data_min, has_base_global, base_gidx)
+	write_byte(&b, 0x21); write_uleb32(&b, 2)
+
+	span := i32(data_max - data_min)
+	max_slice := min(u32(65536), max(data_min, u32(256))) if !has_base_global else u32(65536)
+	// if u32(ptr - dmin) < span && len > 0 && u32(len) < max_slice && u32(len - dmin) >= span:
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_min))
+	write_byte(&b, 0x20); write_uleb32(&b, 2)
 	write_byte(&b, 0x6B)
-	write_byte(&b, 0x41); write_sleb32(&b, i32(data_max - data_min))
+	write_byte(&b, 0x41); write_sleb32(&b, span)
 	write_byte(&b, 0x49) // i32.lt_u
 	write_byte(&b, 0x20); write_uleb32(&b, 1)
 	write_byte(&b, 0x41); write_sleb32(&b, 0)
@@ -493,6 +537,12 @@ emit_mark_data_slice_fn :: proc(
 	write_byte(&b, 0x20); write_uleb32(&b, 1)
 	write_byte(&b, 0x41); write_sleb32(&b, i32(max_slice))
 	write_byte(&b, 0x49) // i32.lt_u
+	write_byte(&b, 0x71) // i32.and
+	write_byte(&b, 0x20); write_uleb32(&b, 1)
+	write_byte(&b, 0x20); write_uleb32(&b, 2)
+	write_byte(&b, 0x6B)
+	write_byte(&b, 0x41); write_sleb32(&b, span)
+	write_byte(&b, 0x4F) // i32.ge_u (len not a .data ptr)
 	write_byte(&b, 0x71) // i32.and
 	write_byte(&b, 0x04); write_byte(&b, 0x40)
 	write_byte(&b, 0x20); write_uleb32(&b, 0)
@@ -976,6 +1026,18 @@ instrument_module :: proc(
 		delete(new_codes)
 	}
 
+	// For relocatable dylink.0 modules, skip memory-op tracing inside `__wasm_apply_data_relocs`
+	// so startup relocation writes don't mark every untouched vtable/struct in `.data` as hot.
+	reloc_def_idx := -1
+	if do_trace_data && dl.has_base_global {
+		for ex in m.exports {
+			if ex.kind == .Func && ex.name == "__wasm_apply_data_relocs" && ex.index >= m.n_func_imports {
+				reloc_def_idx = int(ex.index - m.n_func_imports)
+				break
+			}
+		}
+	}
+
 	// Instrument every defined function body.
 	for di in 0 ..< n_defs {
 		append(&new_func_types, m.func_types[di])
@@ -987,12 +1049,13 @@ instrument_module :: proc(
 		expr := orig_body[expr_off:]
 		sites := func_sites[di][:]
 		is_start := (di == dl.start_def_idx)
+		trace_data_here := do_trace_data && (di != reloc_def_idx)
 
 		word_gidx := base_func_gidx + u32(di / 64)
 		bit_mask := i64(u64(1) << u32(di % 64))
 
 		// Fast path when neither memory tracing nor block sites apply to this function.
-		if !do_trace_data && !do_trace_hwm && len(sites) == 0 {
+		if !trace_data_here && !do_trace_hwm && len(sites) == 0 {
 			buf := make([dynamic]u8, 0, len(orig_body) + 20)
 			write_bytes(&buf, orig_body[:expr_off])
 			write_byte(&buf, 0x23); write_uleb32(&buf, word_gidx)
@@ -1004,12 +1067,12 @@ instrument_module :: proc(
 			continue
 		}
 
-		// Pre-scan memory ops if `do_trace_data || do_trace_hwm` to allocate ONLY the scratch locals needed.
+		// Pre-scan memory ops if `trace_data_here || do_trace_hwm` to allocate ONLY the scratch locals needed.
 		need_addr, need_i32_a, need_i32_b := false, false, false
 		need_i64_a, need_i64_b := false, false
 		need_f32, need_f64, need_v128 := false, false, false
 
-		if do_trace_data || do_trace_hwm {
+		if trace_data_here || do_trace_hwm {
 			sr := reader_init(expr)
 			for reader_remaining(&sr) > 0 {
 				ip := sr.pos
@@ -1125,43 +1188,43 @@ instrument_module :: proc(
 				switch info.kind {
 				case .None:
 				case .Load:
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 				case .Store_I32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 				case .Store_I64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 				case .Store_F32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_f32)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_f32)
 				case .Store_F64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_f64)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_f64)
 				case .Store_V128:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_v128)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_v128)
 				case .Cmpxchg_I32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_b)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
 				case .Cmpxchg_I64:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_b)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_b)
 				case .Wait32:
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i64_a)
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a)
-					emit_mark_ea(&buf, l_addr, info.offset, do_trace_data, fn_mark_data, do_trace_hwm, fn_track_hwm)
+					emit_mark_ea(&buf, l_addr, info.offset, trace_data_here, fn_mark_data, do_trace_hwm, fn_track_hwm)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 					write_byte(&buf, 0x20); write_uleb32(&buf, l_i64_a)
 				case .Memory_Copy:
@@ -1169,7 +1232,7 @@ instrument_module :: proc(
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a) // src
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_addr)  // dst
 					if info.copy_src_m0 {
-						if do_trace_data {
+						if trace_data_here {
 							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_a)
 							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
 							write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
@@ -1181,7 +1244,7 @@ instrument_module :: proc(
 						}
 					}
 					if info.copy_dst_m0 {
-						if do_trace_data {
+						if trace_data_here {
 							write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
 							write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
 							write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
@@ -1199,7 +1262,7 @@ instrument_module :: proc(
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_b) // len
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_i32_a) // src_off
 					write_byte(&buf, 0x21); write_uleb32(&buf, l_addr)  // dst
-					if do_trace_data {
+					if trace_data_here {
 						write_byte(&buf, 0x20); write_uleb32(&buf, l_addr)
 						write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_b)
 						write_byte(&buf, 0x10); write_uleb32(&buf, fn_mark_data_range)
@@ -1227,7 +1290,7 @@ instrument_module :: proc(
 				}
 			}
 
-			if do_trace_data && (op == 0x10 || op == 0x12) {
+			if trace_data_here && (op == 0x10 || op == 0x12) {
 				// Redirect direct call/return_call to JS func import through its .rodata pointer-marking wrapper!
 				cr := reader_init(expr[ip + 1 : r.pos])
 				callee, cerr := read_uleb32(&cr)
@@ -1305,16 +1368,16 @@ instrument_module :: proc(
 		append(&new_codes, emit_set_data_bit_fn(base_data_gidx, data_n_words))
 		// [4] $__ws_mark_data
 		append(&new_func_types, ty_i32_void)
-		append(&new_codes, emit_mark_data_fn(dl.data_min, dl.data_max - dl.data_min, data_bs, data_shift, fn_set_data_bit))
+		append(&new_codes, emit_mark_data_fn(dl.data_min, dl.data_max - dl.data_min, data_bs, data_shift, fn_set_data_bit, dl.has_base_global, dl.base_global_idx))
 		// [5] $__ws_mark_data_range
 		append(&new_func_types, ty_i32i32_void)
-		append(&new_codes, emit_mark_data_range_fn(dl.data_min, dl.data_max, data_shift, fn_set_data_bit))
+		append(&new_codes, emit_mark_data_range_fn(dl.data_min, dl.data_max, data_shift, fn_set_data_bit, dl.has_base_global, dl.base_global_idx))
 		// [6] $__ws_mark_data_cstr
 		append(&new_func_types, ty_i32_void)
-		append(&new_codes, emit_mark_data_cstr_fn(dl.data_min, dl.data_max, data_bs, fn_mark_data))
+		append(&new_codes, emit_mark_data_cstr_fn(dl.data_min, dl.data_max, data_bs, fn_mark_data, dl.has_base_global, dl.base_global_idx))
 		// [7] $__ws_mark_data_slice
 		append(&new_func_types, ty_i32i32_void)
-		append(&new_codes, emit_mark_data_slice_fn(dl.data_min, dl.data_max, fn_mark_data_range))
+		append(&new_codes, emit_mark_data_slice_fn(dl.data_min, dl.data_max, fn_mark_data_range, dl.has_base_global, dl.base_global_idx))
 		// [8..12] Introspection exports
 		idx_dmin := m.n_func_imports + u32(len(new_func_types))
 		append(&new_func_types, ty_num_funcs); append(&new_codes, emit_const_i32_fn(i32(dl.data_min)))

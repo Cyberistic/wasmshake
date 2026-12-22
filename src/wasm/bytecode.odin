@@ -800,3 +800,48 @@ eval_const_i32_expr :: proc(expr: []u8) -> (i32, bool) {
 		}
 	}
 }
+
+// Parse a global-relative i32 active offset expression:
+//   - `global.get $g; end`                          -> (g, 0, true)
+//   - `global.get $g; i32.const $c; i32.add; end`   -> (g, c, true)
+//   - `i32.const $c; global.get $g; i32.add; end`   -> (g, c, true)
+eval_global_rel_i32_expr :: proc(expr: []u8) -> (gidx: u32, off: i32, ok: bool) {
+	r := reader_init(expr)
+	op0, e0 := read_byte(&r)
+	if e0 != .None { return 0, 0, false }
+
+	if op0 == 0x23 { // global.get $g ...
+		g, eg := read_uleb32(&r)
+		if eg != .None { return 0, 0, false }
+		op1, e1 := read_byte(&r)
+		if e1 != .None { return 0, 0, false }
+		if op1 == 0x0B && r.pos == len(expr) {
+			return g, 0, true
+		}
+		if op1 == 0x41 { // i32.const $c; i32.add; end
+			c, ec := read_sleb32(&r)
+			if ec != .None { return 0, 0, false }
+			op2, e2 := read_byte(&r)
+			op3, e3 := read_byte(&r)
+			if e2 == .None && e3 == .None && op2 == 0x6A && op3 == 0x0B && r.pos == len(expr) {
+				return g, c, true
+			}
+		}
+		return 0, 0, false
+	}
+
+	if op0 == 0x41 { // i32.const $c; global.get $g; i32.add; end
+		c, ec := read_sleb32(&r)
+		if ec != .None { return 0, 0, false }
+		op1, e1 := read_byte(&r)
+		if e1 != .None || op1 != 0x23 { return 0, 0, false }
+		g, eg := read_uleb32(&r)
+		if eg != .None { return 0, 0, false }
+		op2, e2 := read_byte(&r)
+		op3, e3 := read_byte(&r)
+		if e2 == .None && e3 == .None && op2 == 0x6A && op3 == 0x0B && r.pos == len(expr) {
+			return g, c, true
+		}
+	}
+	return 0, 0, false
+}

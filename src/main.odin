@@ -998,8 +998,10 @@ cmd_expose_globals :: proc(args: []string) -> int {
 	elapsed_ms := time.duration_milliseconds(time.since(t0))
 
 	if report_json {
-		fmt.printf(`{"origBytes":%d,"outBytes":%d,"exposedGlobals":%d,"exposedMemory":%v,"elapsedMs":%.2f}` + "\n",
+		fmt.print("{")
+		fmt.printf(`"origBytes":%d,"outBytes":%d,"exposedGlobals":%d,"exposedMemory":%v,"elapsedMs":%.2f`,
 			rep.orig_bytes, rep.out_bytes, rep.exposed_globals, rep.exposed_memory, elapsed_ms)
+		fmt.println("}")
 	} else if !quiet {
 		fmt.printf("wasmshake expose-globals: %s -> %s in %.2f ms (%d mutable globals + mem=%v exported)\n",
 			in_path, out_path, elapsed_ms, rep.exposed_globals, rep.exposed_memory)
@@ -1079,9 +1081,11 @@ cmd_preinit :: proc(args: []string) -> int {
 	elapsed_ms := time.duration_milliseconds(time.since(t0))
 
 	if report_json {
-		fmt.printf(`{"origBytes":%d,"outBytes":%d,"memPages":%d,"patchedGlobals":%d,"noopedFuncs":%d,"droppedStart":%v,"dataSegments":%d,"dataBytes":%d,"elapsedMs":%.2f}` + "\n",
+		fmt.print("{")
+		fmt.printf(`"origBytes":%d,"outBytes":%d,"memPages":%d,"patchedGlobals":%d,"noopedFuncs":%d,"droppedStart":%v,"dataSegments":%d,"dataBytes":%d,"elapsedMs":%.2f`,
 			rep.orig_bytes, rep.out_bytes, rep.mem_pages, rep.patched_globals, rep.nooped_funcs,
 			rep.dropped_start, rep.data_segments, rep.data_bytes, elapsed_ms)
+		fmt.println("}")
 	} else if !quiet {
 		fmt.printf("wasmshake preinit: %s -> %s in %.2f ms\n", in_path, out_path, elapsed_ms)
 		fmt.printf("  Memory:     %d pages | %d active data segments (%d B non-zero)\n", rep.mem_pages, rep.data_segments, rep.data_bytes)

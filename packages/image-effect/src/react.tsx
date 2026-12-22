@@ -131,6 +131,7 @@ export function EffectImage({
   priority = false,
   placeholder = "thumbhash",
   thumbhash,
+  imageOpacity,
   onMetrics,
   className,
   style,
@@ -155,6 +156,7 @@ export function EffectImage({
     priority,
     placeholder,
     thumbhash,
+    imageOpacity,
   };
 
   const { model, dispatch } = useEffectImage(input);
@@ -180,6 +182,7 @@ export function EffectImage({
     input.sizes,
     input.priority,
     input.placeholder,
+    input.imageOpacity,
     model,
   ]);
 

@@ -59,6 +59,8 @@ export interface EffectImageInput {
   readonly priority?: boolean | undefined;
   readonly placeholder?: "thumbhash" | "empty" | undefined;
   readonly thumbhash?: string | undefined;
+  /** Optional image opacity (`0..1`, default `1`) to blend between ThumbHash and full image. */
+  readonly imageOpacity?: number | undefined;
 }
 
 export interface ImageUrlOptions {
@@ -321,13 +323,17 @@ export function buildImageViewDescriptor(
     wrapperStyle.backgroundColor = "rgba(128,128,128,0.12)";
   }
 
+  const clampedOpacity = Math.min(1, Math.max(0, input.imageOpacity ?? 1));
   const imgStyle: Record<string, string | number> = {
     display: "block",
     width: "100%",
     height: "100%",
     objectFit: fit === "scale-down" ? "cover" : fit,
-    opacity: model.loaded || input.placeholder === "empty" ? 1 : 0,
-    transition: "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+    opacity: model.loaded || input.placeholder === "empty" ? clampedOpacity : 0,
+    transition:
+      clampedOpacity < 1
+        ? "opacity 60ms linear"
+        : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
   };
 
   return {

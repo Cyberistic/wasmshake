@@ -1,59 +1,99 @@
-import { CheckCircle2, Flame } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { type BenchmarkCategory, type BenchmarkRow } from "../data/benchmarks";
+import {
+  BIG_NAME_TOTALS,
+  type BenchmarkCategory,
+  type BenchmarkRow,
+} from "../data/benchmarks";
+import { ChartLegend, PairedBar } from "./PairedBar";
+
+type MetricTab = "saved" | "raw" | "compile" | "funcs";
+
+const METRIC_TABS: readonly { readonly id: MetricTab; readonly label: string }[] = [
+  { id: "saved", label: "Size Saved (%)" },
+  { id: "raw", label: "Raw MiB" },
+  { id: "compile", label: "V8 Compile (×)" },
+  { id: "funcs", label: "Funcs Pruned" },
+];
 
 const CATEGORIES: readonly BenchmarkCategory[] = [
   "All",
   "Big Names",
   "ML & AI",
-  "Media & Image",
-  "Databases & Runtimes",
-  "Compilers & Highlighters",
+  "Media",
+  "Databases",
+  "Toolchains",
 ];
 
 function fmtKb(kb: number): string {
-  return kb >= 1024 ? `${(kb / 1024).toFixed(2)} MiB` : `${kb.toFixed(1)} KiB`;
+  return kb >= 1024 ? `${(kb / 1024).toFixed(kb >= 10240 ? 1 : 2)} MiB` : `${kb.toFixed(0)} KiB`;
 }
 
 export function BenchmarksSection({ rows }: { readonly rows: readonly BenchmarkRow[] }) {
+  const [metric, setMetric] = useState<MetricTab>("saved");
   const [cat, setCat] = useState<BenchmarkCategory>("All");
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const filtered = useMemo(() => {
-    if (cat === "All") return rows;
-    if (cat === "Big Names") return rows.filter((r) => r.isNewBigName);
-    return rows.filter((r) => r.category === cat);
-  }, [cat, rows]);
+  const visibleRows = useMemo(() => {
+    const byCat =
+      cat === "All"
+        ? rows
+        : cat === "Big Names"
+          ? rows.filter((r) => r.isNewBigName)
+          : rows.filter((r) => r.category === cat);
+
+    if (metric === "compile") {
+      return [...byCat]
+        .filter((r) => r.compileSpeedup !== undefined)
+        .sort((a, b) => (b.compileSpeedup ?? 0) - (a.compileSpeedup ?? 0));
+    }
+    if (metric === "raw") {
+      return [...byCat].sort((a, b) => b.origRawKb - a.origRawKb);
+    }
+    if (metric === "funcs") {
+      return [...byCat].sort((a, b) => b.funcsOrig - a.funcsOrig);
+    }
+    return [...byCat].sort((a, b) => b.savedPct - a.savedPct);
+  }, [cat, metric, rows]);
+
+  const maxRawKb = useMemo(
+    () => Math.max(1024, ...visibleRows.map((r) => r.origRawKb)),
+    [visibleRows],
+  );
+  const maxCompileMs = useMemo(
+    () => Math.max(1, ...visibleRows.map((r) => r.origCompileMs ?? 0)),
+    [visibleRows],
+  );
+  const maxFuncs = useMemo(
+    () => Math.max(1000, ...visibleRows.map((r) => r.funcsOrig)),
+    [visibleRows],
+  );
 
   return (
-    <section id="benchmarks" className="mx-auto max-w-[1160px] px-5 py-20 sm:px-8">
-      <div className="flex flex-wrap items-end justify-between gap-6">
-        <div className="max-w-2xl">
-          <div className="font-mono-code inline-flex items-center gap-2 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-[var(--butter)]">
-            <Flame className="h-3.5 w-3.5" />
-            100% Live Differential Parity · Unseen Inputs
-          </div>
-          <h2 className="mt-4 text-3xl font-black tracking-tight text-[var(--ink)] sm:text-5xl">
-            Every big name people called{" "}
-            <span className="font-editorial italic font-normal text-[var(--butter)]">
-              &ldquo;unshakable.&rdquo;
-            </span>
-          </h2>
-          <p className="mt-3 text-base leading-relaxed text-[var(--ink-2)]">
-            Every single row below passed <code className="font-mono-code text-sm">wasmshake check</code>,{" "}
-            <code className="font-mono-code text-sm">WebAssembly.validate === true</code>, and live
-            output parity on unseen inputs against the unmodified npm binary.
-          </p>
-        </div>
+    <section id="benchmarks" className="mx-auto max-w-[1120px] px-5 pt-20 pb-12 sm:px-8">
+      <div>
+        <h2 className="text-3xl font-black tracking-tight text-[var(--ink)] sm:text-5xl">
+          Don&apos;t believe us?{" "}
+          <span className="font-editorial italic font-normal text-[var(--taro)]">
+            here are the results:
+          </span>
+        </h2>
+        <p className="mt-2 text-sm font-medium text-[var(--ink-2)] sm:text-base">
+          Measured live against unmodified npm builds on unseen inputs.
+        </p>
+      </div>
 
-        <div className="flex flex-wrap gap-1.5">
+      {/* Aligned Toolbar: Category Pills (Left) + Metric Switcher (Right) */}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
           {CATEGORIES.map((c) => (
             <button
               key={c}
               type="button"
               onClick={() => setCat(c)}
-              className={`cursor-pointer rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
                 cat === c
-                  ? "bg-[var(--ink)] text-[var(--bg)]"
+                  ? "bg-[var(--taro)] text-[#101018]"
                   : "border border-[var(--line)] bg-[var(--surface)] text-[var(--ink-2)] hover:text-[var(--ink)]"
               }`}
             >
@@ -61,93 +101,173 @@ export function BenchmarksSection({ rows }: { readonly rows: readonly BenchmarkR
             </button>
           ))}
         </div>
+
+        <div className="inline-flex flex-wrap rounded-xl border border-[var(--line)] bg-[var(--surface)] p-1">
+          {METRIC_TABS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setMetric(m.id)}
+              className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                metric === m.id
+                  ? "bg-[var(--ink)] text-[var(--bg)] shadow-sm"
+                  : "text-[var(--ink-2)] hover:text-[var(--ink)]"
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="craft-card mt-8 overflow-hidden rounded-2xl">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs sm:text-sm">
-            <thead>
-              <tr className="border-b border-[var(--line)] bg-[var(--surface-2)]/70 font-mono-code text-[11px] uppercase tracking-wider text-[var(--ink-3)]">
-                <th className="px-4 py-3">Library</th>
-                <th className="px-4 py-3">Workload & Lever</th>
-                <th className="px-4 py-3 text-right">Original</th>
-                <th className="px-4 py-3 text-right">Shaken</th>
-                <th className="px-4 py-3">Compression</th>
-                <th className="px-4 py-3 text-right">Funcs</th>
-                <th className="px-4 py-3 text-center">CF Free Tier</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--line)]">
-              {filtered.map((row) => (
-                <tr key={row.id} className="transition hover:bg-[var(--surface-2)]/40">
-                  <td className="px-4 py-3.5 align-top">
-                    <div className="flex items-center gap-2 font-bold text-[var(--ink)]">
-                      <span>{row.name}</span>
-                      {row.isNewBigName && (
-                        <span className="font-mono-code rounded-md bg-[var(--taro-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--taro)]">
-                          NEW
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono-code mt-0.5 text-[11px] text-[var(--ink-3)]">
-                      {row.lang}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3.5 align-top">
-                    <div className="text-[var(--ink)]">{row.workload}</div>
-                    <div className="font-mono-code mt-0.5 text-[11px] text-[var(--taro)]">
-                      {row.lever}
-                      {row.startup ? ` · ${row.startup}` : ""}
-                    </div>
-                  </td>
-                  <td className="font-mono-code px-4 py-3.5 text-right align-top text-[var(--ink-2)]">
-                    {fmtKb(row.origRawKb)}
-                  </td>
-                  <td className="font-mono-code px-4 py-3.5 text-right align-top">
-                    <div className="font-bold text-[var(--matcha)]">{fmtKb(row.shakenRawKb)}</div>
-                    {row.shakenBrotliKb !== undefined && (
-                      <div className="text-[10px] text-[var(--ink-3)]">
-                        {fmtKb(row.shakenBrotliKb)} br11
-                      </div>
-                    )}
-                    {row.shakenGzKb !== undefined && row.shakenBrotliKb === undefined && (
-                      <div className="text-[10px] text-[var(--ink-3)]">
-                        {fmtKb(row.shakenGzKb)} gz
-                      </div>
-                    )}
-                  </td>
-                  <td className="min-w-[160px] px-4 py-3.5 align-top">
-                    <div className="font-mono-code flex items-center justify-between text-[11px] font-bold text-[var(--ink)]">
-                      <span>-{row.savedPct.toFixed(1)}%</span>
-                    </div>
-                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-violet-400 via-fuchsia-400 to-emerald-400"
-                        style={{ width: `${Math.min(100, Math.max(4, row.savedPct))}%` }}
-                      />
-                    </div>
-                  </td>
-                  <td className="font-mono-code px-4 py-3.5 text-right align-top text-[11px] text-[var(--ink-2)]">
-                    {row.funcsOrig.toLocaleString()} →{" "}
-                    <strong className="text-[var(--ink)]">{row.funcsShaken.toLocaleString()}</strong>
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3.5 text-center align-top">
-                    {row.cfFreeTier ? (
-                      <span className="font-mono-code inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--matcha)]">
-                        <CheckCircle2 className="h-3 w-3 shrink-0" />
-                        &lt; 1 MB gz
-                      </span>
-                    ) : (
-                      <span className="font-mono-code whitespace-nowrap rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-[11px] text-[var(--ink-3)]">
-                        Split
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {/* Interactive Paired Double-Bar Chart Panel */}
+      <div className="craft-card mt-4 overflow-hidden rounded-2xl p-4 sm:p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-mono-code text-xs font-bold text-[var(--ink-2)]">
+              {metric === "saved" && `Relative Size (100% = ${fmtKb(maxRawKb)} max)`}
+              {metric === "raw" && `Raw Binary Size (100% = ${fmtKb(maxRawKb)} max)`}
+              {metric === "compile" &&
+                `V8 Compile Time (100% = ${maxCompileMs.toFixed(1)} ms max)`}
+              {metric === "funcs" &&
+                `Defined Wasm Functions (100% = ${maxFuncs.toLocaleString()} max)`}
+            </span>
+            <span className="font-mono-code inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--matcha)]">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              &lt; 1 MiB CF Free Tier
+            </span>
+          </div>
+          <ChartLegend />
         </div>
+
+        <div className="space-y-2.5">
+          {visibleRows.map((row) => {
+            const isHovered = hoveredId === row.id;
+            const prunedPct = ((1 - row.funcsShaken / row.funcsOrig) * 100).toFixed(0);
+
+            const originalPct =
+              metric === "saved" || metric === "raw"
+                ? (row.origRawKb / maxRawKb) * 100
+                : metric === "compile"
+                  ? ((row.origCompileMs ?? 0) / maxCompileMs) * 100
+                  : (row.funcsOrig / maxFuncs) * 100;
+
+            const oursPct =
+              metric === "saved" || metric === "raw"
+                ? Math.max(1.0, (row.shakenRawKb / maxRawKb) * 100)
+                : metric === "compile"
+                  ? Math.max(1.2, ((row.shakenCompileMs ?? 0) / maxCompileMs) * 100)
+                  : Math.max(1.2, (row.funcsShaken / maxFuncs) * 100);
+
+            return (
+              <div
+                key={row.id}
+                onMouseEnter={() => setHoveredId(row.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                className={`grid grid-cols-1 items-center gap-3 rounded-xl px-2.5 py-2 transition sm:grid-cols-[185px_minmax(0,1fr)_225px] ${
+                  isHovered ? "bg-[var(--surface-2)]/75" : ""
+                }`}
+              >
+                {/* Library Name */}
+                <div className="flex items-center justify-between gap-2 sm:justify-start">
+                  <span className="font-mono-code truncate text-xs font-bold text-[var(--ink)]">
+                    {row.shortName}
+                  </span>
+                  {row.cfFreeTier && (
+                    <CheckCircle2
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--matcha)]"
+                      aria-label="Fits Cloudflare Free Tier"
+                    />
+                  )}
+                </div>
+
+                {/* Paired Double-Bar */}
+                <div className="chart-grid-bg relative rounded-lg py-1">
+                  <PairedBar originalPct={originalPct} oursPct={oursPct} compact />
+                </div>
+
+                {/* Exact Numeric Readout */}
+                <div className="font-mono-code flex items-center justify-between text-[11px] tabular-nums sm:justify-end sm:gap-2">
+                  {metric === "saved" && (
+                    <>
+                      <span className="text-[var(--ink-3)]">
+                        {fmtKb(row.origRawKb)} → {fmtKb(row.shakenRawKb)}
+                      </span>
+                      <span className="rounded-full bg-[var(--matcha-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--matcha)]">
+                        -{row.savedPct.toFixed(1)}%
+                      </span>
+                    </>
+                  )}
+
+                  {metric === "raw" && (
+                    <>
+                      <span className="text-[#fb7185]">{fmtKb(row.origRawKb)}</span>
+                      <span className="text-[var(--ink-3)]">→</span>
+                      <span className="font-extrabold text-[var(--matcha)]">
+                        {fmtKb(row.shakenRawKb)}
+                      </span>
+                    </>
+                  )}
+
+                  {metric === "compile" && (
+                    <>
+                      <span className="text-[var(--ink-3)]">
+                        {row.origCompileMs?.toFixed(1)} → {row.shakenCompileMs?.toFixed(2)} ms
+                      </span>
+                      <span className="rounded-full bg-[var(--butter-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--butter)]">
+                        {row.compileSpeedup?.toFixed(1)}×
+                      </span>
+                    </>
+                  )}
+
+                  {metric === "funcs" && (
+                    <>
+                      <span className="text-[var(--ink-3)]">
+                        {row.funcsOrig.toLocaleString()} → {row.funcsShaken.toLocaleString()}
+                      </span>
+                      <span className="rounded-full bg-[var(--taro-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--taro)]">
+                        -{prunedPct}%
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Compact 7-Monolith Summary KPI Strip */}
+      <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          {
+            value: `${BIG_NAME_TOTALS.origRawMiB.toFixed(1)} → ${BIG_NAME_TOTALS.shakenRawMiB.toFixed(1)} MiB`,
+            label: "7-Monolith Raw",
+            tone: "text-[var(--matcha)]",
+          },
+          {
+            value: `${BIG_NAME_TOTALS.funcsOrig.toLocaleString()} → ${BIG_NAME_TOTALS.funcsShaken.toLocaleString()}`,
+            label: "Functions Kept",
+            tone: "text-[var(--taro)]",
+          },
+          {
+            value: `${BIG_NAME_TOTALS.compileOrigMs.toFixed(1)} → ${BIG_NAME_TOTALS.compileShakenMs.toFixed(1)} ms`,
+            label: "V8 Compile Total",
+            tone: "text-[var(--butter)]",
+          },
+          {
+            value: "7 / 7",
+            label: "Unseen Input Parity",
+            tone: "text-[var(--ink)]",
+          },
+        ].map((kpi) => (
+          <div key={kpi.label} className="craft-card rounded-2xl px-4 py-3.5">
+            <div className={`font-mono-code text-base font-black sm:text-lg ${kpi.tone}`}>
+              {kpi.value}
+            </div>
+            <div className="mt-0.5 text-xs font-medium text-[var(--ink-3)]">{kpi.label}</div>
+          </div>
+        ))}
       </div>
     </section>
   );

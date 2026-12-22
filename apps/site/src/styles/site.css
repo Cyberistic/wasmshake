@@ -547,7 +547,45 @@ html:not(.dark) .glass-pill {
   .tree-sway-fast-alt,
   .canopy-rustle-1,
   .canopy-rustle-2,
-  .hero-particle {
+  .hero-particle,
+  .gpu-lane-cell,
+  .cpu-lane-sweep {
     animation: none !important;
   }
+}
+
+/* Interactive Chart & 64-Lane GPU Grid Animations */
+@keyframes gpuLaneWave {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.gpu-lane-cell {
+  animation: gpuLaneWave 2.4s ease-in-out infinite;
+}
+
+@keyframes cpuSweep {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(1500%);
+  }
+}
+
+.cpu-lane-sweep {
+  animation: cpuSweep 3.8s steps(16, end) infinite;
+}
+
+/* Subtle chart gridline surface */
+.chart-grid-bg {
+  background-image: linear-gradient(to right, var(--line) 1px, transparent 1px);
+  background-size: 20% 100%;
 }

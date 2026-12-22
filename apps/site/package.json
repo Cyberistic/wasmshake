@@ -16,14 +16,14 @@
     "react-dom": "19.2.4"
   },
   "devDependencies": {
-    "@alchemy.run/cloudflare": "2.0.0-beta.85",
+    "@alchemy.run/cloudflare": "^2.0.0-beta.88",
     "@effect/platform-node": "4.2.1",
     "@tailwindcss/vite": "4.3.2",
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "6.0.3",
-    "alchemy": "2.0.0-beta.85",
+    "alchemy": "^2.0.0-beta.88",
     "effect": "4.2.1",
     "tailwindcss": "4.3.2",
     "typescript": "^5.8.0",

@@ -40,6 +40,7 @@ import {
   extractTraceFromInstance,
   isSplitPrimaryModule,
 } from '../packages/wasmshake-plugin/split-runtime.mjs';
+import { captureSnapshotFromInstance } from '../packages/wasmshake-plugin/preinit.mjs';
 import { createCfTrampolineRuntime } from '../packages/wasmshake-plugin/cf-workers.mjs';
 
 const gzipAsync = promisify(zlib.gzip);
@@ -77,7 +78,7 @@ if (process.argv[2] === '--run-worker') {
   process.exit(0);
 }
 
-function installWasmHook({ captured, secondaryBytes, cfImports }) {
+function installWasmHook({ captured, onMem, secondaryBytes, cfImports }) {
   const origInstantiate = WebAssembly.instantiate;
   const origInstantiateStreaming = WebAssembly.instantiateStreaming;
   const OrigInstance = WebAssembly.Instance;
@@ -85,6 +86,7 @@ function installWasmHook({ captured, secondaryBytes, cfImports }) {
 
   function wrap(mod, imports) {
     let base = imports ? { ...imports } : {};
+    if (onMem && base.env?.memory) onMem(base.env.memory);
     if (cfImports) base = { ...base, ...cfImports };
     if (!secondaryBytes || !isSplitPrimaryModule(mod)) {
       return { wrapped: base, setPrim: null };
@@ -115,14 +117,14 @@ function installWasmHook({ captured, secondaryBytes, cfImports }) {
       const h = wrap(src, imports);
       const inst = await origInstantiate.call(WebAssembly, src, h.wrapped);
       if (h.setPrim) h.setPrim(inst);
-      if (captured && inst?.exports?.__wasmshake_num_funcs) captured.push(inst);
+      if (captured && (inst?.exports?.__wasmshake_num_funcs || inst?.exports?.__ws_mem)) captured.push(inst);
       return inst;
     }
     const mod = new WebAssembly.Module(src);
     const h = wrap(mod, imports);
     const inst = await origInstantiate.call(WebAssembly, mod, h.wrapped);
     if (h.setPrim) h.setPrim(inst);
-    if (captured && inst?.exports?.__wasmshake_num_funcs) captured.push(inst);
+    if (captured && (inst?.exports?.__wasmshake_num_funcs || inst?.exports?.__ws_mem)) captured.push(inst);
     return { module: mod, instance: inst };
   };
 
@@ -130,7 +132,7 @@ function installWasmHook({ captured, secondaryBytes, cfImports }) {
     const h = wrap(mod, imports);
     const inst = new OrigInstance(mod, h.wrapped);
     if (h.setPrim) h.setPrim(inst);
-    if (captured && inst?.exports?.__wasmshake_num_funcs) captured.push(inst);
+    if (captured && (inst?.exports?.__wasmshake_num_funcs || inst?.exports?.__ws_mem)) captured.push(inst);
     return inst;
   };
   WebAssembly.Instance.prototype = OrigInstance.prototype;
@@ -184,13 +186,15 @@ function sha256Hex(buf) {
 }
 
 async function runWorkerMain(cfg) {
-  const { target, phase, wasmPath, secPath, traceOut, cfManifest, includeColdSplitProbe } = cfg;
-  const captured = phase === 'trace' ? [] : null;
+  const { target, phase, wasmPath, origWasmPath, secPath, traceOut, snapOut, cfManifest, includeColdSplitProbe } = cfg;
+  const captured = phase === 'trace' || phase === 'preinit-snap' ? [] : null;
+  let capturedMem = null;
   const secondaryBytes = secPath ? fs.readFileSync(secPath) : null;
   const cfRt = cfManifest ? createCfTrampolineRuntime(cfManifest) : null;
 
   const hook = installWasmHook({
     captured,
+    onMem: (m) => { capturedMem = m; },
     secondaryBytes,
     cfImports: cfRt?.imports ?? null,
   });
@@ -274,6 +278,28 @@ export class Svc {
         duckdb.NODE_RUNTIME
       );
       await db.instantiate();
+      if (phase === 'preinit-snap') {
+        assert.ok(captured && captured.length > 0, 'Expected exposed DuckDB instance');
+        const inst = captured[captured.length - 1];
+        const mem = capturedMem || inst.exports.__ws_mem || inst.exports.memory;
+        // Zero unused downward-growing C stack [stack_end, stack_current) before snapshotting
+        if (inst.exports.emscripten_stack_get_current && inst.exports.emscripten_stack_get_end) {
+          const sp = inst.exports.emscripten_stack_get_current();
+          const end = inst.exports.emscripten_stack_get_end();
+          const base = inst.exports.emscripten_stack_get_base();
+          if (end < sp && sp <= base) {
+            new Uint8Array(mem.buffer).fill(0, end, sp);
+          }
+        }
+        const snap = captureSnapshotFromInstance(inst, {
+          wasmBytes: fs.readFileSync(origWasmPath),
+          memory: mem,
+        });
+        fs.writeFileSync(snapOut, snap);
+        const elapsedMs = performance.now() - t0;
+        process.stdout.write(JSON.stringify({ ok: true, snapshotBytes: snap.byteLength, elapsedMs }) + '\n');
+        return;
+      }
       db.open({});
       const conn = db.connect();
 
@@ -338,6 +364,37 @@ export class Svc {
           .toArray()
           .map((r) => r.toJSON());
 
+        // Representative window CTE with unprojected ORDER/SUM columns + 7-8 char strings
+        conn.query(`
+          CREATE TABLE items (item_id INTEGER, grp VARCHAR, label VARCHAR, score DOUBLE, weight INTEGER);
+          INSERT INTO items VALUES
+            (1, 'alpha', 'fast-cpu', 12.5, 2000),
+            (2, 'alpha', 'gpu-box',  35.0, 16000),
+            (3, 'beta',  'fast-cpu', 18.2, 4000),
+            (4, 'beta',  'mem-opt',  29.4, 8000),
+            (5, 'gamma', 'fast-cpu',  8.1, 1000),
+            (6, 'gamma', 'gpu-box',  44.8, 32000);
+        `);
+        const q2b = conn
+          .query(`
+            WITH w AS (
+              SELECT
+                grp,
+                label,
+                score,
+                ROW_NUMBER() OVER (PARTITION BY grp ORDER BY score DESC, item_id ASC)::INTEGER AS r,
+                ROUND(SUM(score) OVER (PARTITION BY grp), 2) AS s,
+                (SUM(weight) OVER (PARTITION BY grp))::INTEGER AS wt
+              FROM items
+            )
+            SELECT grp, label, score, r, s, wt
+            FROM w
+            WHERE r <= 2
+            ORDER BY grp ASC, r ASC;
+          `)
+          .toArray()
+          .map((r) => r.toJSON());
+
         const q3 = conn
           .query(`
             SELECT region, COUNT(*)::INTEGER AS cnt
@@ -380,7 +437,7 @@ export class Svc {
           .toArray()
           .map((r) => r.toJSON());
 
-        result = { q1, q2, q3, q4, q5 };
+        result = { q1, q2, q2b, q3, q4, q5 };
       } else {
         conn.query(`
           CREATE TABLE telemetry (
@@ -910,10 +967,19 @@ const TARGETS = [
       '--trim-data-zeros',
       '--reorder-funcs',
     ],
-    // Omit --gc-data-profile (dylink.0 data segment uses global.get $__memory_base offset)
-    // and omit --strip-custom (preserves 22B Custom(dylink.0)).
+    // Wizer-style post-instantiate preinit bakes Start (65 KiB GOT init) +
+    // __wasm_apply_data_relocs (912 KiB) + __wasm_call_ctors (42 KiB) into linear memory
+    // while keeping db.open(anyConfig) and db.reset() 100% unmodified, then enables
+    // --gc-data-profile + --prune-cold-blocks to push DuckDB well under 1,024 KiB gz!
+    pgoPreinit: {
+      checkpoint: 'post-instantiate',
+      dropStart: true,
+      noopFuncs: ['__wasm_apply_data_relocs', '__wasm_call_ctors'],
+    },
     pgoTrapFlags: () => [
       '--on-cold=trap',
+      '--gc-data-profile',
+      '--prune-cold-blocks',
       getDuckDbAbiExportsArg(),
       '--opt',
       '--superopt',
@@ -923,6 +989,7 @@ const TARGETS = [
     ],
     pgoSplitFlags: () => [
       '--on-cold=split',
+      '--gc-data-profile',
       getDuckDbAbiExportsArg(),
       '--opt',
       '--superopt',
@@ -1133,10 +1200,43 @@ async function main() {
       `Static parity mismatch on ${t.id}`
     );
 
-    // 3. PGO Instrument + Trace
+    // 3a. Optional Wizer-style build-time preinit (e.g. DuckDB post-instantiate)
+    let pgoBasePath = origPath;
+    let pgoPreinitInfo = null;
+    if (t.pgoPreinit) {
+      const exposedPath = path.join(WORK_OUT, `${t.id}.exposed.wasm`);
+      const snapPath = path.join(WORK_OUT, `${t.id}.snap.bin`);
+      const preinitPath = path.join(WORK_OUT, `${t.id}.preinit.wasm`);
+      const exposeRep = runWasmshake(['expose-globals', origPath, '-o', exposedPath, '--report-json']);
+      const snapRun = runWorkerProcess({
+        target: t.id,
+        phase: 'preinit-snap',
+        wasmPath: exposedPath,
+        origWasmPath: origPath,
+        snapOut: snapPath,
+      });
+      const preArgs = ['preinit', origPath, `--snapshot=${snapPath}`, '-o', preinitPath, '--report-json'];
+      if (t.pgoPreinit.dropStart) preArgs.push('--drop-start');
+      if (t.pgoPreinit.noopFuncs?.length) preArgs.push(`--noop=${t.pgoPreinit.noopFuncs.join(',')}`);
+      const preRep = runWasmshake(preArgs);
+      validateWasm(preinitPath);
+      pgoBasePath = preinitPath;
+      pgoPreinitInfo = {
+        checkpoint: t.pgoPreinit.checkpoint,
+        dropStart: Boolean(t.pgoPreinit.dropStart),
+        noopFuncs: t.pgoPreinit.noopFuncs ?? [],
+        exposedGlobals: exposeRep.exposedGlobals,
+        patchedGlobals: preRep.patchedGlobals,
+        noopedFuncs: preRep.noopedFuncs,
+        snapshotBytes: snapRun.snapshotBytes,
+        preinitMs: Number(preRep.elapsedMs.toFixed(2)),
+      };
+    }
+
+    // 3b. PGO Instrument + Trace
     const instReport = runWasmshake([
       'instrument',
-      origPath,
+      pgoBasePath,
       '-o',
       instPath,
       '--trace-data',
@@ -1155,7 +1255,7 @@ async function main() {
     // 4. PGO --on-cold=trap
     const trapReport = runWasmshake([
       'shake',
-      origPath,
+      pgoBasePath,
       '-o',
       trapPath,
       `--profile=${tracePath}`,
@@ -1188,7 +1288,7 @@ async function main() {
     // 5. PGO --on-cold=split
     const splitReport = runWasmshake([
       'shake',
-      origPath,
+      pgoBasePath,
       '-o',
       splitPrimPath,
       `--profile=${tracePath}`,
@@ -1240,11 +1340,11 @@ async function main() {
       workload: t.workloadDesc,
       original: {
         ...origSizes,
-        funcs: trapReport.origFuncs,
-        funcImports: trapReport.origFuncImports,
-        exports: trapReport.origExports,
-        tableSlots: trapReport.origTableSlots,
-        dataBytes: trapReport.origDataBytes,
+        funcs: staticReport.origFuncs,
+        funcImports: staticReport.origFuncImports,
+        exports: staticReport.origExports,
+        tableSlots: staticReport.origTableSlots,
+        dataBytes: staticReport.origDataBytes,
         v8CompileMs: origCompile,
       },
       static: {
@@ -1259,6 +1359,7 @@ async function main() {
         v8CompileMs: staticCompile,
         parityVerified: true,
       },
+      ...(pgoPreinitInfo ? { pgoPreinit: pgoPreinitInfo } : {}),
       pgoTrace: {
         instrumentMs: Number(instReport.elapsedMs.toFixed(2)),
         instancesTraced: traceRun.instancesTraced,
@@ -1277,6 +1378,7 @@ async function main() {
         tableSlots: trapReport.liveTableSlots,
         dataBytes: trapReport.keptDataBytes,
         profileDataZeroedBytes: trapReport.profileDataZeroedBytes,
+        profilePrunedBlocks: trapReport.profilePrunedBlocks ?? 0,
         prunedImportsCount: trapReport.prunedImports?.length ?? 0,
         cfTrampolines: trapReport.trampolines ?? null,
         cfSlotVerified: trapRun.result?.cfSlotCheck ?? null,

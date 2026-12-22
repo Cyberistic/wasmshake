@@ -1,0 +1,377 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #f8fafc;
+    }
+    .h2-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .h2-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(9, 10, 18, 0.78);
+    }
+    .h2-stage {
+      position: absolute;
+      inset: 0;
+      padding: 58px 96px 60px 96px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .h2-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+      height: 78px;
+    }
+    .h2-title {
+      font-family: "Archivo Black", sans-serif;
+      font-size: 52px;
+      letter-spacing: -0.02em;
+      color: #f8fafc;
+      white-space: nowrap;
+    }
+    .h2-legend {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .h2-pill-red {
+      background: #fb7185;
+      color: #18060c;
+      font-family: "Archivo Black", sans-serif;
+      font-size: 32px;
+      padding: 10px 26px;
+      border-radius: 14px;
+      white-space: nowrap;
+    }
+    .h2-vs {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      font-weight: 700;
+      color: #cbd5e1;
+    }
+    .h2-pill-ours {
+      background: linear-gradient(90deg, #c9a7f5 0%, #86efac 100%);
+      color: #0c0d14;
+      font-family: "Archivo Black", sans-serif;
+      font-size: 32px;
+      padding: 10px 26px;
+      border-radius: 14px;
+      white-space: nowrap;
+    }
+    .h2-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      flex: 1;
+      justify-content: space-between;
+    }
+    .h2-row {
+      height: 158px;
+      background: rgba(18, 20, 36, 0.94);
+      border: 2.5px solid #2e3354;
+      border-radius: 20px;
+      padding: 18px 28px;
+      display: flex;
+      align-items: center;
+      gap: 28px;
+      opacity: 0;
+    }
+    .h2-meta {
+      width: 500px;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 8px;
+    }
+    .h2-pkg {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 34px;
+      font-weight: 700;
+      color: #f8fafc;
+      line-height: 1.1;
+      white-space: nowrap;
+    }
+    .h2-delta {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      font-weight: 700;
+      line-height: 1.1;
+      white-space: nowrap;
+    }
+    .h2-from {
+      color: #fb7185;
+    }
+    .h2-arrow {
+      color: #cbd5e1;
+    }
+    .h2-to {
+      color: #86efac;
+    }
+    .h2-bars {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .h2-track {
+      position: relative;
+      height: 44px;
+      width: 100%;
+      background: #101222;
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .h2-bar-red {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 44px;
+      background: #fb7185;
+      border-radius: 10px;
+      transform-origin: left center;
+    }
+    .h2-bar-ours {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 44px;
+      background: linear-gradient(90deg, #c9a7f5 0%, #86efac 100%);
+      border-radius: 10px;
+      transform-origin: left center;
+    }
+    .h2-badge-wrap {
+      width: 292px;
+      flex-shrink: 0;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .h2-badge {
+      background: linear-gradient(90deg, #c9a7f5 0%, #86efac 100%);
+      color: #0c0d14;
+      font-family: "Archivo Black", sans-serif;
+      font-size: 38px;
+      padding: 16px 16px;
+      border-radius: 16px;
+      width: 282px;
+      text-align: center;
+      white-space: nowrap;
+      opacity: 0;
+    }
+  </style>
+
+  <div id="root" data-composition-id="h2_crush" data-width="1920" data-height="1080">
+    <img class="h2-bg" src="assets/img/hero-sky-dark.jpg" alt="" data-layout-ignore />
+    <div class="h2-scrim" data-layout-ignore></div>
+
+    <div class="h2-stage" data-beat="rapid-double-bar-crush">
+      <div id="h2-header" class="h2-header">
+        <div class="h2-title">5 MONOLITHS CRUSHED</div>
+        <div class="h2-legend">
+          <span class="h2-pill-red">THEIRS</span>
+          <span class="h2-vs">vs</span>
+          <span class="h2-pill-ours">WASMSHAKE</span>
+        </div>
+      </div>
+
+      <div class="h2-rows">
+        <!-- Row 1: Biome -->
+        <div id="h2-row-1" class="h2-row">
+          <div class="h2-meta">
+            <div class="h2-pkg">@biomejs/wasm-web</div>
+            <div class="h2-delta">
+              <span class="h2-from">63.5 MB</span>
+              <span class="h2-arrow"> → </span>
+              <span class="h2-to">1.3 MB</span>
+            </div>
+          </div>
+          <div class="h2-bars">
+            <div class="h2-track">
+              <div id="h2-red-1" class="h2-bar-red" data-layout-ignore></div>
+            </div>
+            <div class="h2-track">
+              <div id="h2-ours-1" class="h2-bar-ours" data-layout-ignore></div>
+            </div>
+          </div>
+          <div class="h2-badge-wrap">
+            <div id="h2-badge-1" class="h2-badge">31×</div>
+          </div>
+        </div>
+
+        <!-- Row 2: DuckDB -->
+        <div id="h2-row-2" class="h2-row">
+          <div class="h2-meta">
+            <div class="h2-pkg">@duckdb/duckdb-wasm</div>
+            <div class="h2-delta">
+              <span class="h2-from">34.3 MB</span>
+              <span class="h2-arrow"> → </span>
+              <span class="h2-to">6.2 MB</span>
+            </div>
+          </div>
+          <div class="h2-bars">
+            <div class="h2-track">
+              <div id="h2-red-2" class="h2-bar-red" data-layout-ignore></div>
+            </div>
+            <div class="h2-track">
+              <div id="h2-ours-2" class="h2-bar-ours" data-layout-ignore></div>
+            </div>
+          </div>
+          <div class="h2-badge-wrap">
+            <div id="h2-badge-2" class="h2-badge">12.8×</div>
+          </div>
+        </div>
+
+        <!-- Row 3: FFmpeg -->
+        <div id="h2-row-3" class="h2-row">
+          <div class="h2-meta">
+            <div class="h2-pkg">@ffmpeg/core</div>
+            <div class="h2-delta">
+              <span class="h2-from">30.6 MB</span>
+              <span class="h2-arrow"> → </span>
+              <span class="h2-to">444 KB gz</span>
+            </div>
+          </div>
+          <div class="h2-bars">
+            <div class="h2-track">
+              <div id="h2-red-3" class="h2-bar-red" data-layout-ignore></div>
+            </div>
+            <div class="h2-track">
+              <div id="h2-ours-3" class="h2-bar-ours" data-layout-ignore></div>
+            </div>
+          </div>
+          <div class="h2-badge-wrap">
+            <div id="h2-badge-3" class="h2-badge">-96%</div>
+          </div>
+        </div>
+
+        <!-- Row 4: ONNX Runtime -->
+        <div id="h2-row-4" class="h2-row">
+          <div class="h2-meta">
+            <div class="h2-pkg">onnxruntime-web</div>
+            <div class="h2-delta">
+              <span class="h2-from">14.2 MB</span>
+              <span class="h2-arrow"> → </span>
+              <span class="h2-to">166 KB</span>
+            </div>
+          </div>
+          <div class="h2-bars">
+            <div class="h2-track">
+              <div id="h2-red-4" class="h2-bar-red" data-layout-ignore></div>
+            </div>
+            <div class="h2-track">
+              <div id="h2-ours-4" class="h2-bar-ours" data-layout-ignore></div>
+            </div>
+          </div>
+          <div class="h2-badge-wrap">
+            <div id="h2-badge-4" class="h2-badge">13×</div>
+          </div>
+        </div>
+
+        <!-- Row 5: Tiktoken -->
+        <div id="h2-row-5" class="h2-row">
+          <div class="h2-meta">
+            <div class="h2-pkg">tiktoken</div>
+            <div class="h2-delta">
+              <span class="h2-from">5.3 MB</span>
+              <span class="h2-arrow"> → </span>
+              <span class="h2-to">632 KB gz</span>
+            </div>
+          </div>
+          <div class="h2-bars">
+            <div class="h2-track">
+              <div id="h2-red-5" class="h2-bar-red" data-layout-ignore></div>
+            </div>
+            <div class="h2-track">
+              <div id="h2-ours-5" class="h2-bar-ours" data-layout-ignore></div>
+            </div>
+          </div>
+          <div class="h2-badge-wrap">
+            <div id="h2-badge-5" class="h2-badge">FREE TIER</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Header snaps in immediately at t=0
+    tl.fromTo(
+      "#h2-header",
+      { y: -26, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.22, ease: "power4.out" },
+      0,
+    );
+
+    const rows = [
+      { id: 1, t: 0.15, ratio: 0.05 },
+      { id: 2, t: 0.8, ratio: 0.18 },
+      { id: 3, t: 1.45, ratio: 0.05 },
+      { id: 4, t: 2.1, ratio: 0.04 },
+      { id: 5, t: 2.75, ratio: 0.12 },
+    ];
+
+    rows.forEach((r) => {
+      tl.fromTo(
+        "#h2-row-" + r.id,
+        { x: -72, opacity: 0 },
+        { x: 0, opacity: 1, duration: 0.22, ease: "power4.out" },
+        r.t,
+      );
+      tl.fromTo(
+        "#h2-red-" + r.id,
+        { scaleX: 0.15 },
+        { scaleX: 1, duration: 0.2, ease: "power3.out" },
+        r.t,
+      );
+      tl.fromTo(
+        "#h2-ours-" + r.id,
+        { scaleX: 1 },
+        { scaleX: r.ratio, duration: 0.28, ease: "expo.out" },
+        r.t + 0.14,
+      );
+      tl.fromTo(
+        "#h2-badge-" + r.id,
+        { scale: 0.35, opacity: 0 },
+        { scale: 1, opacity: 1, duration: 0.24, ease: "back.out(1.9)" },
+        r.t + 0.18,
+      );
+    });
+
+    // Final rhythmic accent pop across all 5 badges at 3.65s
+    rows.forEach((r, idx) => {
+      tl.fromTo(
+        "#h2-badge-" + r.id,
+        { scale: 1 },
+        { scale: 1.07, duration: 0.12, ease: "power2.out", immediateRender: false },
+        3.65 + idx * 0.06,
+      );
+      tl.fromTo(
+        "#h2-badge-" + r.id,
+        { scale: 1.07 },
+        { scale: 1, duration: 0.16, ease: "power2.out", immediateRender: false },
+        3.77 + idx * 0.06,
+      );
+    });
+
+    window.__timelines["h2_crush"] = tl;
+    tl.seek(0);
+  </script>
+</template>

@@ -48,6 +48,7 @@ export const ShowcaseModelSchema = Schema.Struct({
   format: ImageFormatSchema,
   maxWidth: MaxWidthSchema,
   quality: Schema.Number,
+  imageOpacity: Schema.Number,
   useThumbhash: Schema.Boolean,
   theme: ThemeSchema,
   generation: Schema.Number,
@@ -65,6 +66,7 @@ export const ShowcaseMessage = UiSchema.TaggedEnum({
   SelectedFormat: { format: ImageFormatSchema },
   SelectedMaxWidth: { maxWidth: MaxWidthSchema },
   UpdatedQuality: { quality: Schema.Number },
+  UpdatedImageOpacity: { opacity: Schema.Number, commit: Schema.Boolean },
   ToggledThumbHash: { enabled: Schema.Boolean },
   ToggledTheme: { dark: Schema.Boolean },
   RequestedBatchProbe: {},
@@ -175,6 +177,7 @@ function renderCard(
               "(min-width: 1400px) 24vw, (min-width: 1024px) 32vw, (min-width: 640px) 48vw, 96vw",
             priority: index < 4,
             placeholder: model.useThumbhash ? "thumbhash" : "empty",
+            imageOpacity: model.imageOpacity,
           },
           onEmit: {
             MetaLoaded: (ev) =>
@@ -230,6 +233,7 @@ export const ShowcaseAppNoDeps = Html.component({
     format: "auto" as const,
     maxWidth: 960 as const,
     quality: 82,
+    imageOpacity: 1,
     useThumbhash: true,
     theme: "light" as const,
     generation: 0,
@@ -274,6 +278,27 @@ export const ShowcaseAppNoDeps = Html.component({
         quality: clamped,
         cards: {},
         generation: (g) => g + 1,
+        ...log,
+      });
+    },
+    UpdatedImageOpacity: ($, { opacity, commit }) => {
+      const clamped = Math.max(0, Math.min(1, opacity));
+      const pct = Math.round(clamped * 100);
+      if (!commit) {
+        return $.evolve({
+          imageOpacity: clamped,
+          useThumbhash: clamped < 1 ? true : $.model.useThumbhash,
+        });
+      }
+      const log = pushTimeline(
+        $.model,
+        "UpdatedImageOpacity",
+        `TH ↔ IMG blend=${pct}%`,
+        "taro",
+      );
+      return $.evolve({
+        imageOpacity: clamped,
+        useThumbhash: clamped < 1 ? true : $.model.useThumbhash,
         ...log,
       });
     },
@@ -535,6 +560,41 @@ export const ShowcaseAppNoDeps = Html.component({
                       ? ShowcaseMessage.UpdatedQuality({ quality: parsed })
                       : undefined;
                   }),
+              ),
+
+              // ThumbHash ↔ Image Opacity Slider
+              h.label.class("quality-box nb-box-sm mono").children(
+                h.span.children("TH"),
+                h.input
+                  .class("quality-slider")
+                  .attrs({
+                    type: "range",
+                    min: "0",
+                    max: "100",
+                    step: "1",
+                    "aria-label": "Opacity between ThumbHash and image",
+                    "data-testid": "opacity-slider",
+                  })
+                  .value(String(Math.round(model.imageOpacity * 100)))
+                  .on("input", ({ value }) => {
+                    const parsed = Number(value);
+                    return Number.isFinite(parsed)
+                      ? ShowcaseMessage.UpdatedImageOpacity({
+                          opacity: parsed / 100,
+                          commit: false,
+                        })
+                      : undefined;
+                  })
+                  .on("change", ({ value }) => {
+                    const parsed = Number(value);
+                    return Number.isFinite(parsed)
+                      ? ShowcaseMessage.UpdatedImageOpacity({
+                          opacity: parsed / 100,
+                          commit: true,
+                        })
+                      : undefined;
+                  }),
+                h.span.children(`IMG ${Math.round(model.imageOpacity * 100)}%`),
               ),
 
               // ThumbHash Kit Switch

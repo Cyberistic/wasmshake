@@ -48,6 +48,7 @@ export const EdgeImagePropsSchema = Schema.Struct({
   priority: Schema.optional(Schema.Boolean),
   placeholder: Schema.optional(ImagePlaceholderSchema),
   thumbhash: Schema.optional(Schema.String),
+  imageOpacity: Schema.optional(Schema.Number),
   className: Schema.optional(Schema.String),
   imgClassName: Schema.optional(Schema.String),
 });

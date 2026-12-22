@@ -130,6 +130,23 @@ make_i32_const_expr :: proc(val: i32, allocator := context.allocator) -> []u8 {
 	return buf[:]
 }
 
+@(private="file")
+make_active_data_off_expr :: proc(is_global_rel: bool, gidx: u32, val: i32, allocator := context.allocator) -> []u8 {
+	if !is_global_rel {
+		return make_i32_const_expr(val, allocator)
+	}
+	buf := make([dynamic]u8, 0, 14, allocator)
+	write_byte(&buf, 0x23) // global.get
+	write_uleb32(&buf, gidx)
+	if val != 0 {
+		write_byte(&buf, 0x41) // i32.const
+		write_sleb32(&buf, val)
+		write_byte(&buf, 0x6A) // i32.add
+	}
+	write_byte(&buf, 0x0B) // end
+	return buf[:]
+}
+
 rewrite_name_section :: proc(payload: []u8, live_func: []bool, func_map: []u32, drop_local_names := false, allocator := context.allocator) -> []u8 {
 	r := reader_init(payload)
 	out := make([dynamic]u8, 0, len(payload), allocator)
@@ -1399,8 +1416,19 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 		// Active segment: optional Pass A profile-guided block zeroing (mem 0) + zero-run splitting (any mem).
 		if d.flags == 0 || d.flags == 2 {
 			base_off, ok := eval_const_i32_expr(d.offset_expr)
+			is_global_rel := false
+			rel_gidx: u32 = 0
+			if !ok {
+				rg, roff, rok := eval_global_rel_i32_expr(d.offset_expr)
+				if rok && is_immutable_i32_global_import(m, rg) {
+					base_off = roff
+					rel_gidx = global_map[rg]
+					is_global_rel = true
+					ok = true
+				}
+			}
 			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
-				if do_profile_data_gc && (d.flags == 0 || d.mem_idx == 0) {
+				if do_profile_data_gc && (d.flags == 0 || d.mem_idx == 0) && (is_global_rel == dl.has_base_global) {
 					zeroed_slice, zcnt := zero_untouched_segment(
 						d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
 					)
@@ -1423,7 +1451,7 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 								for p < n && d.bytes[p] == 0 { p += 1 }
 								if p >= n || (p - zstart) >= ZERO_SPLIT_THRESHOLD {
 									chunk := d.bytes[run_start:zstart]
-									off_expr := make_i32_const_expr(base_off + i32(run_start))
+									off_expr := make_active_data_off_expr(is_global_rel, rel_gidx, base_off + i32(run_start))
 									append(&alloc_exprs, off_expr)
 									append(&new_datas, Data_Segment{
 										flags       = d.flags,
@@ -1442,7 +1470,7 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 						}
 						if run_start >= 0 && run_start < n {
 							chunk := d.bytes[run_start:n]
-							off_expr := make_i32_const_expr(base_off + i32(run_start))
+							off_expr := make_active_data_off_expr(is_global_rel, rel_gidx, base_off + i32(run_start))
 							append(&alloc_exprs, off_expr)
 							append(&new_datas, Data_Segment{
 								flags       = d.flags,

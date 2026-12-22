@@ -27,6 +27,8 @@ export interface ImageProps
   readonly placeholder?: "thumbhash" | "empty" | undefined;
   /** Optional pre-computed Base64 ThumbHash for instant zero-network SSR blur-up. */
   readonly thumbhash?: string | undefined;
+  /** Optional image opacity (`0..1`, default `1`) to crossfade between ThumbHash and full image. */
+  readonly imageOpacity?: number | undefined;
   /** Optional callback fired once the full CDN image finishes decoding. */
   readonly onMetrics?: ((info: { readonly loaded: boolean; readonly src: string; readonly thumbhash?: string | undefined }) => void) | undefined;
 }
@@ -51,6 +53,7 @@ export function Image({
   priority = false,
   placeholder = "thumbhash",
   thumbhash: precomputedThumbhash,
+  imageOpacity = 1,
   onMetrics,
   className,
   style,
@@ -120,13 +123,17 @@ export function Image({
       : { backgroundColor: "rgba(128,128,128,0.12)" }),
   };
 
+  const clampedOpacity = Math.min(1, Math.max(0, imageOpacity));
   const imgStyle: CSSProperties = {
     ...attrs.style,
     display: "block",
     width: "100%",
     height: "100%",
-    opacity: loaded || placeholder === "empty" ? 1 : 0,
-    transition: "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+    opacity: loaded || placeholder === "empty" ? clampedOpacity : 0,
+    transition:
+      clampedOpacity < 1
+        ? "opacity 60ms linear"
+        : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
     ...style,
   };
 
