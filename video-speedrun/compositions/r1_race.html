@@ -1,0 +1,410 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background-color: #fff7eb;
+      background-image: radial-gradient(rgba(18, 18, 18, 0.14) 1.5px, transparent 1.5px);
+      background-size: 28px 28px;
+      color: #121212;
+      font-family: "Outfit", sans-serif;
+    }
+
+    .r1-stage {
+      position: absolute;
+      inset: 0;
+      padding: 84px 144px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 26px;
+    }
+
+    .r1-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 70px;
+    }
+
+    .r1-headline {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 40px;
+      letter-spacing: -0.02em;
+      color: #121212;
+      line-height: 1.05;
+    }
+
+    .r1-top-pill {
+      background: #ffe169;
+      border: 3px solid #121212;
+      box-shadow: 5px 5px 0 #121212;
+      border-radius: 12px;
+      padding: 10px 22px;
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      white-space: nowrap;
+    }
+
+    .r1-split {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 38px;
+      min-height: 0;
+    }
+
+    .r1-card {
+      background: #ffffff;
+      border: 3px solid #121212;
+      box-shadow: 8px 8px 0 #121212;
+      border-radius: 18px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .r1-card-head {
+      padding: 22px 28px;
+      border-bottom: 3px solid #121212;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .r1-card-head-coral {
+      background: #ff8fab;
+    }
+
+    .r1-card-head-matcha {
+      background: #a8e6a3;
+    }
+
+    .r1-card-title {
+      font-family: "Outfit", sans-serif;
+      font-weight: 900;
+      font-size: 32px;
+      letter-spacing: -0.015em;
+      color: #121212;
+      line-height: 1.1;
+    }
+
+    .r1-card-meta {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      line-height: 1.2;
+    }
+
+    .r1-card-body {
+      flex: 1;
+      padding: 30px 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 22px;
+    }
+
+    .r1-clock-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .r1-clock {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 82px;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      color: #121212;
+      line-height: 1;
+    }
+
+    .r1-state-tag {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      padding: 8px 16px;
+      border: 3px solid #121212;
+      border-radius: 10px;
+      background: #fff7eb;
+      color: #121212;
+      white-space: nowrap;
+    }
+
+    .r1-state-done {
+      background: #a8e6a3;
+    }
+
+    .r1-track {
+      width: 100%;
+      height: 56px;
+      background: #fff7eb;
+      border: 3px solid #121212;
+      border-radius: 12px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .r1-fill {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: left center;
+    }
+
+    .r1-fill-coral {
+      background: #ff8fab;
+    }
+
+    .r1-fill-matcha {
+      background: #a8e6a3;
+    }
+
+    .r1-verdict-box {
+      min-height: 156px;
+      border: 3px solid #121212;
+      border-radius: 14px;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .r1-verdict-slow {
+      background: #fff0f4;
+      box-shadow: 6px 6px 0 #121212;
+    }
+
+    .r1-verdict-win {
+      background: #ffe169;
+      box-shadow: 6px 6px 0 #121212;
+    }
+
+    .r1-stamp-main {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 40px;
+      letter-spacing: -0.02em;
+      color: #121212;
+      line-height: 1.1;
+    }
+
+    .r1-stamp-sub {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      line-height: 1.2;
+    }
+
+    .r1-caption-bar {
+      height: 82px;
+      background: #c9a7f5;
+      border: 3px solid #121212;
+      box-shadow: 6px 6px 0 #121212;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 32px;
+    }
+
+    .r1-caption-text {
+      font-family: "Outfit", sans-serif;
+      font-weight: 800;
+      font-size: 34px;
+      letter-spacing: -0.015em;
+      color: #121212;
+      white-space: nowrap;
+    }
+  </style>
+
+  <div id="root" data-composition-id="r1_race" data-width="1920" data-height="1080">
+    <div id="r1-wrap" class="clip r1-stage" data-start="0" data-duration="6">
+      <div class="r1-topbar">
+        <h1 id="r1-title" class="r1-headline">V8 COMPILE BENCHMARK · BIOME</h1>
+        <div id="r1-badge" class="r1-top-pill">31.0× COLD START</div>
+      </div>
+
+      <div class="r1-split">
+        <!-- Left: Original Monolith -->
+        <div id="r1-card-left" class="r1-card">
+          <div class="r1-card-head r1-card-head-coral">
+            <div class="r1-card-title">ORIGINAL @biomejs/wasm-web</div>
+            <div class="r1-card-meta">63.47 MiB · 45,956 funcs</div>
+          </div>
+          <div class="r1-card-body">
+            <div class="r1-clock-row">
+              <div id="r1-clock-left" class="r1-clock">0.00 ms</div>
+              <div id="r1-tag-left" class="r1-state-tag">READY</div>
+            </div>
+            <div class="r1-track">
+              <div id="r1-fill-left" class="r1-fill r1-fill-coral"></div>
+            </div>
+            <div id="r1-verdict-left" class="r1-verdict-box r1-verdict-slow">
+              <div id="r1-slow-main" class="r1-stamp-main">46.18 ms</div>
+              <div id="r1-slow-sub" class="r1-stamp-sub">EXCEEDS 1 MiB LIMIT</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: WasmShake Shaken -->
+        <div id="r1-card-right" class="r1-card">
+          <div class="r1-card-head r1-card-head-matcha">
+            <div class="r1-card-title">WASMSHAKE SHAKEN</div>
+            <div class="r1-card-meta">1.29 MiB (414.9 KiB gz) · 1,732 funcs</div>
+          </div>
+          <div class="r1-card-body">
+            <div class="r1-clock-row">
+              <div id="r1-clock-right" class="r1-clock">0.00 ms</div>
+              <div id="r1-tag-right" class="r1-state-tag">READY</div>
+            </div>
+            <div class="r1-track">
+              <div id="r1-fill-right" class="r1-fill r1-fill-matcha"></div>
+            </div>
+            <div id="r1-verdict-right" class="r1-verdict-box r1-verdict-win" data-beat>
+              <div class="r1-stamp-main">1.49 ms · 31.0× FASTER</div>
+              <div class="r1-stamp-sub">100% DONE · CF FREE TIER ✓</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="r1-caption" class="r1-caption-bar">
+        <div class="r1-caption-text">Zero source code. Zero recompile. 100% unseen TS parity.</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    const leftClockEl = document.getElementById("r1-clock-left");
+    const rightClockEl = document.getElementById("r1-clock-right");
+    const leftTagEl = document.getElementById("r1-tag-left");
+    const rightTagEl = document.getElementById("r1-tag-right");
+
+    const leftState = { ms: 0 };
+    const rightState = { ms: 0 };
+
+    // Initial Frame 0 state via immediate gsap.set (outside timeline) so Frame 0 is clean
+    gsap.set("#r1-fill-left", { scaleX: 0.025 });
+    gsap.set("#r1-fill-right", { scaleX: 0.025 });
+    gsap.set("#r1-verdict-right", { opacity: 0, scale: 1.18, y: 16 });
+    gsap.set("#r1-verdict-left", { opacity: 0, y: 14 });
+    gsap.set("#r1-caption", { opacity: 0, y: 24 });
+
+    // Subtle crisp entry pulse at t=0.05 so frame 0 is already rich and non-empty
+    tl.fromTo(
+      "#r1-badge",
+      { scale: 0.94 },
+      { scale: 1, duration: 0.25, ease: "back.out(1.6)" },
+      0.05
+    );
+
+    // Right track (WasmShake): 0.40s -> 0.85s (0.45s snap!)
+    tl.fromTo(
+      "#r1-fill-right",
+      { scaleX: 0.025 },
+      { scaleX: 1, duration: 0.45, ease: "power3.out" },
+      0.4
+    );
+    tl.fromTo(
+      rightState,
+      { ms: 0 },
+      {
+        ms: 1.49,
+        duration: 0.45,
+        ease: "power2.out",
+        onUpdate: () => {
+          rightClockEl.textContent = rightState.ms.toFixed(2) + " ms";
+          if (rightState.ms <= 0.01) {
+            rightTagEl.textContent = "READY";
+            rightTagEl.style.backgroundColor = "#fff7eb";
+          } else if (rightState.ms < 1.48) {
+            rightTagEl.textContent = "COMPILING...";
+            rightTagEl.style.backgroundColor = "#fff7eb";
+          } else {
+            rightTagEl.textContent = "100% DONE";
+            rightTagEl.style.backgroundColor = "#a8e6a3";
+          }
+        }
+      },
+      0.4
+    );
+
+    // Right DONE badge pop + huge 31.0x stamp slam at 0.85s
+    tl.fromTo(
+      "#r1-tag-right",
+      { scale: 1.14 },
+      { scale: 1, duration: 0.22, ease: "back.out(1.7)", immediateRender: false },
+      0.85
+    );
+    tl.fromTo(
+      "#r1-verdict-right",
+      { opacity: 0, scale: 1.18, y: 16 },
+      { opacity: 1, scale: 1, y: 0, duration: 0.34, ease: "back.out(1.6)" },
+      0.85
+    );
+
+    // Left track (Original): visibly grinds all the way from 0.40s -> 4.20s (3.80s)
+    tl.fromTo(
+      "#r1-fill-left",
+      { scaleX: 0.025 },
+      { scaleX: 1, duration: 3.8, ease: "none" },
+      0.4
+    );
+    tl.fromTo(
+      leftState,
+      { ms: 0 },
+      {
+        ms: 46.18,
+        duration: 3.8,
+        ease: "none",
+        onUpdate: () => {
+          leftClockEl.textContent = leftState.ms.toFixed(2) + " ms";
+          if (leftState.ms <= 0.01) {
+            leftTagEl.textContent = "READY";
+          } else if (leftState.ms < 46.17) {
+            leftTagEl.textContent = "COMPILING...";
+          } else {
+            leftTagEl.textContent = "FINISHED";
+          }
+        }
+      },
+      0.4
+    );
+
+    // Deadpan caption snaps in at 2.60s while left is still grinding (gives 3.4s full read time!)
+    tl.fromTo(
+      "#r1-caption",
+      { opacity: 0, y: 24 },
+      { opacity: 1, y: 0, duration: 0.28, ease: "power4.out" },
+      2.6
+    );
+
+    // Left finally lands at 4.20s
+    tl.fromTo(
+      "#r1-verdict-left",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.26, ease: "power3.out" },
+      4.2
+    );
+
+    // Hold timeline to full 6.0s
+    tl.to({}, { duration: 0.1 }, 5.9);
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines["r1_race"] = tl;
+  </script>
+</template>

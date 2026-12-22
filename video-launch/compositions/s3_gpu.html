@@ -1,0 +1,364 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #f8fafc;
+    }
+    .s3-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s3-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(10, 11, 20, 0.42);
+    }
+    .s3-stage {
+      position: absolute;
+      inset: 0;
+      padding: 72px 96px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 26px;
+    }
+    .s3-header {
+      height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .s3-title {
+      font-family: "Outfit", sans-serif;
+      font-size: 44px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+    }
+    .s3-cmd-tag {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #c9a7f5;
+      background: #1a162d;
+      border: 2px solid #c9a7f5;
+      padding: 10px 24px;
+      border-radius: 14px;
+      white-space: nowrap;
+    }
+    .s3-split {
+      position: relative;
+      height: 612px;
+      display: flex;
+      gap: 32px;
+      flex-shrink: 0;
+    }
+    .s3-pane {
+      flex: 1;
+      background: #0c0d14;
+      border: 2px solid #2b2e46;
+      border-radius: 22px;
+      box-shadow: 0 26px 56px rgba(4, 5, 12, 0.62);
+      padding: 28px 34px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .s3-pane-right {
+      border-color: #4c3d7a;
+      opacity: 0.22;
+    }
+    #s3-wgsl-code > div {
+      opacity: 0;
+    }
+    .s3-pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 16px;
+      border-bottom: 1.5px solid #24273c;
+      margin-bottom: 18px;
+    }
+    .s3-pane-title {
+      font-family: "Outfit", sans-serif;
+      font-size: 32px;
+      font-weight: 800;
+      color: #ffffff;
+    }
+    .s3-pane-meta {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #cbd5e1;
+    }
+    .s3-code {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 500;
+      line-height: 1.38;
+      color: #f8fafc;
+    }
+    .s3-kw {
+      color: #c9a7f5;
+      font-weight: 700;
+    }
+    .s3-op {
+      color: #86efac;
+      font-weight: 700;
+    }
+    .s3-dim {
+      color: #94a3b8;
+    }
+    .s3-left-foot {
+      background: #141726;
+      border: 1.5px solid #2b2e46;
+      border-radius: 14px;
+      padding: 16px 24px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #cbd5e1;
+    }
+    .s3-exact-badge {
+      background: #0e281a;
+      border: 2px solid #86efac;
+      border-radius: 14px;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      opacity: 0;
+    }
+    .s3-exact-text {
+      font-family: "Outfit", sans-serif;
+      font-size: 31px;
+      font-weight: 900;
+      color: #86efac;
+    }
+    .s3-exact-size {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .s3-beam {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 10px;
+      background: #c9a7f5;
+      border-radius: 6px;
+      box-shadow: 0 0 32px rgba(201, 167, 245, 0.9);
+      z-index: 20;
+      pointer-events: none;
+      opacity: 0;
+    }
+    .s3-ladder {
+      height: 196px;
+      display: flex;
+      gap: 28px;
+      flex-shrink: 0;
+    }
+    .s3-tier {
+      flex: 1;
+      background: #0c0d14;
+      border: 2px solid #2b2e46;
+      border-radius: 20px;
+      padding: 24px 30px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+      opacity: 0.32;
+    }
+    .s3-tier-kicker {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .s3-tier-name {
+      font-family: "Outfit", sans-serif;
+      font-size: 38px;
+      font-weight: 900;
+      color: #ffffff;
+      letter-spacing: -0.02em;
+    }
+    .s3-tier-sub {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 500;
+      color: #cbd5e1;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s3_gpu" data-width="1920" data-height="1080">
+    <img class="s3-bg" src="assets/img/hero-sky-dark.jpg" alt="" data-layout-ignore />
+    <div class="s3-scrim" data-layout-ignore></div>
+
+    <div class="s3-stage" data-beat="gpu-lifter">
+      <div id="s3-header" class="s3-header">
+        <div class="s3-title">Lift raw Wasm SIMD loops to WebGPU WGSL</div>
+        <div class="s3-cmd-tag">wasmshake gpu-lift</div>
+      </div>
+
+      <div class="s3-split">
+        <!-- Left: Raw Wasm v128 SAXPY -->
+        <div id="s3-left" class="s3-pane">
+          <div>
+            <div class="s3-pane-head">
+              <span class="s3-pane-title">simd_saxpy · Raw Wasm v128</span>
+              <span class="s3-pane-meta">NO SOURCE</span>
+            </div>
+            <div class="s3-code">
+              <div><span class="s3-dim">(loop $vec</span></div>
+              <div>&nbsp;&nbsp;local.get $x&nbsp;&nbsp;<span class="s3-kw">v128.load</span></div>
+              <div>&nbsp;&nbsp;local.get $a&nbsp;&nbsp;<span class="s3-kw">f32x4.splat</span></div>
+              <div>&nbsp;&nbsp;<span class="s3-op">f32x4.mul</span></div>
+              <div>&nbsp;&nbsp;local.get $y&nbsp;&nbsp;<span class="s3-kw">v128.load</span></div>
+              <div>&nbsp;&nbsp;<span class="s3-op">f32x4.add</span></div>
+              <div>&nbsp;&nbsp;<span class="s3-kw">v128.store</span>&nbsp;&nbsp;&nbsp;&nbsp;<span class="s3-dim">br_if $vec)</span></div>
+            </div>
+          </div>
+          <div class="s3-left-foot">Input: compiled .wasm binary only</div>
+        </div>
+
+        <!-- Right: Generated 636 B WebGPU WGSL -->
+        <div id="s3-right" class="s3-pane s3-pane-right">
+          <div>
+            <div class="s3-pane-head">
+              <span class="s3-pane-title" style="color: #c9a7f5">WebGPU Compute WGSL</span>
+              <span class="s3-pane-meta" style="color: #86efac">636 B</span>
+            </div>
+            <div id="s3-wgsl-code" class="s3-code">
+              <div id="s3-wl-1"><span class="s3-kw">@group(0) @binding(0)</span></div>
+              <div id="s3-wl-2">var&lt;storage&gt; x: <span class="s3-op">array&lt;vec4&lt;f32&gt;&gt;</span>;</div>
+              <div id="s3-wl-3"><span class="s3-kw">@compute @workgroup_size(64)</span></div>
+              <div id="s3-wl-4">fn main(@builtin(global_invocation_id)</div>
+              <div id="s3-wl-5">&nbsp;&nbsp;gid: vec3&lt;u32&gt;) {</div>
+              <div id="s3-wl-6">&nbsp;&nbsp;out[gid.x] = <span class="s3-op">fma(a, x[gid.x], y[gid.x])</span>;</div>
+              <div id="s3-wl-7">}</div>
+            </div>
+          </div>
+          <div id="s3-exact-badge" class="s3-exact-badge">
+            <span class="s3-exact-text">✓ 64/64 Float32 bit-exact</span>
+            <span class="s3-exact-size">636 B WGSL</span>
+          </div>
+        </div>
+
+        <!-- Taro scan beam sweeping across left -> right -->
+        <div id="s3-beam" class="s3-beam" data-layout-ignore></div>
+      </div>
+
+      <!-- Bottom 3-Tier Execution Ladder -->
+      <div class="s3-ladder">
+        <div id="s3-tier-1" class="s3-tier">
+          <div class="s3-tier-kicker" style="color: #86efac">TIER 1 · GPU</div>
+          <div class="s3-tier-name">WebGPU WGSL</div>
+          <div class="s3-tier-sub">636 B compute shader</div>
+        </div>
+        <div id="s3-tier-2" class="s3-tier">
+          <div class="s3-tier-kicker" style="color: #c9a7f5">TIER 2 · EDGE</div>
+          <div class="s3-tier-name">Shaken Wasm</div>
+          <div class="s3-tier-sub">SIMD128 under 1 MiB</div>
+        </div>
+        <div id="s3-tier-3" class="s3-tier">
+          <div class="s3-tier-kicker" style="color: #fde68a">TIER 3 · STRICT</div>
+          <div class="s3-tier-name">Zero-Wasm CSP JS</div>
+          <div class="s3-tier-sub">Safe JS fallback</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Header + left raw Wasm pane land immediately with zero empty cut-frame flash
+    tl.fromTo(
+      "#s3-header",
+      { opacity: 0.75, y: -12 },
+      { opacity: 1, y: 0, duration: 0.28, ease: "power4.out" },
+      0.0,
+    );
+    tl.fromTo(
+      "#s3-left",
+      { opacity: 0.85, x: -24 },
+      { opacity: 1, x: 0, duration: 0.32, ease: "power4.out" },
+      0.0,
+    );
+
+    // Taro scan beam sweeps across the split pane (1.15s - 2.35s)
+    tl.fromTo(
+      "#s3-beam",
+      { x: 12, opacity: 0 },
+      { x: 860, opacity: 1, duration: 0.55, ease: "power2.in" },
+      1.15,
+    );
+    tl.fromTo(
+      "#s3-beam",
+      { x: 860, opacity: 1 },
+      { x: 1710, opacity: 0, duration: 0.65, ease: "power2.out", immediateRender: false },
+      1.7,
+    );
+
+    // Right pane illuminates & WGSL lines materialize right behind the beam
+    tl.fromTo(
+      "#s3-right",
+      { opacity: 0.22 },
+      { opacity: 1, duration: 0.45, ease: "power3.out" },
+      1.55,
+    );
+    for (let i = 1; i <= 7; i++) {
+      tl.fromTo(
+        `#s3-wl-${i}`,
+        { opacity: 0, y: 8 },
+        { opacity: 1, y: 0, duration: 0.24, ease: "power3.out" },
+        1.72 + (i - 1) * 0.1,
+      );
+    }
+
+    // 64/64 Float32 bit-exact badge snaps in at 2.85s
+    tl.fromTo(
+      "#s3-exact-badge",
+      { opacity: 0, y: 14, scale: 0.96 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.34, ease: "back.out(1.6)" },
+      2.85,
+    );
+
+    // Bottom 3-tier ladder lights up left-to-right (3.55s, 4.15s, 4.75s)
+    tl.fromTo(
+      "#s3-tier-1",
+      { opacity: 0.32, y: 12, borderColor: "#2b2e46" },
+      { opacity: 1, y: 0, borderColor: "#86efac", duration: 0.32, ease: "power4.out" },
+      3.55,
+    );
+    tl.fromTo(
+      "#s3-tier-2",
+      { opacity: 0.32, y: 12, borderColor: "#2b2e46" },
+      { opacity: 1, y: 0, borderColor: "#c9a7f5", duration: 0.32, ease: "power4.out" },
+      4.15,
+    );
+    tl.fromTo(
+      "#s3-tier-3",
+      { opacity: 0.32, y: 12, borderColor: "#2b2e46" },
+      { opacity: 1, y: 0, borderColor: "#fde68a", duration: 0.32, ease: "power4.out" },
+      4.75,
+    );
+
+    window.__timelines["s3_gpu"] = tl;
+    tl.seek(0);
+  </script>
+</template>

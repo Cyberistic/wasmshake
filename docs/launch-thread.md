@@ -4,14 +4,13 @@ Inspired by Cheng Lou's deadpan technical show-and-tell cadence + Gleam/Gumroad 
 
 ---
 
-## Visual Assets Ready to Attach
+## Video Assets Ready to Attach (All 1080p MP4 — Zero Static-Screenshot Substitutes)
 
-| Tweet | Asset File | Description |
+| Tweet | Video File | Duration & Vibe |
 |---|---|---|
-| **Tweet 1 (Hook)** | [`docs/launch-assets/site_hero_dark.png`](./launch-assets/site_hero_dark.png) or [`docs/launch-assets/thread_card_hero.jpg`](./launch-assets/thread_card_hero.jpg) | Flagship `wasmshake.sudokw.com` Studio Workbench + Boba Taro hero |
-| **Tweet 2 (Live Demos)** | [`docs/launch-assets/effect_ui_live.png`](./launch-assets/effect_ui_live.png) & [`docs/launch-assets/masonry_live_tanstack.png`](./launch-assets/masonry_live_tanstack.png) | Live zero-React `effect@4.2.1` `effect/ui` showcase + TanStack Start Masonry Grid |
-| **Tweet 4 (Benchmarks)** | [`docs/launch-assets/thread_card_benchmarks.jpg`](./launch-assets/thread_card_benchmarks.jpg) | Neubrutalist 2×2 benchmark card (`18.0 ms` 720p WebP, `43.3 ms` 12 MP JPEG + ThumbHash, `110 ms` 12-image CF CDN batch, `4.7 KiB` Odin SIMD128 DCT) |
-| **Tweet 7 (Finale)** | `out/wasmshake_monologue.mp4` | 50s Tim Burton gothic stop-motion monologue: *"THEY SAID WASM SHAKING WASN'T POSSIBLE"* |
+| **Tweet 1 (Hero Launch Film)** | [`out/wasmshake_launch_studio.mp4`](../out/wasmshake_launch_studio.mp4) (`5.4 MB`, 1080p 30fps) | **30 s Sheet-Style Studio Tour ("The 1 MiB Wall"):** Cloudflare `1,024 KiB` deploy wall breaking on Biome (`17.54 MiB → 414.9 KiB gz`), 7-monolith cascade incl. DuckDB-Wasm, live WebGPU WGSL lifting, and sunlit 770.8 KiB Edge Image + zero-React Effect UI payoff |
+| **Tweet 4 (Benchmarks Speed-Run)** | [`out/wasmshake_speedrun_bench.mp4`](../out/wasmshake_speedrun_bench.mp4) (`1.9 MB`, 1080p 30fps) | **22 s Cheng Lou / Handwired Neubrutalist Proof Cut:** Side-by-side `31.0×` V8 compile race (`46.18 ms` vs `1.49 ms`), 7 monoliths shrinking (`115.8 → 14.4 MiB`), `4.7×` faster 12 MP Edge Image (`203 → 43.3 ms`) + `110 ms` 12/12 CDN batch |
+| **Tweet 7 (Comedy Finale / Option B Hook)** | [`out/wasmshake_monologue.mp4`](../out/wasmshake_monologue.mp4) (`40.9 MB`, 18.1 MB web cut in `apps/site/public/media/`) | **50 s Tim Burton gothic stop-motion monologue:** *"THEY SAID WASM SHAKING WASN'T POSSIBLE"* |
 | **Brand / GitHub Avatar** | [`docs/launch-assets/wasmshake-taro-logo.jpg`](./launch-assets/wasmshake-taro-logo.jpg) | 1:1 Kawaii Boba Taro Shake mascot mark |
 
 ---
@@ -28,7 +27,7 @@ Inspired by Cheng Lou's deadpan technical show-and-tell cadence + Gleam/Gumroad 
 >
 > 🧵👇
 >
-> *(Attach: `docs/launch-assets/thread_card_hero.jpg`)*
+> *(Attach: `out/wasmshake_launch_studio.mp4`)*
 
 ### Tweet 2 (The "Wait, how?" Reveal)
 > Why couldn't you run an edge image transformer on Cloudflare Workers Free Tier before?
@@ -74,7 +73,7 @@ Inspired by Cheng Lou's deadpan technical show-and-tell cadence + Gleam/Gumroad 
 > • Batch #1 (cold miss + upstream fetch): `1,730 ms` (`12/12` OK, `0` OOMs)
 > • Batch #2–3 (**Cloudflare CDN HIT**): **`110 ms` wall** (`12/12 cf-cache-status: HIT`, `p50 = 68 ms`)
 >
-> *(Attach: `docs/launch-assets/thread_card_benchmarks.jpg`)*
+> *(Attach: `out/wasmshake_speedrun_bench.mp4`)*
 
 ### Tweet 5 (Honest Tradeoffs — Cheng Lou Style)
 > Being honest about where native cloud still wins:

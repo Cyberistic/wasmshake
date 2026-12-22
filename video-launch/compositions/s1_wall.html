@@ -1,0 +1,548 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #f8fafc;
+    }
+    .s1-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s1-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(10, 11, 20, 0.34);
+    }
+    .s1-stage {
+      position: absolute;
+      inset: 0;
+      padding: 72px 96px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .s1-window {
+      width: 1728px;
+      height: 912px;
+      background: #0c0d14;
+      border: 2px solid #2b2e46;
+      border-radius: 26px;
+      box-shadow: 0 30px 68px rgba(4, 5, 12, 0.65);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .s1-titlebar {
+      height: 78px;
+      background: #141624;
+      border-bottom: 1.5px solid #26293d;
+      padding: 0 34px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .s1-title-left {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+    }
+    .s1-dots {
+      display: flex;
+      gap: 11px;
+    }
+    .s1-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+    }
+    .s1-title-text {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 500;
+      color: #cbd5e1;
+    }
+    .s1-pkg-chip {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #c9a7f5;
+      background: #1e1a33;
+      border: 1.5px solid #4e3f7e;
+      padding: 8px 22px;
+      border-radius: 12px;
+    }
+    .s1-body {
+      flex: 1;
+      padding: 36px 46px 38px 46px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 24px;
+    }
+    .s1-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 28px;
+      height: 120px;
+    }
+    .s1-status-wrap {
+      position: relative;
+      flex: 1;
+      height: 120px;
+    }
+    .s1-status-pane {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+    }
+    .s1-status-head-fail {
+      font-family: "Outfit", sans-serif;
+      font-size: 44px;
+      font-weight: 900;
+      letter-spacing: -0.015em;
+      color: #fb7185;
+      line-height: 1.1;
+    }
+    .s1-status-head-pass {
+      font-family: "Outfit", sans-serif;
+      font-size: 44px;
+      font-weight: 900;
+      letter-spacing: -0.015em;
+      color: #86efac;
+      line-height: 1.1;
+    }
+    .s1-status-sub {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 500;
+      color: #f8fafc;
+      line-height: 1.25;
+    }
+    .s1-auto-btn {
+      flex-shrink: 0;
+      background: #c9a7f5;
+      color: #0c0d14;
+      border: 2.5px solid #e9d8fd;
+      border-radius: 16px;
+      padding: 20px 34px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 31px;
+      font-weight: 700;
+      box-shadow: 0 10px 26px rgba(201, 167, 245, 0.25);
+      white-space: nowrap;
+    }
+    .s1-meter-card {
+      background: #131522;
+      border: 1.5px solid #26293d;
+      border-radius: 20px;
+      padding: 28px 36px 34px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+    .s1-scale-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+    }
+    .s1-scale-zero {
+      color: #cbd5e1;
+      width: 14%;
+    }
+    .s1-scale-limit {
+      color: #fb7185;
+      width: 44%;
+      text-align: center;
+    }
+    .s1-scale-max {
+      color: #cbd5e1;
+      width: 42%;
+      text-align: right;
+    }
+    .s1-track {
+      position: relative;
+      height: 98px;
+      width: 100%;
+      background: #1c1f33;
+      border-radius: 16px;
+    }
+    .s1-bar-red {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 98px;
+      background: #fb7185;
+      border-radius: 16px;
+      transform-origin: left center;
+    }
+    .s1-bar-green {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 98px;
+      background: #86efac;
+      border-radius: 16px;
+      transform-origin: left center;
+      opacity: 0;
+    }
+    .s1-wall-line {
+      position: absolute;
+      left: 36%;
+      top: -16px;
+      bottom: -16px;
+      width: 4px;
+      border-left: 4px dashed #fb7185;
+      z-index: 5;
+    }
+    .s1-bar-label-fail {
+      position: absolute;
+      right: 32px;
+      top: 0;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 34px;
+      font-weight: 700;
+      color: #19070d;
+      z-index: 6;
+    }
+    .s1-bar-label-pass {
+      position: absolute;
+      left: 40%;
+      top: 0;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 34px;
+      font-weight: 700;
+      color: #86efac;
+      z-index: 6;
+      opacity: 0;
+    }
+    .s1-cmd-box {
+      position: relative;
+      height: 92px;
+      background: #131522;
+      border: 1.5px solid #2b2e46;
+      border-radius: 16px;
+      padding: 0 32px;
+    }
+    .s1-cmd-line {
+      position: absolute;
+      inset: 0 32px;
+      display: flex;
+      align-items: center;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .s1-cmd-before {
+      color: #cbd5e1;
+    }
+    .s1-cmd-after {
+      color: #c9a7f5;
+      opacity: 0;
+    }
+    #s1-status-pass {
+      opacity: 0;
+    }
+    .s1-proof-row {
+      display: flex;
+      gap: 24px;
+      height: 112px;
+    }
+    .s1-proof-tile {
+      flex: 1;
+      background: #141726;
+      border: 1.5px solid #2b2e46;
+      border-radius: 16px;
+      padding: 0 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+      opacity: 0;
+    }
+    .s1-proof-val {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 33px;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+    .s1-proof-key {
+      font-family: "Outfit", sans-serif;
+      font-size: 29px;
+      font-weight: 700;
+      color: #cbd5e1;
+      line-height: 1.15;
+    }
+    .s1-cursor {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 82px;
+      height: 82px;
+      z-index: 40;
+      pointer-events: none;
+      opacity: 0;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s1_wall" data-width="1920" data-height="1080">
+    <img class="s1-bg" src="assets/img/hero-sky-dark.jpg" alt="" data-layout-ignore />
+    <div class="s1-scrim" data-layout-ignore></div>
+
+    <div class="s1-stage" data-beat="wall-break">
+      <div id="s1-window" class="s1-window">
+        <div class="s1-titlebar">
+          <div class="s1-title-left">
+            <div class="s1-dots" data-layout-ignore>
+              <span class="s1-dot" style="background: #fb7185"></span>
+              <span class="s1-dot" style="background: #fbbf24"></span>
+              <span class="s1-dot" style="background: #86efac"></span>
+            </div>
+            <span class="s1-title-text">wrangler deploy · cloudflare workers</span>
+          </div>
+          <span class="s1-pkg-chip">@biomejs/wasm-web</span>
+        </div>
+
+        <div class="s1-body">
+          <div class="s1-top-row">
+            <div class="s1-status-wrap">
+              <div id="s1-status-fail" class="s1-status-pane">
+                <div class="s1-status-head-fail">✘ DEPLOY BLOCKED · 1 MiB WALL</div>
+                <div class="s1-status-sub">
+                  17.54 MiB gz exceeds 1,024 KiB Free Tier limit
+                </div>
+              </div>
+              <div id="s1-status-pass" class="s1-status-pane" data-layout-allow-overlap>
+                <div class="s1-status-head-pass">✓ DEPLOYED · +609 KiB HEADROOM</div>
+                <div class="s1-status-sub">
+                  414.9 KiB gz (-97.7%) · 31.0× faster V8 compile
+                </div>
+              </div>
+            </div>
+            <div id="s1-auto-btn" class="s1-auto-btn">wasmshake auto</div>
+          </div>
+
+          <div class="s1-meter-card">
+            <div class="s1-scale-row">
+              <span class="s1-scale-zero">0 KiB</span>
+              <span class="s1-scale-limit">1,024 KiB FREE TIER WALL</span>
+              <span class="s1-scale-max">17.54 MiB gz</span>
+            </div>
+
+            <div class="s1-track">
+              <div id="s1-bar-red" class="s1-bar-red" data-layout-ignore></div>
+              <div id="s1-bar-green" class="s1-bar-green" data-layout-ignore></div>
+              <div class="s1-wall-line" data-layout-ignore></div>
+              <div id="s1-bar-label-fail" class="s1-bar-label-fail">
+                17.54 MiB gz · BLOCKED
+              </div>
+              <div id="s1-bar-label-pass" class="s1-bar-label-pass" data-layout-allow-overlap>
+                414.9 KiB gz · -97.7% · FITS FREE TIER
+              </div>
+            </div>
+          </div>
+
+          <div class="s1-cmd-box">
+            <div id="s1-cmd-before" class="s1-cmd-line s1-cmd-before">
+              $ wrangler deploy --env prod
+            </div>
+            <div id="s1-cmd-after" class="s1-cmd-line s1-cmd-after" data-layout-allow-overlap>
+              $ wasmshake shake biome_wasm_bg.wasm --profile=ts.json --opt --superopt
+            </div>
+          </div>
+
+          <div class="s1-proof-row">
+            <div id="s1-tile-1" class="s1-proof-tile">
+              <div class="s1-proof-val" style="color: #86efac">414.9 KiB gz</div>
+              <div class="s1-proof-key">Down from 17.54 MiB (-97.7%)</div>
+            </div>
+            <div id="s1-tile-2" class="s1-proof-tile">
+              <div class="s1-proof-val" style="color: #c9a7f5">31.0× compile</div>
+              <div class="s1-proof-key">46.18 ms → 1.49 ms in V8</div>
+            </div>
+            <div id="s1-tile-3" class="s1-proof-tile">
+              <div class="s1-proof-val" style="color: #f8fafc">45,956 → 1,732</div>
+              <div class="s1-proof-key">Live functions kept · 0 edits</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <svg
+      id="s1-cursor"
+      class="s1-cursor"
+      viewBox="0 0 64 64"
+      fill="none"
+      data-layout-ignore
+    >
+      <path
+        d="M12 6L54 34L34 38L24 56L12 6Z"
+        fill="#FFFFFF"
+        stroke="#0C0D14"
+        stroke-width="4.5"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Subtle urgency push on the terminal window (0.1s - 1.2s)
+    tl.fromTo(
+      "#s1-window",
+      { scale: 1 },
+      { scale: 1.008, duration: 1.1, ease: "sine.inOut" },
+      0.1,
+    );
+
+    // Cursor sweeps in from off-screen bottom-right onto `wasmshake auto` button (1.35s - 1.82s)
+    tl.fromTo(
+      "#s1-cursor",
+      { x: 1940, y: 1090, scale: 1, opacity: 1 },
+      { x: 1620, y: 278, scale: 1, opacity: 1, duration: 0.47, ease: "power3.inOut", immediateRender: false },
+      1.35,
+    );
+
+    // Real cursor click on `wasmshake auto` (1.84s - 2.00s)
+    tl.fromTo(
+      "#s1-cursor",
+      { scale: 1 },
+      { scale: 0.82, duration: 0.07, ease: "power2.in", immediateRender: false },
+      1.84,
+    );
+    tl.fromTo(
+      "#s1-auto-btn",
+      { scale: 1 },
+      { scale: 0.93, duration: 0.07, ease: "power2.in" },
+      1.84,
+    );
+    tl.fromTo(
+      "#s1-cursor",
+      { scale: 0.82 },
+      { scale: 1, duration: 0.1, ease: "back.out(2)", immediateRender: false },
+      1.91,
+    );
+    tl.fromTo(
+      "#s1-auto-btn",
+      { scale: 0.93 },
+      { scale: 1, duration: 0.12, ease: "back.out(2)", immediateRender: false },
+      1.91,
+    );
+
+    // Command snaps cleanly into the real wasmshake CLI invocation (2.02s - 2.42s)
+    tl.fromTo(
+      "#s1-cmd-before",
+      { opacity: 1 },
+      { opacity: 0, duration: 0.12, ease: "power2.out" },
+      2.02,
+    );
+    tl.fromTo(
+      "#s1-cmd-after",
+      { opacity: 1, clipPath: "inset(0 100% 0 0)" },
+      { opacity: 1, clipPath: "inset(0 0% 0 0)", duration: 0.38, ease: "power3.out", immediateRender: false },
+      2.05,
+    );
+
+    // Cursor glides cleanly away after clicking
+    tl.fromTo(
+      "#s1-cursor",
+      { x: 1620, y: 278, opacity: 1 },
+      { x: 1960, y: 520, opacity: 0, duration: 0.42, ease: "power2.in", immediateRender: false },
+      2.18,
+    );
+
+    // Hero move: 17.54 MiB red bar physically collapses below the 1,024 KiB wall (2.50s - 3.18s)
+    tl.fromTo(
+      "#s1-bar-label-fail",
+      { opacity: 1 },
+      { opacity: 0, duration: 0.18, ease: "power2.out" },
+      2.5,
+    );
+    tl.fromTo(
+      "#s1-bar-red",
+      { scaleX: 1, opacity: 1 },
+      { scaleX: 0.15, opacity: 0, duration: 0.68, ease: "expo.inOut" },
+      2.5,
+    );
+    tl.fromTo(
+      "#s1-bar-green",
+      { scaleX: 1, opacity: 0 },
+      { scaleX: 0.15, opacity: 1, duration: 0.68, ease: "expo.inOut" },
+      2.5,
+    );
+
+    // DEPLOYED status + green readout + 3 telemetry tiles land cleanly (2.78s - 3.45s)
+    tl.fromTo(
+      "#s1-status-fail",
+      { opacity: 1, y: 0 },
+      { opacity: 0, y: -12, duration: 0.16, ease: "power2.in" },
+      2.76,
+    );
+    tl.fromTo(
+      "#s1-status-pass",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.26, ease: "power4.out" },
+      2.88,
+    );
+    tl.fromTo(
+      "#s1-bar-label-pass",
+      { opacity: 0, x: -24 },
+      { opacity: 1, x: 0, duration: 0.26, ease: "power4.out" },
+      2.96,
+    );
+    tl.fromTo(
+      "#s1-tile-1",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.26, ease: "power3.out" },
+      3.06,
+    );
+    tl.fromTo(
+      "#s1-tile-2",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.26, ease: "power3.out" },
+      3.18,
+    );
+    tl.fromTo(
+      "#s1-tile-3",
+      { opacity: 0, y: 14 },
+      { opacity: 1, y: 0, duration: 0.26, ease: "power3.out" },
+      3.3,
+    );
+
+    // Gentle camera settle before handoff to s2
+    tl.fromTo(
+      "#s1-window",
+      { scale: 1.008 },
+      { scale: 1, duration: 0.5, ease: "power2.out", immediateRender: false },
+      3.6,
+    );
+
+    window.__timelines["s1_wall"] = tl;
+    tl.seek(0);
+  </script>
+</template>

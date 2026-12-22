@@ -1,0 +1,354 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #f8fafc;
+    }
+    .s2-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s2-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(10, 11, 20, 0.38);
+    }
+    .s2-stage {
+      position: absolute;
+      inset: 0;
+      padding: 72px 96px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .s2-header {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .s2-title {
+      font-family: "Outfit", sans-serif;
+      font-size: 46px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+    }
+    .s2-legend {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+    }
+    .s2-leg-before {
+      color: #cbd5e1;
+    }
+    .s2-leg-after {
+      color: #86efac;
+    }
+    .s2-board {
+      flex: 1;
+      background: #0c0d14;
+      border: 2px solid #2b2e46;
+      border-radius: 24px;
+      box-shadow: 0 28px 64px rgba(4, 5, 12, 0.62);
+      padding: 20px 38px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .s2-row {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1.5px solid #1d2034;
+    }
+    .s2-row:last-child {
+      border-bottom: none;
+    }
+    .s2-row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 24px;
+    }
+    .s2-pkg {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 31px;
+      font-weight: 700;
+      color: #f8fafc;
+      white-space: nowrap;
+    }
+    .s2-pkg-tag {
+      color: #c9a7f5;
+      font-weight: 500;
+    }
+    .s2-metrics {
+      display: flex;
+      align-items: baseline;
+      gap: 20px;
+      white-space: nowrap;
+      opacity: 0.38;
+    }
+    .s2-size {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 31px;
+      font-weight: 700;
+      color: #86efac;
+    }
+    .s2-note {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 500;
+      color: #cbd5e1;
+    }
+    .s2-track {
+      position: relative;
+      height: 28px;
+      width: 100%;
+      background: #171a2b;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .s2-ghost {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: #333856;
+      border-radius: 8px;
+    }
+    .s2-fill-start {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: #c9a7f5;
+      border-radius: 8px;
+      transform-origin: left center;
+    }
+    .s2-fill-end {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      background: #86efac;
+      border-radius: 8px;
+      transform-origin: left center;
+      opacity: 0;
+    }
+    .s2-footer {
+      height: 100px;
+      background: #0f1620;
+      border: 2px solid #86efac;
+      border-radius: 20px;
+      padding: 0 36px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+      opacity: 0;
+    }
+    .s2-footer-left {
+      font-family: "Outfit", sans-serif;
+      font-size: 37px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      color: #ffffff;
+    }
+    .s2-footer-accent {
+      color: #86efac;
+    }
+    .s2-footer-badge {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 30px;
+      font-weight: 700;
+      color: #091b11;
+      background: #86efac;
+      padding: 10px 26px;
+      border-radius: 12px;
+      white-space: nowrap;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s2_bignames" data-width="1920" data-height="1080">
+    <img class="s2-bg" src="assets/img/hero-sky-dark.jpg" alt="" data-layout-ignore />
+    <div class="s2-scrim" data-layout-ignore></div>
+
+    <div class="s2-stage" data-beat="bignames-cascade">
+      <div id="s2-header" class="s2-header">
+        <div class="s2-title">Big-Name Collapse Cascade</div>
+        <div class="s2-legend">
+          <span class="s2-leg-before">RAW BINARY</span>
+          <span class="s2-leg-after">→ SHAKEN OUTPUT</span>
+        </div>
+      </div>
+
+      <div id="s2-board" class="s2-board">
+        <!-- Row 1: @biomejs/wasm-web -->
+        <div id="s2-row-1" class="s2-row">
+          <div class="s2-row-top">
+            <div class="s2-pkg">@biomejs/wasm-web</div>
+            <div class="s2-metrics">
+              <span class="s2-size">63.47 MiB → 1.29 MiB</span>
+              <span class="s2-note">414.9 KiB gz · 31× compile</span>
+            </div>
+          </div>
+          <div class="s2-track">
+            <div class="s2-ghost" style="width: 100%" data-layout-ignore></div>
+            <div id="s2-b1-a" class="s2-fill-start" style="width: 100%" data-layout-ignore></div>
+            <div id="s2-b1-b" class="s2-fill-end" style="width: 100%" data-layout-ignore></div>
+          </div>
+        </div>
+
+        <!-- Row 2: @duckdb/duckdb-wasm (Wasm EH) -->
+        <div id="s2-row-2" class="s2-row">
+          <div class="s2-row-top">
+            <div class="s2-pkg">
+              @duckdb/duckdb-wasm <span class="s2-pkg-tag">(Wasm EH)</span>
+            </div>
+            <div class="s2-metrics">
+              <span class="s2-size">34.25 MiB → 6.21 MiB</span>
+              <span class="s2-note">62,515 → 5,432 funcs · 12.8×</span>
+            </div>
+          </div>
+          <div class="s2-track">
+            <div class="s2-ghost" style="width: 72%" data-layout-ignore></div>
+            <div id="s2-b2-a" class="s2-fill-start" style="width: 72%" data-layout-ignore></div>
+            <div id="s2-b2-b" class="s2-fill-end" style="width: 72%" data-layout-ignore></div>
+          </div>
+        </div>
+
+        <!-- Row 3: @ffmpeg/core -->
+        <div id="s2-row-3" class="s2-row">
+          <div class="s2-row-top">
+            <div class="s2-pkg">@ffmpeg/core</div>
+            <div class="s2-metrics">
+              <span class="s2-size">30.64 MiB → 443.5 KiB gz</span>
+              <span class="s2-note">-95.6% · CF Free Tier</span>
+            </div>
+          </div>
+          <div class="s2-track">
+            <div class="s2-ghost" style="width: 64%" data-layout-ignore></div>
+            <div id="s2-b3-a" class="s2-fill-start" style="width: 64%" data-layout-ignore></div>
+            <div id="s2-b3-b" class="s2-fill-end" style="width: 64%" data-layout-ignore></div>
+          </div>
+        </div>
+
+        <!-- Row 4: onnxruntime-web -->
+        <div id="s2-row-4" class="s2-row">
+          <div class="s2-row-top">
+            <div class="s2-pkg">onnxruntime-web</div>
+            <div class="s2-metrics">
+              <span class="s2-size">14.16 MiB → 166.2 KiB</span>
+              <span class="s2-note">-98.85% · 13× startup</span>
+            </div>
+          </div>
+          <div class="s2-track">
+            <div class="s2-ghost" style="width: 44%" data-layout-ignore></div>
+            <div id="s2-b4-a" class="s2-fill-start" style="width: 44%" data-layout-ignore></div>
+            <div id="s2-b4-b" class="s2-fill-end" style="width: 44%" data-layout-ignore></div>
+          </div>
+        </div>
+
+        <!-- Row 5: tiktoken (cl100k_base) -->
+        <div id="s2-row-5" class="s2-row">
+          <div class="s2-row-top">
+            <div class="s2-pkg">
+              tiktoken <span class="s2-pkg-tag">(cl100k_base)</span>
+            </div>
+            <div class="s2-metrics">
+              <span class="s2-size">5.33 MiB → 631.9 KiB gz</span>
+              <span class="s2-note">CF Free Tier unlocked</span>
+            </div>
+          </div>
+          <div class="s2-track">
+            <div class="s2-ghost" style="width: 30%" data-layout-ignore></div>
+            <div id="s2-b5-a" class="s2-fill-start" style="width: 30%" data-layout-ignore></div>
+            <div id="s2-b5-b" class="s2-fill-end" style="width: 30%" data-layout-ignore></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="s2-footer" class="s2-footer">
+        <div class="s2-footer-left">
+          7 Big-Name Targets · 115.8 MiB → 14.4 MiB
+          <span class="s2-footer-accent">(-87.5%)</span>
+        </div>
+        <div class="s2-footer-badge">100% Unseen Parity</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Workbench enters cleanly at scene start with zero empty cut-frame flash
+    tl.fromTo(
+      "#s2-header",
+      { opacity: 0.75, y: -14 },
+      { opacity: 1, y: 0, duration: 0.28, ease: "power4.out" },
+      0.0,
+    );
+    tl.fromTo(
+      "#s2-board",
+      { opacity: 0.8, y: 22, scale: 0.985 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.32, ease: "power4.out" },
+      0.0,
+    );
+
+    const rows = [
+      { id: 1, t: 0.65, endScale: 0.045 },
+      { id: 2, t: 1.35, endScale: 0.18 },
+      { id: 3, t: 2.05, endScale: 0.05 },
+      { id: 4, t: 2.75, endScale: 0.038 },
+      { id: 5, t: 3.45, endScale: 0.24 },
+    ];
+
+    // Sequential real collapse cascade — one clear beat per binary
+    rows.forEach((r) => {
+      tl.fromTo(
+        `#s2-b${r.id}-a`,
+        { scaleX: 1, opacity: 1 },
+        { scaleX: r.endScale, opacity: 0, duration: 0.56, ease: "expo.inOut" },
+        r.t,
+      );
+      tl.fromTo(
+        `#s2-b${r.id}-b`,
+        { scaleX: 1, opacity: 0 },
+        { scaleX: r.endScale, opacity: 1, duration: 0.56, ease: "expo.inOut" },
+        r.t,
+      );
+      tl.fromTo(
+        `#s2-row-${r.id} .s2-metrics`,
+        { opacity: 0.38, y: 6 },
+        { opacity: 1, y: 0, duration: 0.32, ease: "power4.out" },
+        r.t + 0.18,
+      );
+    });
+
+    // Aggregate bottom callout lands at 4.50s and holds crisply to 7.5s
+    tl.fromTo(
+      "#s2-footer",
+      { opacity: 0, y: 18, scale: 0.98 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.38, ease: "power4.out" },
+      4.5,
+    );
+
+    window.__timelines["s2_bignames"] = tl;
+    tl.seek(0);
+  </script>
+</template>

@@ -1,0 +1,185 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #ffffff;
+    }
+    .s5-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s5-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(10, 11, 20, 0.36);
+    }
+    .s5-stage {
+      position: absolute;
+      inset: 0;
+      padding: 72px 96px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .s5-card {
+      width: 1500px;
+      background: rgba(12, 13, 20, 0.88);
+      border: 2px solid #353855;
+      border-radius: 34px;
+      box-shadow: 0 32px 76px rgba(4, 5, 12, 0.68);
+      padding: 72px 76px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 40px;
+    }
+    .s5-lockup {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 44px;
+    }
+    .s5-mascot-wrap {
+      width: 224px;
+      height: 224px;
+      border-radius: 40px;
+      border: 4px solid #c9a7f5;
+      overflow: hidden;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+      flex-shrink: 0;
+      background: #fff7eb;
+    }
+    .s5-mascot-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s5-wordmark {
+      font-family: "Outfit", sans-serif;
+      font-size: 118px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      line-height: 1;
+    }
+    .s5-subline {
+      font-family: "Outfit", sans-serif;
+      font-size: 36px;
+      font-weight: 700;
+      color: #e9d8fd;
+      text-align: center;
+      letter-spacing: -0.01em;
+    }
+    .s5-cta-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+    }
+    .s5-cta-url {
+      background: #c9a7f5;
+      color: #0c0d14;
+      border: 2.5px solid #e9d8fd;
+      border-radius: 18px;
+      padding: 20px 42px;
+      font-family: "Outfit", sans-serif;
+      font-size: 34px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+    }
+    .s5-cta-cmd {
+      background: #141726;
+      color: #86efac;
+      border: 2.5px solid #86efac;
+      border-radius: 18px;
+      padding: 20px 42px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      font-weight: 700;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s5_end" data-width="1920" data-height="1080">
+    <img class="s5-bg" src="assets/img/hero-sky-dark.jpg" alt="" data-layout-ignore />
+    <div class="s5-scrim" data-layout-ignore></div>
+
+    <div class="s5-stage" data-beat="end-card" data-hold>
+      <div id="s5-card" class="s5-card">
+        <div class="s5-lockup">
+          <div id="s5-mascot" class="s5-mascot-wrap">
+            <img
+              class="s5-mascot-img"
+              src="assets/img/wasmshake-taro-logo.jpg"
+              alt="WasmShake Boba Taro mascot"
+            />
+          </div>
+          <div id="s5-wordmark" class="s5-wordmark" data-var-text="brand">WasmShake</div>
+        </div>
+
+        <div id="s5-subline" class="s5-subline">
+          Pure Odin · Zero External Deps · Lean 4 Verified (36 Theorems)
+        </div>
+
+        <div id="s5-cta-row" class="s5-cta-row">
+          <div class="s5-cta-url" data-var-text="ctaUrl">wasmshake.sudokw.com</div>
+          <div class="s5-cta-cmd" data-var-text="ctaCmd">$ npx wasmshake auto</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Card frame enters briskly with zero empty cut-frame flash
+    tl.fromTo(
+      "#s5-card",
+      { opacity: 0.8, scale: 0.97, y: 16 },
+      { opacity: 1, scale: 1, y: 0, duration: 0.3, ease: "power4.out" },
+      0.0,
+    );
+
+    // Boba Taro Mascot springs into center
+    tl.fromTo(
+      "#s5-mascot",
+      { opacity: 0, scale: 0.45, y: 42 },
+      { opacity: 1, scale: 1, y: 0, duration: 0.52, ease: "back.out(1.45)" },
+      0.14,
+    );
+
+    // WasmShake wordmark wipes in crisply beside mascot
+    tl.fromTo(
+      "#s5-wordmark",
+      { opacity: 1, clipPath: "inset(0 100% 0 0)" },
+      { opacity: 1, clipPath: "inset(0 0% 0 0)", duration: 0.44, ease: "power3.out" },
+      0.42,
+    );
+
+    // Verification subline lands
+    tl.fromTo(
+      "#s5-subline",
+      { opacity: 0, y: 18 },
+      { opacity: 1, y: 0, duration: 0.36, ease: "power3.out" },
+      0.86,
+    );
+
+    // CTA pills land at 1.22s (global 27.22s) and hold rock-solid for 2.38s until 30.0s
+    tl.fromTo(
+      "#s5-cta-row",
+      { opacity: 0, y: 20, scale: 0.95 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.4, ease: "power4.out" },
+      1.22,
+    );
+
+    window.__timelines["s5_end"] = tl;
+    tl.seek(0);
+  </script>
+</template>

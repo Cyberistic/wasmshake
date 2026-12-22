@@ -1,0 +1,310 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      font-family: "Outfit", sans-serif;
+      color: #121212;
+    }
+    .s4-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .s4-stage {
+      position: absolute;
+      inset: 0;
+      padding: 72px 96px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 28px;
+    }
+    .s4-header {
+      height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .s4-title {
+      font-family: "Outfit", sans-serif;
+      font-size: 46px;
+      font-weight: 900;
+      letter-spacing: -0.03em;
+      color: #121212;
+    }
+    .s4-live-badge {
+      background: #ffe169;
+      color: #121212;
+      border: 3px solid #121212;
+      box-shadow: 6px 6px 0 #121212;
+      border-radius: 14px;
+      padding: 10px 24px;
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .s4-main {
+      flex: 1;
+      display: flex;
+      gap: 34px;
+      align-items: stretch;
+    }
+    .s4-browser {
+      width: 1136px;
+      background: #fff7eb;
+      border: 3.5px solid #121212;
+      border-radius: 24px;
+      box-shadow: 10px 10px 0 #121212;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .s4-browser-bar {
+      height: 78px;
+      background: #fff7eb;
+      border-bottom: 3px solid #121212;
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .s4-tabs {
+      display: flex;
+      gap: 14px;
+    }
+    .s4-tab {
+      font-family: "Outfit", sans-serif;
+      font-size: 29px;
+      font-weight: 800;
+      color: #121212;
+      padding: 6px 20px;
+      border: 2.5px solid #121212;
+      border-radius: 12px;
+      background: #fff7eb;
+    }
+    .s4-url {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 29px;
+      font-weight: 700;
+      color: #121212;
+    }
+    .s4-viewport {
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+      background: #fff7eb;
+    }
+    .s4-shot {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      object-position: center;
+      background: #fff7eb;
+      display: block;
+    }
+    .s4-rail {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+    .s4-card {
+      flex: 1;
+      border: 3px solid #121212;
+      border-radius: 20px;
+      box-shadow: 7px 7px 0 #121212;
+      padding: 18px 26px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 6px;
+    }
+    .s4-card-val {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 32px;
+      font-weight: 700;
+      color: #121212;
+      line-height: 1.15;
+    }
+    .s4-card-sub {
+      font-family: "Outfit", sans-serif;
+      font-size: 29px;
+      font-weight: 800;
+      color: #121212;
+      line-height: 1.2;
+    }
+    .s4-cursor {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 80px;
+      height: 80px;
+      z-index: 40;
+      pointer-events: none;
+      opacity: 0;
+    }
+  </style>
+
+  <div id="root" data-composition-id="s4_edge" data-width="1920" data-height="1080">
+    <img class="s4-bg" src="assets/img/hero-sky-light.jpg" alt="" data-layout-ignore />
+
+    <div class="s4-stage" data-beat="sunlit-edge-payoff">
+      <div id="s4-header" class="s4-header">
+        <div class="s4-title">Edge Image + Zero-React Effect UI</div>
+        <div class="s4-live-badge">770.8 KiB WORKERS</div>
+      </div>
+
+      <div class="s4-main">
+        <!-- Real Captured Live Product UI Viewport -->
+        <div id="s4-browser" class="s4-browser">
+          <div class="s4-browser-bar">
+            <div class="s4-tabs">
+              <div id="s4-tab-effect" class="s4-tab" style="background: #d8b4fe">Effect UI</div>
+              <div id="s4-tab-masonry" class="s4-tab">TanStack Grid</div>
+            </div>
+            <div class="s4-url">wasmshake.sudokw.com</div>
+          </div>
+
+          <div class="s4-viewport" data-layout-allow-overflow>
+            <img
+              id="s4-shot-effect"
+              class="s4-shot"
+              src="assets/img/effect_ui_live.png"
+              alt="WasmShake live Effect UI"
+            />
+            <img
+              id="s4-shot-masonry"
+              class="s4-shot"
+              src="assets/img/masonry_live_tanstack.png"
+              alt="WasmShake live Edge Image masonry"
+              data-layout-allow-overlap
+            />
+          </div>
+        </div>
+
+        <!-- Verified Metric Cards -->
+        <div class="s4-rail">
+          <div id="s4-c1" class="s4-card" style="background: #a8e6a3">
+            <div class="s4-card-val">7.18 MB → 770.8 KiB</div>
+            <div class="s4-card-sub">5 codecs + 4.7 KiB Odin DCT</div>
+          </div>
+          <div id="s4-c2" class="s4-card" style="background: #ffe169">
+            <div class="s4-card-val">43.3 ms · 12 MP + TH</div>
+            <div class="s4-card-sub">Odin SIMD128 ThumbHash</div>
+          </div>
+          <div id="s4-c3" class="s4-card" style="background: #d8b4fe">
+            <div class="s4-card-val">0 KB React · effect</div>
+            <div class="s4-card-sub">effect@4.2.1 · Elm UI</div>
+          </div>
+          <div id="s4-c4" class="s4-card" style="background: #fff7eb">
+            <div class="s4-card-val">12/12 CF-CDN HIT</div>
+            <div class="s4-card-sub">110 ms global edge batch</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <svg
+      id="s4-cursor"
+      class="s4-cursor"
+      viewBox="0 0 64 64"
+      fill="none"
+      data-layout-ignore
+    >
+      <path
+        d="M12 6L54 34L34 38L24 56L12 6Z"
+        fill="#FFFFFF"
+        stroke="#121212"
+        stroke-width="4.5"
+        stroke-linejoin="round"
+      />
+    </svg>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Sunlit world entrance with zero empty cut-frame flash
+    tl.fromTo(
+      "#s4-header",
+      { opacity: 0.78, y: -12 },
+      { opacity: 1, y: 0, duration: 0.28, ease: "power4.out" },
+      0.0,
+    );
+    tl.fromTo(
+      "#s4-browser",
+      { opacity: 0.85, y: 22, scale: 0.985 },
+      { opacity: 1, y: 0, scale: 1, duration: 0.36, ease: "power4.out" },
+      0.0,
+    );
+
+    // Right metric cards pop in cleanly staggered
+    ["#s4-c1", "#s4-c2", "#s4-c3", "#s4-c4"].forEach((sel, idx) => {
+      tl.fromTo(
+        sel,
+        { opacity: 0, y: 16 },
+        { opacity: 1, y: 0, duration: 0.34, ease: "power4.out" },
+        0.22 + idx * 0.2,
+      );
+    });
+
+    // Cursor sweeps in and clicks `TanStack Grid` tab at 2.54s (global 23.04s)
+    tl.fromTo(
+      "#s4-cursor",
+      { x: 1420, y: 1080, scale: 1, opacity: 1 },
+      { x: 400, y: 205, scale: 1, opacity: 1, duration: 0.48, ease: "power3.inOut", immediateRender: false },
+      2.05,
+    );
+    tl.fromTo(
+      "#s4-cursor",
+      { scale: 1 },
+      { scale: 0.82, duration: 0.07, ease: "power2.in", immediateRender: false },
+      2.54,
+    );
+    tl.fromTo(
+      "#s4-cursor",
+      { scale: 0.82 },
+      { scale: 1, duration: 0.1, ease: "back.out(2)", immediateRender: false },
+      2.61,
+    );
+
+    // Active tab highlight swaps + live TanStack masonry slides crisply over Effect UI
+    tl.to("#s4-tab-effect", { backgroundColor: "#fff7eb", duration: 0.15 }, 2.6);
+    tl.to("#s4-tab-masonry", { backgroundColor: "#a8e6a3", duration: 0.15 }, 2.6);
+    tl.fromTo(
+      "#s4-shot-effect",
+      { x: 0 },
+      { x: -1150, duration: 0.55, ease: "power3.inOut" },
+      2.62,
+    );
+    tl.fromTo(
+      "#s4-shot-masonry",
+      { x: 1150 },
+      { x: 0, duration: 0.55, ease: "power3.inOut" },
+      2.62,
+    );
+
+    // Cursor glides cleanly out of frame
+    tl.fromTo(
+      "#s4-cursor",
+      { x: 400, y: 205, opacity: 1 },
+      { x: -120, y: 420, opacity: 0, duration: 0.4, ease: "power2.in", immediateRender: false },
+      2.78,
+    );
+
+    window.__timelines["s4_edge"] = tl;
+    tl.seek(0);
+  </script>
+</template>

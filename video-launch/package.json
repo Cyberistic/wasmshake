@@ -1,0 +1,11 @@
+{
+  "name": "video-launch",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes hyperframes@0.10.60 preview",
+    "check": "npx --yes hyperframes@0.10.60 check",
+    "render": "npx --yes hyperframes@0.10.60 render",
+    "share": "npx --yes hyperframes@0.10.60 share"
+  }
+}

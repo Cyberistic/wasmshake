@@ -1,0 +1,468 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background-color: #fff7eb;
+      background-image: radial-gradient(rgba(18, 18, 18, 0.14) 1.5px, transparent 1.5px);
+      background-size: 28px 28px;
+      color: #121212;
+      font-family: "Outfit", sans-serif;
+    }
+
+    .r3-stage {
+      position: absolute;
+      inset: 0;
+      padding: 82px 144px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 22px;
+    }
+
+    .r3-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 66px;
+    }
+
+    .r3-headline {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 38px;
+      letter-spacing: -0.02em;
+      color: #121212;
+    }
+
+    .r3-top-pill {
+      background: #a8e6a3;
+      border: 3px solid #121212;
+      box-shadow: 5px 5px 0 #121212;
+      border-radius: 12px;
+      padding: 8px 20px;
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      white-space: nowrap;
+    }
+
+    .r3-main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 600px 1fr;
+      gap: 34px;
+      min-height: 0;
+    }
+
+    .r3-left {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-height: 0;
+    }
+
+    .r3-frame {
+      position: relative;
+      background: #ffffff;
+      border: 3px solid #121212;
+      box-shadow: 7px 7px 0 #121212;
+      border-radius: 16px;
+      overflow: hidden;
+    }
+
+    .r3-frame-hero {
+      height: 446px;
+    }
+
+    .r3-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .r3-img-tree {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 22%;
+      display: block;
+    }
+
+    .r3-mosaic-mask {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      transform-origin: right center;
+    }
+
+    .r3-mosaic-grid {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      grid-template-rows: repeat(4, 1fr);
+    }
+
+    .r3-wiper {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 12px;
+      background: #ffe169;
+      border-left: 3px solid #121212;
+      border-right: 3px solid #121212;
+    }
+
+    .r3-img-tag {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      background: #ffe169;
+      border: 3px solid #121212;
+      box-shadow: 4px 4px 0 #121212;
+      border-radius: 10px;
+      padding: 6px 14px;
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      z-index: 4;
+    }
+
+    .r3-subgrid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 204px 1fr;
+      gap: 20px;
+      min-height: 0;
+    }
+
+    .r3-mini-proof {
+      background: #c9a7f5;
+      border: 3px solid #121212;
+      box-shadow: 7px 7px 0 #121212;
+      border-radius: 16px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+    }
+
+    .r3-mini-big {
+      font-family: "Archivo Black", sans-serif;
+      font-weight: 400;
+      font-size: 46px;
+      letter-spacing: -0.02em;
+      color: #121212;
+      line-height: 1;
+    }
+
+    .r3-mini-line {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      line-height: 1.2;
+    }
+
+    .r3-right {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .r3-bench-card {
+      flex: 1;
+      background: #ffffff;
+      border: 3px solid #121212;
+      box-shadow: 7px 7px 0 #121212;
+      border-radius: 16px;
+      padding: 18px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .r3-bench-title {
+      font-family: "Outfit", sans-serif;
+      font-weight: 900;
+      font-size: 30px;
+      color: #121212;
+      line-height: 1.1;
+    }
+
+    .r3-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    .r3-track {
+      flex: 1;
+      height: 32px;
+      background: #fff7eb;
+      border: 2.5px solid #121212;
+      border-radius: 8px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .r3-bar {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform-origin: left center;
+    }
+
+    .r3-bar-coral {
+      background: #ff8fab;
+    }
+
+    .r3-bar-matcha {
+      background: #a8e6a3;
+    }
+
+    .r3-bar-butter {
+      background: #ffe169;
+    }
+
+    .r3-val {
+      width: 245px;
+      text-align: right;
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 29px;
+      color: #121212;
+      white-space: nowrap;
+      display: flex;
+      justify-content: flex-end;
+    }
+
+    .r3-val-win {
+      display: inline-block;
+      background: #a8e6a3;
+      border: 2.5px solid #121212;
+      border-radius: 8px;
+      padding: 1px 12px;
+      line-height: 1.15;
+    }
+
+    .r3-val-butter {
+      background: #ffe169;
+    }
+
+    .r3-bench-sub {
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      line-height: 1.15;
+    }
+
+    .r3-badges {
+      height: 74px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .r3-badge {
+      border: 3px solid #121212;
+      box-shadow: 5px 5px 0 #121212;
+      border-radius: 12px;
+      padding: 12px 18px;
+      font-family: "JetBrains Mono", monospace;
+      font-weight: 700;
+      font-size: 28px;
+      color: #121212;
+      white-space: nowrap;
+    }
+
+    .r3-badge-matcha {
+      background: #a8e6a3;
+    }
+
+    .r3-badge-butter {
+      background: #ffe169;
+    }
+
+    .r3-badge-taro {
+      background: #c9a7f5;
+    }
+  </style>
+
+  <div id="root" data-composition-id="r3_edge_speed" data-width="1920" data-height="1080">
+    <div id="r3-wrap" class="clip r3-stage" data-start="0" data-duration="6">
+      <div class="r3-topbar">
+        <h1 class="r3-headline">12 MP EDGE IMAGE · ODIN SIMD128</h1>
+        <div class="r3-top-pill">4.7× FASTER · 110 ms BATCH</div>
+      </div>
+
+      <div class="r3-main">
+        <!-- Left Artwork + ThumbHash Blur-Up Wipe -->
+        <div class="r3-left">
+          <div id="r3-hero-frame" class="r3-frame r3-frame-hero">
+            <img class="r3-img" src="assets/img/04-shiba-vending.jpg" alt="Shiba vending illustration" />
+            <div id="r3-mosaic-1" class="r3-mosaic-mask" data-layout-ignore>
+              <div class="r3-mosaic-grid">
+                <div style="background:#fff7eb"></div><div style="background:#ffe7a8"></div><div style="background:#fff3d6"></div><div style="background:#f8c4d8"></div><div style="background:#f4b0cb"></div><div style="background:#c9a7f5"></div>
+                <div style="background:#fff7eb"></div><div style="background:#ffe169"></div><div style="background:#f8c8dc"></div><div style="background:#a8e6a3"></div><div style="background:#f4a8c4"></div><div style="background:#b995eb"></div>
+                <div style="background:#f5e9d3"></div><div style="background:#eab06d"></div><div style="background:#e59d52"></div><div style="background:#f8c4d8"></div><div style="background:#f0a1bf"></div><div style="background:#c39ee8"></div>
+                <div style="background:#a8e6a3"></div><div style="background:#e6a35c"></div><div style="background:#d9c8f0"></div><div style="background:#f6bdd2"></div><div style="background:#eb9cb8"></div><div style="background:#fff7eb"></div>
+              </div>
+            </div>
+            <div id="r3-wiper-1" class="r3-wiper" data-layout-ignore></div>
+            <div class="r3-img-tag" data-layout-allow-overlap>THUMBHASH → WEBP</div>
+          </div>
+
+          <div class="r3-subgrid">
+            <div id="r3-tree-frame" class="r3-frame">
+              <img class="r3-img-tree" src="assets/img/02-gem-tree-shake.jpg" alt="Tree shaking gems" />
+              <div id="r3-mosaic-2" class="r3-mosaic-mask" data-layout-ignore>
+                <div class="r3-mosaic-grid">
+                  <div style="background:#fff7eb"></div><div style="background:#a8e6a3"></div><div style="background:#9ad894"></div><div style="background:#a8e6a3"></div><div style="background:#ffe169"></div><div style="background:#fff7eb"></div>
+                  <div style="background:#a8e6a3"></div><div style="background:#ffe169"></div><div style="background:#ff8fab"></div><div style="background:#a8e6a3"></div><div style="background:#ff8fab"></div><div style="background:#a8e6a3"></div>
+                  <div style="background:#c9a7f5"></div><div style="background:#c9a7f5"></div><div style="background:#ff8fab"></div><div style="background:#c9a7f5"></div><div style="background:#ffe169"></div><div style="background:#fff7eb"></div>
+                  <div style="background:#c9a7f5"></div><div style="background:#c9a7f5"></div><div style="background:#ff8fab"></div><div style="background:#ffe169"></div><div style="background:#ff8fab"></div><div style="background:#ffe169"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="r3-mini-proof" class="r3-mini-proof">
+              <div class="r3-mini-big">4.7×</div>
+              <div class="r3-mini-line">4.7 KiB Odin DCT</div>
+              <div class="r3-mini-line">12/12 CF HIT</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Kinetic Stopwatch Bars -->
+        <div class="r3-right">
+          <div id="r3-card-1" class="r3-bench-card">
+            <div class="r3-bench-title">12 MP JPEG → 800w WebP + ThumbHash</div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b1-old" class="r3-bar r3-bar-coral"></div></div>
+              <div class="r3-val">203 ms</div>
+            </div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b1-new" class="r3-bar r3-bar-matcha"></div></div>
+              <div class="r3-val"><span class="r3-val-win">43.3 ms</span></div>
+            </div>
+            <div class="r3-bench-sub">4.7 KiB pure-Odin SIMD128 DCT</div>
+          </div>
+
+          <div id="r3-card-2" class="r3-bench-card" data-beat>
+            <div class="r3-bench-title">12-Image Cloudflare CDN Batch</div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b2-old" class="r3-bar r3-bar-coral"></div></div>
+              <div class="r3-val">1,730 ms</div>
+            </div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b2-new" class="r3-bar r3-bar-matcha"></div></div>
+              <div class="r3-val"><span class="r3-val-win">110 ms</span></div>
+            </div>
+            <div class="r3-bench-sub">12/12 cf-cache-status: HIT</div>
+          </div>
+
+          <div id="r3-card-3" class="r3-bench-card">
+            <div class="r3-bench-title">5 Codecs + Odin DCT Bundle</div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b3-old" class="r3-bar r3-bar-coral"></div></div>
+              <div class="r3-val">7.18 MB</div>
+            </div>
+            <div class="r3-bar-row">
+              <div class="r3-track"><div id="r3-b3-new" class="r3-bar r3-bar-butter"></div></div>
+              <div class="r3-val"><span class="r3-val-win r3-val-butter">770.8 KiB gz</span></div>
+            </div>
+            <div class="r3-bench-sub">Free Tier &lt; 1 MiB</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="r3-badges" class="r3-badges">
+        <div id="r3-bg-1" class="r3-badge r3-badge-matcha">@wasmshake/image-tanstack</div>
+        <div id="r3-bg-2" class="r3-badge r3-badge-butter">@wasmshake/image-effect/ui (0 KB React)</div>
+        <div id="r3-bg-3" class="r3-badge r3-badge-taro">WebGPU WGSL Lifter</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+
+    // Initial states via immediate gsap.set outside the paused timeline
+    gsap.set("#r3-mosaic-1", { scaleX: 1 });
+    gsap.set("#r3-mosaic-2", { scaleX: 1 });
+    gsap.set("#r3-wiper-1", { x: 0, opacity: 1 });
+
+    gsap.set("#r3-card-1", { opacity: 0, x: 30 });
+    gsap.set("#r3-card-2", { opacity: 0, x: 30 });
+    gsap.set("#r3-card-3", { opacity: 0, x: 30 });
+
+    gsap.set("#r3-b1-old", { scaleX: 0 });
+    gsap.set("#r3-b1-new", { scaleX: 0 });
+    gsap.set("#r3-b2-old", { scaleX: 0 });
+    gsap.set("#r3-b2-new", { scaleX: 0 });
+    gsap.set("#r3-b3-old", { scaleX: 0 });
+    gsap.set("#r3-b3-new", { scaleX: 0 });
+
+    gsap.set("#r3-bg-1", { opacity: 0, y: 18 });
+    gsap.set("#r3-bg-2", { opacity: 0, y: 18 });
+    gsap.set("#r3-bg-3", { opacity: 0, y: 18 });
+
+    // ThumbHash mosaic wipe across Shiba hero (0.35s -> 1.45s) & Tree (0.55s -> 1.45s)
+    tl.fromTo(
+      "#r3-mosaic-1",
+      { scaleX: 1 },
+      { scaleX: 0, duration: 1.1, ease: "power2.inOut" },
+      0.35
+    );
+    tl.fromTo(
+      "#r3-wiper-1",
+      { x: 0, opacity: 1 },
+      { x: 604, opacity: 0, duration: 1.12, ease: "power2.inOut" },
+      0.35
+    );
+    tl.fromTo(
+      "#r3-mosaic-2",
+      { scaleX: 1 },
+      { scaleX: 0, duration: 0.9, ease: "power2.inOut" },
+      0.55
+    );
+
+    // Card 1 snaps in + bars race
+    tl.fromTo("#r3-card-1", { opacity: 0, x: 30 }, { opacity: 1, x: 0, duration: 0.28, ease: "power4.out" }, 0.85);
+    tl.fromTo("#r3-b1-old", { scaleX: 0 }, { scaleX: 1, duration: 0.42, ease: "power2.out" }, 1.0);
+    tl.fromTo("#r3-b1-new", { scaleX: 0 }, { scaleX: 0.213, duration: 0.28, ease: "back.out(1.4)" }, 1.2);
+
+    // Card 2 snaps in + bars race
+    tl.fromTo("#r3-card-2", { opacity: 0, x: 30 }, { opacity: 1, x: 0, duration: 0.28, ease: "power4.out" }, 2.05);
+    tl.fromTo("#r3-b2-old", { scaleX: 0 }, { scaleX: 1, duration: 0.42, ease: "power2.out" }, 2.2);
+    tl.fromTo("#r3-b2-new", { scaleX: 0 }, { scaleX: 0.064, duration: 0.28, ease: "back.out(1.4)" }, 2.4);
+
+    // Card 3 snaps in + bars race
+    tl.fromTo("#r3-card-3", { opacity: 0, x: 30 }, { opacity: 1, x: 0, duration: 0.28, ease: "power4.out" }, 3.25);
+    tl.fromTo("#r3-b3-old", { scaleX: 0 }, { scaleX: 1, duration: 0.42, ease: "power2.out" }, 3.4);
+    tl.fromTo("#r3-b3-new", { scaleX: 0 }, { scaleX: 0.107, duration: 0.28, ease: "back.out(1.4)" }, 3.6);
+
+    // Bottom 3 badges pop in cleanly at 3.65s–3.91s (global 15.65s–15.91s) for >2.0s read time
+    tl.fromTo("#r3-bg-1", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.24, ease: "back.out(1.6)" }, 3.65);
+    tl.fromTo("#r3-bg-2", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.24, ease: "back.out(1.6)" }, 3.78);
+    tl.fromTo("#r3-bg-3", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.24, ease: "back.out(1.6)" }, 3.91);
+
+    tl.to({}, { duration: 0.1 }, 5.9);
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines["r3_edge_speed"] = tl;
+  </script>
+</template>

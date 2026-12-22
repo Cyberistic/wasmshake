@@ -16,7 +16,11 @@ apps/site/dist/
 apps/site/package-lock.json
 packages/*/package-lock.json
 video-launch/.hyperframes/
+video-launch/.media/
 video-launch/out/
+video-speedrun/.hyperframes/
+video-speedrun/.media/
+video-speedrun/out/
 .env
 .env.*
 .alchemy/

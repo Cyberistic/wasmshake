@@ -1,0 +1,292 @@
+<!doctype html>
+<html
+  lang="en"
+  data-composition-variables='[
+    {"id":"brand","type":"string","label":"Brand Name","default":"WasmShake"},
+    {"id":"ctaUrl","type":"string","label":"Website CTA","default":"wasmshake.sudokw.com"},
+    {"id":"ctaCmd","type":"string","label":"CLI Command","default":"$ npx wasmshake auto"},
+    {"id":"accentTaro","type":"color","label":"Taro Accent","default":"#C9A7F5"},
+    {"id":"accentMatcha","type":"color","label":"Matcha Accent","default":"#86EFAC"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      :root {
+        --ground: #0c0d14;
+        --ink: #f8fafc;
+        --accentTaro: #c9a7f5;
+        --accentMatcha: #86efac;
+        --font-display: "Outfit", sans-serif;
+        --font-mono: "JetBrains Mono", monospace;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="30"
+      data-width="1920"
+      data-height="1080"
+    >
+      <!-- Scene 1: The Cloudflare 1 MiB Deploy Wall Breaks (0.0s - 6.0s) -->
+      <div
+        id="s1_wall"
+        class="clip"
+        data-composition-id="s1_wall"
+        data-composition-src="compositions/s1_wall.html"
+        data-start="0"
+        data-duration="6"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 1"
+      ></div>
+
+      <!-- Scene 2: Big-Name Collapse Cascade (6.0s - 13.5s) -->
+      <div
+        id="s2_bignames"
+        class="clip"
+        data-composition-id="s2_bignames"
+        data-composition-src="compositions/s2_bignames.html"
+        data-start="6"
+        data-duration="7.5"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 2"
+      ></div>
+
+      <!-- Scene 3: WebGPU WGSL Compute Lifter (13.5s - 20.5s) -->
+      <div
+        id="s3_gpu"
+        class="clip"
+        data-composition-id="s3_gpu"
+        data-composition-src="compositions/s3_gpu.html"
+        data-start="13.5"
+        data-duration="7"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 3"
+      ></div>
+
+      <!-- Scene 4: Sunlit Cream World — 770.8 KiB Edge Image + Zero-React Effect UI (20.5s - 26.0s) -->
+      <div
+        id="s4_edge"
+        class="clip"
+        data-composition-id="s4_edge"
+        data-composition-src="compositions/s4_edge.html"
+        data-start="20.5"
+        data-duration="5.5"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 4"
+      ></div>
+
+      <!-- Scene 5: Claim + End Card (26.0s - 30.0s) -->
+      <div
+        id="s5_end"
+        class="clip"
+        data-composition-id="s5_end"
+        data-composition-src="compositions/s5_end.html"
+        data-start="26"
+        data-duration="4"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+        style="z-index: 5"
+      ></div>
+
+      <!-- Bundled Offline Tactile SFX (trimmed with data-duration & data-fade-out, unique IDs, no crossorigin) -->
+      <audio
+        id="sfx-s1-click"
+        class="clip"
+        src="assets/sfx/click.mp3"
+        data-start="1.84"
+        data-duration="0.35"
+        data-volume="0.85"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-s1-key"
+        class="clip"
+        src="assets/sfx/key.mp3"
+        data-start="2.04"
+        data-duration="0.35"
+        data-volume="0.72"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s1-impact"
+        class="clip"
+        src="assets/sfx/impact.mp3"
+        data-start="2.52"
+        data-duration="1.05"
+        data-volume="0.52"
+        data-fade-out="0.25"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-cut-s2"
+        class="clip"
+        src="assets/sfx/whoosh.mp3"
+        data-start="5.82"
+        data-media-start="2.15"
+        data-duration="0.85"
+        data-volume="0.48"
+        data-fade-out="0.2"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s2-pop-1"
+        class="clip"
+        src="assets/sfx/pop.mp3"
+        data-start="6.75"
+        data-duration="0.55"
+        data-volume="0.56"
+        data-fade-out="0.15"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-s2-pop-2"
+        class="clip"
+        src="assets/sfx/pop.mp3"
+        data-start="8.05"
+        data-duration="0.55"
+        data-volume="0.56"
+        data-fade-out="0.15"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-s2-pop-3"
+        class="clip"
+        src="assets/sfx/pop.mp3"
+        data-start="9.35"
+        data-duration="0.55"
+        data-volume="0.58"
+        data-fade-out="0.15"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-s2-summary"
+        class="clip"
+        src="assets/sfx/pop.mp3"
+        data-start="10.55"
+        data-duration="0.65"
+        data-volume="0.62"
+        data-fade-out="0.15"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-cut-s3"
+        class="clip"
+        src="assets/sfx/whoosh.mp3"
+        data-start="13.32"
+        data-media-start="2.15"
+        data-duration="0.85"
+        data-volume="0.48"
+        data-fade-out="0.2"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s3-sweep"
+        class="clip"
+        src="assets/sfx/whoosh.mp3"
+        data-start="14.65"
+        data-media-start="2.15"
+        data-duration="1.05"
+        data-volume="0.50"
+        data-fade-out="0.2"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s3-exact"
+        class="clip"
+        src="assets/sfx/pop.mp3"
+        data-start="16.45"
+        data-duration="0.6"
+        data-volume="0.62"
+        data-fade-out="0.15"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-cut-s4"
+        class="clip"
+        src="assets/sfx/whoosh.mp3"
+        data-start="20.32"
+        data-media-start="2.15"
+        data-duration="0.85"
+        data-volume="0.48"
+        data-fade-out="0.2"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s4-click"
+        class="clip"
+        src="assets/sfx/click.mp3"
+        data-start="23.04"
+        data-duration="0.35"
+        data-volume="0.85"
+        data-track-index="2"
+      ></audio>
+      <audio
+        id="sfx-cut-s5"
+        class="clip"
+        src="assets/sfx/whoosh.mp3"
+        data-start="25.82"
+        data-media-start="2.15"
+        data-duration="0.8"
+        data-volume="0.46"
+        data-fade-out="0.2"
+        data-track-index="3"
+      ></audio>
+      <audio
+        id="sfx-s5-impact"
+        class="clip"
+        src="assets/sfx/impact.mp3"
+        data-start="26.18"
+        data-duration="1.15"
+        data-volume="0.50"
+        data-fade-out="0.25"
+        data-track-index="2"
+      ></audio>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

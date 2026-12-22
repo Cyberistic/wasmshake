@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      :root {
+        --cream: #fff7eb;
+        --ink: #121212;
+        --matcha: #a8e6a3;
+        --butter: #ffe169;
+        --taro: #c9a7f5;
+        --coral: #ff8fab;
+        --white: #ffffff;
+        --font-display: "Archivo Black", "Outfit", sans-serif;
+        --font-ui: "Outfit", sans-serif;
+        --font-mono: "JetBrains Mono", monospace;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--cream);
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+      }
+      .scene-bg {
+        position: absolute;
+        inset: 0;
+        background-color: #fff7eb;
+        background-image: radial-gradient(rgba(18, 18, 18, 0.14) 1.5px, transparent 1.5px);
+        background-size: 28px 28px;
+        z-index: 0;
+      }
+      .scene-host {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        z-index: 1;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="22"
+      data-width="1920"
+      data-height="1080"
+    >
+      <div class="scene-bg" data-layout-ignore></div>
+
+      <!-- Scene 1: Side-by-Side 31.0x V8 Compile Stopwatch Race -->
+      <div
+        id="r1_race"
+        class="clip scene-host"
+        data-composition-id="r1_race"
+        data-composition-src="compositions/r1_race.html"
+        data-start="0"
+        data-duration="6"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- Scene 2: Real-World Monoliths Shrunk Live -->
+      <div
+        id="r2_gauntlet"
+        class="clip scene-host"
+        data-composition-id="r2_gauntlet"
+        data-composition-src="compositions/r2_gauntlet.html"
+        data-start="6"
+        data-duration="6"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- Scene 3: 12 MP Edge Image (4.7x) + 110 ms 12-Image CDN Batch -->
+      <div
+        id="r3_edge_speed"
+        class="clip scene-host"
+        data-composition-id="r3_edge_speed"
+        data-composition-src="compositions/r3_edge_speed.html"
+        data-start="12"
+        data-duration="6"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- Scene 4: Kinetic Boba Taro Stamp End Card -->
+      <div
+        id="r4_stamp"
+        class="clip scene-host"
+        data-composition-id="r4_stamp"
+        data-composition-src="compositions/r4_stamp.html"
+        data-start="18"
+        data-duration="4"
+        data-track-index="1"
+        data-track-kind="graphics"
+        data-width="1920"
+        data-height="1080"
+      ></div>
+
+      <!-- Audio Track 2: Cuts & Hero Impacts (non-overlapping) -->
+      <audio id="sfx-race-win" class="clip" src="assets/sfx/impact.mp3" data-start="0.88" data-duration="0.85" data-fade-out="0.18" data-volume="0.82" data-track-index="2"></audio>
+      <audio id="sfx-cut-2" class="clip" src="assets/sfx/whoosh.mp3" data-start="6.00" data-media-start="2.22" data-duration="0.60" data-fade-out="0.16" data-volume="0.52" data-track-index="2"></audio>
+      <audio id="sfx-gauntlet-stamp" class="clip" src="assets/sfx/impact.mp3" data-start="9.92" data-duration="0.90" data-fade-out="0.18" data-volume="0.84" data-track-index="2"></audio>
+      <audio id="sfx-cut-3" class="clip" src="assets/sfx/whoosh.mp3" data-start="12.00" data-media-start="2.22" data-duration="0.60" data-fade-out="0.16" data-volume="0.52" data-track-index="2"></audio>
+      <audio id="sfx-cut-4" class="clip" src="assets/sfx/whoosh.mp3" data-start="18.00" data-media-start="2.22" data-duration="0.45" data-fade-out="0.14" data-volume="0.50" data-track-index="2"></audio>
+      <audio id="sfx-logo-drop" class="clip" src="assets/sfx/impact.mp3" data-start="18.50" data-duration="0.90" data-fade-out="0.20" data-volume="0.85" data-track-index="2"></audio>
+
+      <!-- Audio Track 3: Tactile Ticks, Clicks & Pops (non-overlapping) -->
+      <audio id="sfx-race-start" class="clip" src="assets/sfx/click.mp3" data-start="0.42" data-duration="0.35" data-fade-out="0.10" data-volume="0.65" data-track-index="3"></audio>
+      <audio id="sfx-race-caption" class="clip" src="assets/sfx/key.mp3" data-start="2.63" data-duration="0.38" data-fade-out="0.10" data-volume="0.60" data-track-index="3"></audio>
+      <audio id="sfx-race-slow" class="clip" src="assets/sfx/pop.mp3" data-start="4.22" data-duration="0.45" data-fade-out="0.12" data-volume="0.65" data-track-index="3"></audio>
+      <audio id="sfx-row-1" class="clip" src="assets/sfx/key.mp3" data-start="6.55" data-duration="0.35" data-fade-out="0.10" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-row-2" class="clip" src="assets/sfx/click.mp3" data-start="7.03" data-duration="0.35" data-fade-out="0.10" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-row-3" class="clip" src="assets/sfx/pop.mp3" data-start="7.51" data-duration="0.40" data-fade-out="0.12" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-row-4" class="clip" src="assets/sfx/key.mp3" data-start="7.99" data-duration="0.35" data-fade-out="0.10" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-row-5" class="clip" src="assets/sfx/click.mp3" data-start="8.47" data-duration="0.35" data-fade-out="0.10" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-row-6" class="clip" src="assets/sfx/pop.mp3" data-start="8.95" data-duration="0.40" data-fade-out="0.12" data-volume="0.55" data-track-index="3"></audio>
+      <audio id="sfx-edge-1" class="clip" src="assets/sfx/pop.mp3" data-start="13.23" data-duration="0.42" data-fade-out="0.12" data-volume="0.65" data-track-index="3"></audio>
+      <audio id="sfx-edge-2" class="clip" src="assets/sfx/pop.mp3" data-start="14.43" data-duration="0.42" data-fade-out="0.12" data-volume="0.65" data-track-index="3"></audio>
+      <audio id="sfx-edge-3" class="clip" src="assets/sfx/click.mp3" data-start="15.63" data-duration="0.34" data-fade-out="0.10" data-volume="0.65" data-track-index="3"></audio>
+      <audio id="sfx-edge-badges" class="clip" src="assets/sfx/key.mp3" data-start="16.00" data-duration="0.36" data-fade-out="0.10" data-volume="0.58" data-track-index="3"></audio>
+      <audio id="sfx-pills-pop" class="clip" src="assets/sfx/pop.mp3" data-start="18.92" data-duration="0.42" data-fade-out="0.12" data-volume="0.68" data-track-index="3"></audio>
+      <audio id="sfx-cli-key" class="clip" src="assets/sfx/key.mp3" data-start="19.42" data-duration="0.36" data-fade-out="0.10" data-volume="0.65" data-track-index="3"></audio>
+    </div>
+    <script>
+      const mainTl = gsap.timeline({ paused: true });
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = mainTl;
+    </script>
+  </body>
+</html>
