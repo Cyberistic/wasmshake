@@ -21,6 +21,8 @@ export interface ImageMetaQueryParams {
   readonly width?: number | undefined;
   readonly quality?: number | undefined;
   readonly format?: ImageFormat | undefined;
+  /** Optional browser Fetch API cache mode (e.g. `"no-cache"` to probe Cloudflare Edge CDN directly). */
+  readonly fetchCache?: RequestCache | undefined;
 }
 
 /**
@@ -45,6 +47,7 @@ export function imageMetaQueryOptions(params: ImageMetaQueryParams) {
     queryFn: async ({ signal }) => {
       const res = await fetch(metaUrl, {
         signal,
+        ...(params.fetchCache !== undefined ? { cache: params.fetchCache } : {}),
         headers: { accept: "image/avif,image/webp,*/*" },
       });
       if (!res.ok) {

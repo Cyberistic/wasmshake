@@ -41,7 +41,7 @@ export class ImageDecodeError extends Data.TaggedError("ImageDecodeError")<{
 
 export type ImageError = ImageFetchError | ImageDecodeError;
 
-// --- Pure URL & Unpic/next-image responsive resolver ---
+// --- Pure URL & responsive resolver ---
 
 export interface EffectImageInput {
   readonly src: string;
@@ -354,11 +354,14 @@ export interface ImageTransformerShape {
   readonly cdnUrl: string;
   readonly fetchMeta: (
     src: string,
-    opts?: Omit<ImageUrlOptions, "meta" | "thumbhash">,
+    opts?: Omit<ImageUrlOptions, "meta" | "thumbhash"> & { readonly fetchCache?: RequestCache | undefined },
   ) => Effect.Effect<EdgeImageMeta, ImageError>;
   readonly prefetchBatch: (
     srcs: readonly string[],
-    opts?: Omit<ImageUrlOptions, "meta" | "thumbhash"> & { readonly concurrency?: number | undefined },
+    opts?: Omit<ImageUrlOptions, "meta" | "thumbhash"> & {
+      readonly concurrency?: number | undefined;
+      readonly fetchCache?: RequestCache | undefined;
+    },
   ) => Effect.Effect<readonly EdgeImageMeta[], ImageError>;
   readonly buildView: (input: EffectImageInput, model: ImageModel) => HostAgnosticImageView;
 }
@@ -381,13 +384,17 @@ export function makeImageTransformerLayer(config: ImageTransformerConfig = {}): 
 
   const fetchMeta: ImageTransformerShape["fetchMeta"] = (src, opts = {}) => {
     const metaUrl = buildEdgeMetaUrl(src, { ...opts, cdnUrl: opts.cdnUrl ?? cdnUrl });
+    const bypassMemo = opts.fetchCache === "no-cache" || opts.fetchCache === "reload";
     return Effect.tryPromise({
       try: (signal) => {
-        const existing = memo.get(metaUrl);
-        if (existing !== undefined) return existing;
+        if (!bypassMemo) {
+          const existing = memo.get(metaUrl);
+          if (existing !== undefined) return existing;
+        }
         const p = (async (): Promise<EdgeImageMeta> => {
           const res = await fetchFn(metaUrl, {
             signal,
+            ...(opts.fetchCache !== undefined ? { cache: opts.fetchCache } : {}),
             headers: { accept: "image/avif,image/webp,*/*" },
           });
           if (!res.ok) {

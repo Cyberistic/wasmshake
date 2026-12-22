@@ -24,10 +24,43 @@ import { WRITEUPS, type WriteupEntry } from "./data/writeups";
 
 const CLI_CMD = "npx wasmshake auto --wasm=app.wasm --run=workload.mjs";
 
+type FilmId = "studio" | "speedrun" | "monologue";
+
+const LAUNCH_FILMS: readonly {
+  readonly id: FilmId;
+  readonly label: string;
+  readonly duration: string;
+  readonly title: string;
+  readonly src: string;
+}[] = [
+  {
+    id: "studio",
+    label: "The 1 MiB Wall",
+    duration: "0:30",
+    title: "WasmShake — The 1 MiB Wall (Studio Tour & WebGPU Lifter)",
+    src: "/media/wasmshake_launch_studio.mp4",
+  },
+  {
+    id: "speedrun",
+    label: "Deadpan Speed-Run",
+    duration: "0:22",
+    title: "WasmShake — 31× Compile Race & 7-Monolith Speed-Run",
+    src: "/media/wasmshake_speedrun_bench.mp4",
+  },
+  {
+    id: "monologue",
+    label: "The Monolith",
+    duration: "0:50",
+    title: '"THEY SAID WASM SHAKING WASN\'T POSSIBLE" — Stop-Motion Short',
+    src: "/media/wasmshake_monologue.mp4",
+  },
+];
+
 export function App({ extraBenchmarks = [] }: { readonly extraBenchmarks?: readonly BenchmarkRow[] }) {
   const [dark, setDark] = useState(true);
   const [copiedCli, setCopiedCli] = useState(false);
   const [filmOpen, setFilmOpen] = useState(false);
+  const [activeFilm, setActiveFilm] = useState<FilmId>("studio");
   const [activeWriteup, setActiveWriteup] = useState<WriteupEntry | null>(null);
 
   useEffect(() => {
@@ -195,8 +228,8 @@ export function App({ extraBenchmarks = [] }: { readonly extraBenchmarks?: reado
               className="glass-pill inline-flex cursor-pointer items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-[var(--ink)] shadow-sm transition hover:-translate-y-0.5"
             >
               <Play className="h-4 w-4 fill-current" />
-              <span>Watch Film</span>
-              <span className="font-mono-code text-xs opacity-65">0:50</span>
+              <span>Watch Launch Film</span>
+              <span className="font-mono-code text-xs opacity-65">0:30</span>
             </button>
           </div>
 
@@ -467,38 +500,61 @@ export function App({ extraBenchmarks = [] }: { readonly extraBenchmarks?: reado
         </div>
       )}
 
-      {/* TIM BURTON FILM MODAL */}
-      {filmOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
-          onClick={() => setFilmOpen(false)}
-        >
+      {/* 3-FILM LAUNCH THEATER MODAL */}
+      {filmOpen && (() => {
+        const film = LAUNCH_FILMS.find((f) => f.id === activeFilm) ?? LAUNCH_FILMS[0]!;
+        return (
           <div
-            className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-white/15 bg-[#0b0b12] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+            onClick={() => setFilmOpen(false)}
           >
-            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-xs text-white/75">
-              <span className="font-mono-code font-semibold">
-                &ldquo;THEY SAID WASM SHAKING WASN&apos;T POSSIBLE&rdquo; — 0:50
-              </span>
-              <button
-                type="button"
-                onClick={() => setFilmOpen(false)}
-                className="cursor-pointer rounded-md p-1 hover:bg-white/10"
-              >
-                <X className="h-4 w-4" />
-              </button>
+            <div
+              data-testid="film-modal"
+              className="relative w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-[#0b0b12] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 text-xs text-white/80">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {LAUNCH_FILMS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-testid={`film-tab-${f.id}`}
+                      onClick={() => setActiveFilm(f.id)}
+                      className={`font-mono-code cursor-pointer rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        activeFilm === f.id
+                          ? "bg-[#c9a7f5] text-[#101018]"
+                          : "bg-white/8 text-white/70 hover:bg-white/15 hover:text-white"
+                      }`}
+                    >
+                      {f.label} <span className="opacity-70">{f.duration}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  data-testid="close-film-btn"
+                  onClick={() => setFilmOpen(false)}
+                  className="cursor-pointer rounded-md p-1 hover:bg-white/10"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <video
+                key={film.src}
+                src={film.src}
+                controls
+                autoPlay
+                playsInline
+                className="max-h-[76vh] w-full bg-black object-contain"
+              />
+              <div className="font-mono-code border-t border-white/10 px-4 py-2 text-[11px] text-white/55">
+                {film.title}
+              </div>
             </div>
-            <video
-              src="/media/wasmshake_monologue.mp4"
-              controls
-              autoPlay
-              playsInline
-              className="max-h-[75vh] w-full bg-black object-contain"
-            />
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

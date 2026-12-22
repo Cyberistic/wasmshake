@@ -63,6 +63,7 @@ function MasonryGalleryPage() {
             width: 120,
             quality: 70,
             format,
+            fetchCache: "no-cache" as const,
           })),
         );
         const metas = settled
@@ -96,7 +97,7 @@ function MasonryGalleryPage() {
             const svc = yield* ImageTransformer;
             return yield* svc.prefetchBatch(
               MASONRY_PHOTOS.map((p) => p.src),
-              { width: 120, quality: 70, format, concurrency: 6 },
+              { width: 120, quality: 70, format, concurrency: 6, fetchCache: "no-cache" },
             );
           }).pipe(Effect.provide(freshLayer)),
         );
