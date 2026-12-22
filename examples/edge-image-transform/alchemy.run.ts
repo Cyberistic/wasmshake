@@ -11,7 +11,7 @@ export const EdgeImageWorker = Cloudflare.Worker("EdgeImageWorker", {
   compatibility: { date: "2026-01-01", flags: [] },
   env: {
     ALLOWED_REMOTE_DOMAINS:
-      "images.unsplash.com,upload.wikimedia.org,raw.githubusercontent.com,picsum.photos,fastly.picsum.photos,cdn.example.com",
+      "images.unsplash.com,upload.wikimedia.org,raw.githubusercontent.com,picsum.photos,fastly.picsum.photos,cdn.example.com,wasmshake-masonry-demo.cyb3ristic.workers.dev,wasmshake.sudokw.com,wasmshake-site.cyb3ristic.workers.dev",
   },
 });
 

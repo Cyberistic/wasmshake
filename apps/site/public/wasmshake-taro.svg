@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160" fill="none">
+  <!-- Warm cream square sticker backing with Neubrutalist border & hard shadow -->
+  <rect x="12" y="12" width="140" height="140" rx="28" fill="#121212"/>
+  <rect x="6" y="6" width="140" height="140" rx="28" fill="#FFF7EB" stroke="#121212" stroke-width="5"/>
+
+  <!-- Shaken-off dead-code pastel confetti blocks -->
+  <rect x="19" y="34" width="14" height="14" rx="3" transform="rotate(-18 19 34)" fill="#FFE169" stroke="#121212" stroke-width="3.5"/>
+  <rect x="120" y="28" width="13" height="13" rx="3" transform="rotate(20 120 28)" fill="#FF8FAB" stroke="#121212" stroke-width="3.5"/>
+  <circle cx="127" cy="64" r="6" fill="#A8E6A3" stroke="#121212" stroke-width="3.5"/>
+  <path d="M23 70 L29 64 M19 82 L27 79" stroke="#121212" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M126 84 L133 88" stroke="#121212" stroke-width="3.5" stroke-linecap="round"/>
+
+  <!-- Chunky matcha boba straw (tilted) -->
+  <g transform="rotate(11 82 54)">
+    <rect x="75" y="16" width="15" height="44" rx="4" fill="#A8E6A3" stroke="#121212" stroke-width="4.5"/>
+    <ellipse cx="82.5" cy="18" rx="7.5" ry="3" fill="#7ED477" stroke="#121212" stroke-width="3.5"/>
+  </g>
+
+  <!-- Hard offset shadow behind cup -->
+  <path d="M47 64 L56 128 C57 134 62 138 68 138 L94 138 C100 138 105 134 106 128 L115 64 Z" fill="#121212" transform="translate(5, 5)"/>
+
+  <!-- Dome lid -->
+  <path d="M44 60 C44 38 60 28 76 28 C92 28 108 38 108 60 Z" fill="#FFFFFF" stroke="#121212" stroke-width="4.5" stroke-linejoin="round"/>
+  <path d="M55 47 C58 38 66 35 72 35" stroke="#C9A7F5" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Cup body: Creamy Taro Lavender -->
+  <path d="M44 60 L53 125 C54 131 59 135 65 135 L87 135 C93 135 98 131 99 125 L108 60 Z" fill="#C9A7F5" stroke="#121212" stroke-width="4.5" stroke-linejoin="round"/>
+
+  <!-- Creamy milk swirl wave at top of drink -->
+  <path d="M47 72 Q58 64 76 72 T105 70 L108 60 L44 60 Z" fill="#E6D4FC"/>
+  <path d="M46 72 Q60 64 76 72 T106 70" stroke="#121212" stroke-width="3.5" stroke-linecap="round"/>
+
+  <!-- Lid rim -->
+  <rect x="38" y="55" width="76" height="11" rx="5.5" fill="#FFE169" stroke="#121212" stroke-width="4.5"/>
+
+  <!-- Cute kawaii face -->
+  <circle cx="64" cy="91" r="4.5" fill="#121212"/>
+  <circle cx="88" cy="91" r="4.5" fill="#121212"/>
+  <circle cx="62.5" cy="89.5" r="1.5" fill="#FFFFFF"/>
+  <circle cx="86.5" cy="89.5" r="1.5" fill="#FFFFFF"/>
+  <!-- Rosy coral cheeks -->
+  <ellipse cx="56" cy="97" rx="5.5" ry="3.2" fill="#FF8FAB"/>
+  <ellipse cx="96" cy="97" rx="5.5" ry="3.2" fill="#FF8FAB"/>
+  <!-- Happy smile -->
+  <path d="M70 95 Q76 102 82 95" stroke="#121212" stroke-width="3.8" stroke-linecap="round" fill="none"/>
+
+  <!-- Bouncing dark tapioca boba pearls at bottom -->
+  <circle cx="62" cy="122" r="6" fill="#23192D" stroke="#121212" stroke-width="2.5"/>
+  <circle cx="76" cy="124" r="6.5" fill="#23192D" stroke="#121212" stroke-width="2.5"/>
+  <circle cx="90" cy="121" r="6" fill="#23192D" stroke="#121212" stroke-width="2.5"/>
+  <circle cx="69" cy="113" r="5" fill="#23192D" stroke="#121212" stroke-width="2.5"/>
+  <circle cx="84" cy="112" r="5" fill="#23192D" stroke="#121212" stroke-width="2.5"/>
+  <!-- Pearl shines -->
+  <circle cx="60.5" cy="120" r="1.5" fill="#FFFFFF"/>
+  <circle cx="74" cy="122" r="1.6" fill="#FFFFFF"/>
+  <circle cx="88.5" cy="119" r="1.5" fill="#FFFFFF"/>
+</svg>

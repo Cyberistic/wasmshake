@@ -97,6 +97,42 @@ export function buildEdgeMetaUrl(
   });
 }
 
+export interface ImageSrcSetOptions {
+  readonly cdnUrl?: string | undefined;
+  readonly width?: number | undefined;
+  readonly aspectRatio?: number | undefined;
+  readonly layout?: ImageLayout | undefined;
+  readonly fit?: ImageFit | undefined;
+  readonly quality?: number | undefined;
+  readonly format?: ImageFormat | undefined;
+  readonly breakpoints?: readonly number[] | undefined;
+  readonly thumbhash?: boolean | undefined;
+}
+
+export function buildEdgeImageSrcSet(
+  remoteSrc: string,
+  opts: ImageSrcSetOptions = {},
+): string {
+  const layout: ImageLayout = opts.layout ?? "constrained";
+  const fit: ImageFit = opts.fit ?? "scale-down";
+  const bps = computeBreakpoints(opts.width, layout, opts.breakpoints);
+  return bps
+    .map((bp) => {
+      const bpH = fit === "cover" && opts.aspectRatio ? Math.round(bp / opts.aspectRatio) : undefined;
+      const url = buildEdgeImageUrl(remoteSrc, {
+        cdnUrl: opts.cdnUrl,
+        width: bp,
+        height: bpH,
+        fit,
+        quality: opts.quality ?? 80,
+        format: opts.format ?? "auto",
+        thumbhash: opts.thumbhash ?? true,
+      });
+      return `${url} ${bp}w`;
+    })
+    .join(", ");
+}
+
 function computeBreakpoints(
   width: number | undefined,
   layout: ImageLayout,
@@ -237,18 +273,16 @@ export function buildImageViewDescriptor(
   const h = input.height ?? (w && ratio ? Math.round(w / ratio) : undefined);
 
   const bps = computeBreakpoints(w, layout, input.breakpoints);
-  const srcSetEntries = bps.map((bp) => {
-    const bpH = fit === "cover" && ratio ? Math.round(bp / ratio) : undefined;
-    const url = buildEdgeImageUrl(input.src, {
-      cdnUrl,
-      width: bp,
-      height: bpH,
-      fit,
-      quality: input.quality ?? 80,
-      format: input.format ?? "auto",
-      thumbhash: true,
-    });
-    return `${url} ${bp}w`;
+  const srcSet = buildEdgeImageSrcSet(input.src, {
+    cdnUrl,
+    width: w,
+    aspectRatio: ratio,
+    layout,
+    fit,
+    quality: input.quality ?? 80,
+    format: input.format ?? "auto",
+    breakpoints: input.breakpoints,
+    thumbhash: true,
   });
 
   const primaryW = w ?? bps[Math.min(3, bps.length - 1)] ?? 640;
@@ -301,7 +335,7 @@ export function buildImageViewDescriptor(
     wrapperStyle,
     imgAttrs: {
       src,
-      srcSet: srcSetEntries.length > 0 ? srcSetEntries.join(", ") : undefined,
+      srcSet: srcSet.length > 0 ? srcSet : undefined,
       sizes,
       width: w,
       height: h,

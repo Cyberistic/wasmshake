@@ -1,0 +1,1185 @@
+{
+  "generatedAt": "2026-12-22T10:19:44.515Z",
+  "cfWorkersFreeTierGzipLimitKiB": 1024,
+  "environment": {
+    "gateBefore": {
+      "platform": "darwin-arm64",
+      "nodeVersion": "v26.8.1",
+      "cpus": 12,
+      "totalMemMiB": 16384,
+      "availMemMiB": 7244,
+      "load1": 1.99,
+      "load5": 2.15,
+      "load15": 3.2
+    },
+    "gateAfter": {
+      "platform": "darwin-arm64",
+      "nodeVersion": "v26.8.1",
+      "cpus": 12,
+      "totalMemMiB": 16384,
+      "availMemMiB": 7021,
+      "load1": 4.85,
+      "load5": 3.91,
+      "load15": 3.8
+    },
+    "v8CompileNoiseFloor": {
+      "binary": "@sqlite.org/sqlite-wasm/dist/sqlite3.wasm",
+      "runAMedianMs": 1.37,
+      "runBMedianMs": 1.35,
+      "deltaMs": -0.02
+    },
+    "compileRoundsPerBinary": 3
+  },
+  "totals": {
+    "targetCount": 7,
+    "allTrapParityPassed": true,
+    "cfFreeTierUnlockedOrFittingTrap": 5,
+    "totalOrigRawBytes": 121415757,
+    "totalTrapRawBytes": 15136869,
+    "totalOrigGzipBytes": 34024850,
+    "totalTrapGzipBytes": 5197982,
+    "totalOrigBrotliBytes": 21227331,
+    "totalTrapBrotliBytes": 3905232
+  },
+  "targets": [
+    {
+      "id": "biome",
+      "package": "@biomejs/wasm-web",
+      "version": "2.6.11",
+      "wasmPackage": "@biomejs/wasm-web",
+      "wasmFile": "@biomejs/wasm-web/biome_wasm_bg.wasm",
+      "category": "Rust JS/TS/CSS/JSON Toolchain",
+      "workload": "TypeScript AST formatting (+ cold unseen JSON in lazy-split mode)",
+      "original": {
+        "rawBytes": 66548879,
+        "gzipBytes": 18394264,
+        "brotliBytes": 10206342,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -16939.1,
+        "funcs": 45956,
+        "funcImports": 64,
+        "exports": 50,
+        "tableSlots": 25907,
+        "dataBytes": 11149564,
+        "v8CompileMs": {
+          "medianMs": 44.25,
+          "minMs": 43.93,
+          "maxMs": 45.4,
+          "samplesMs": [
+            44.25,
+            43.93,
+            45.4
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 55922017,
+        "gzipBytes": 16554490,
+        "brotliBytes": 9478723,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -15142.5,
+        "rawDeltaPct": -15.97,
+        "gzipDeltaPct": -10,
+        "brotliDeltaPct": -7.13,
+        "funcs": 45578,
+        "icfFoldedFuncs": 378,
+        "shakeMs": 6435.06,
+        "v8CompileMs": {
+          "medianMs": 55.36,
+          "minMs": 54.73,
+          "maxMs": 81.24,
+          "samplesMs": [
+            81.24,
+            55.36,
+            54.73
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 1760.96,
+        "instancesTraced": 1,
+        "hotFuncs": 1730,
+        "touchedDataBlocks": 999,
+        "executedBlockSites": 3301
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--gc-data-profile",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 1356854,
+        "gzipBytes": 424814,
+        "brotliBytes": 308667,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 609.1,
+        "rawDeltaPct": -97.96,
+        "gzipDeltaPct": -97.69,
+        "brotliDeltaPct": -96.98,
+        "funcs": 1732,
+        "funcImports": 31,
+        "tableSlots": 1772,
+        "dataBytes": 61846,
+        "profileDataZeroedBytes": 9766775,
+        "prunedImportsCount": 33,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 546.3,
+        "v8CompileMs": {
+          "medianMs": 2.39,
+          "minMs": 2.33,
+          "maxMs": 2.53,
+          "samplesMs": [
+            2.39,
+            2.53,
+            2.33
+          ]
+        },
+        "v8CompileSpeedup": 18.51,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--gc-data-profile",
+          "--trim-data-zeros",
+          "--strip-custom"
+        ],
+        "primary": {
+          "rawBytes": 2026423,
+          "gzipBytes": 598739,
+          "brotliBytes": 431403,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 439.3,
+          "rawDeltaPct": -96.95,
+          "gzipDeltaPct": -96.74,
+          "brotliDeltaPct": -95.77,
+          "v8CompileMs": {
+            "medianMs": 9.5,
+            "minMs": 6.34,
+            "maxMs": 11.18,
+            "samplesMs": [
+              9.5,
+              6.34,
+              11.18
+            ]
+          },
+          "v8CompileSpeedup": 4.66
+        },
+        "secondary": {
+          "rawBytes": 55185004,
+          "gzipBytes": 16273132,
+          "brotliBytes": 9172315,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -14867.7
+        },
+        "shakeMs": 857.21,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true,
+        "coldProbeLazyLoaded": true,
+        "splitLoads": 1,
+        "note": null
+      }
+    },
+    {
+      "id": "duckdb",
+      "package": "@duckdb/duckdb-wasm",
+      "version": "1.33.1-dev57.0",
+      "wasmPackage": "@duckdb/duckdb-wasm",
+      "wasmFile": "@duckdb/duckdb-wasm/dist/duckdb-eh.wasm",
+      "category": "DuckDB v1.5 OLAP Analytics Engine (C++ Wasm EH, dylink.0)",
+      "workload": "Analytical SQL (CREATE TABLE, INSERT, GROUP BY, AVG/SUM/MIN/MAX, CTE + ROW_NUMBER()/SUM() OVER window functions)",
+      "original": {
+        "rawBytes": 35913747,
+        "gzipBytes": 8090177,
+        "brotliBytes": 5452859,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -6876.6,
+        "funcs": 62515,
+        "funcImports": 130,
+        "exports": 78053,
+        "tableSlots": 25635,
+        "dataBytes": 2639476,
+        "v8CompileMs": {
+          "medianMs": 57.99,
+          "minMs": 57.75,
+          "maxMs": 58.55,
+          "samplesMs": [
+            58.55,
+            57.99,
+            57.75
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--exports=_Unwind_DeleteException,_Unwind_RaiseException,__cxa_decrement_exception_refcount,__cxa_increment_exception_refcount,__dl_seterr,__errno_location,__get_exception_message,__syscall_shutdown,__wasm_apply_data_relocs,__wasm_call_ctors,_emscripten_stack_alloc,_emscripten_stack_restore,_emscripten_tempret_get,_emscripten_tempret_set,_emscripten_timeout,_emval_coro_resume,calloc,duckdb_web_clear_response,duckdb_web_collect_file_stats,duckdb_web_connect,duckdb_web_copy_file_to_buffer,duckdb_web_copy_file_to_path,duckdb_web_disconnect,duckdb_web_export_file_stats,duckdb_web_fail_with,duckdb_web_flush_file,duckdb_web_flush_files,duckdb_web_fs_drop_file,duckdb_web_fs_drop_files,duckdb_web_fs_get_file_info_by_id,duckdb_web_fs_get_file_info_by_name,duckdb_web_fs_glob_add_path,duckdb_web_fs_glob_file_infos,duckdb_web_fs_register_file_buffer,duckdb_web_fs_register_file_url,duckdb_web_get_feature_flags,duckdb_web_get_global_file_info,duckdb_web_get_tablenames,duckdb_web_get_tablenames_buffer,duckdb_web_get_version,duckdb_web_insert_arrow_from_ipc_stream,duckdb_web_insert_csv_from_path,duckdb_web_insert_json_from_path,duckdb_web_open,duckdb_web_pending_query_cancel,duckdb_web_pending_query_poll,duckdb_web_pending_query_start,duckdb_web_pending_query_start_buffer,duckdb_web_prepared_close,duckdb_web_prepared_create,duckdb_web_prepared_create_buffer,duckdb_web_prepared_run,duckdb_web_prepared_send,duckdb_web_query_fetch_results,duckdb_web_query_run,duckdb_web_query_run_buffer,duckdb_web_reset,duckdb_web_tokenize,duckdb_web_tokenize_buffer,duckdb_web_udf_scalar_create,emscripten_GetProcAddress,emscripten_builtin_calloc,emscripten_builtin_free,emscripten_builtin_malloc,emscripten_builtin_memalign,emscripten_builtin_memcpy,emscripten_builtin_memset,emscripten_builtin_mmap,emscripten_builtin_munmap,emscripten_builtin_pthread_create,emscripten_builtin_pthread_detach,emscripten_builtin_pthread_exit,emscripten_builtin_pthread_join,emscripten_compute_dom_pk_code,emscripten_console_errorf,emscripten_console_logf,emscripten_console_tracef,emscripten_console_warnf,emscripten_current_thread_process_queued_calls,emscripten_dlopen,emscripten_dlopen_promise,emscripten_dom_pk_code_to_string,emscripten_dom_vk_to_string,emscripten_errf,emscripten_fiber_init,emscripten_fiber_init_from_current_context,emscripten_futex_wait,emscripten_futex_wake,emscripten_get_heap_size,emscripten_get_sbrk_ptr,emscripten_has_threading_support,emscripten_is_main_runtime_thread,emscripten_main_runtime_thread_id,emscripten_main_thread_process_queued_calls,emscripten_num_logical_cores,emscripten_outf,emscripten_proxy_async,emscripten_proxy_execute_queue,emscripten_proxy_finish,emscripten_proxy_get_system_queue,emscripten_proxy_sync,emscripten_proxy_sync_with_ctx,emscripten_scan_stack,emscripten_set_thread_name,emscripten_stack_get_base,emscripten_stack_get_current,emscripten_stack_get_end,emscripten_stack_get_free,emscripten_stack_init,emscripten_stack_set_limits,emscripten_thread_sleep,emscripten_webgl1_get_proc_address,emscripten_webgl_get_proc_address,emscripten_webgl_init_context_attributes,emscripten_wget,fflush,free,getTempRet0,htonl,htons,main,malloc,ntohs,orig$emscripten_builtin_mmap,realloc,sched_yield,setTempRet0,setThrew,strerror",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs"
+        ],
+        "rawBytes": 24992824,
+        "gzipBytes": 6497570,
+        "brotliBytes": 4320572,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -5321.3,
+        "rawDeltaPct": -30.41,
+        "gzipDeltaPct": -19.69,
+        "brotliDeltaPct": -20.77,
+        "funcs": 44894,
+        "icfFoldedFuncs": 46,
+        "shakeMs": 2874.47,
+        "v8CompileMs": {
+          "medianMs": 23.38,
+          "minMs": 22.94,
+          "maxMs": 23.46,
+          "samplesMs": [
+            22.94,
+            23.46,
+            23.38
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 318.23,
+        "instancesTraced": 1,
+        "hotFuncs": 5303,
+        "touchedDataBlocks": 0,
+        "executedBlockSites": 10733
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--exports=_Unwind_DeleteException,_Unwind_RaiseException,__cxa_decrement_exception_refcount,__cxa_increment_exception_refcount,__dl_seterr,__errno_location,__get_exception_message,__syscall_shutdown,__wasm_apply_data_relocs,__wasm_call_ctors,_emscripten_stack_alloc,_emscripten_stack_restore,_emscripten_tempret_get,_emscripten_tempret_set,_emscripten_timeout,_emval_coro_resume,calloc,duckdb_web_clear_response,duckdb_web_collect_file_stats,duckdb_web_connect,duckdb_web_copy_file_to_buffer,duckdb_web_copy_file_to_path,duckdb_web_disconnect,duckdb_web_export_file_stats,duckdb_web_fail_with,duckdb_web_flush_file,duckdb_web_flush_files,duckdb_web_fs_drop_file,duckdb_web_fs_drop_files,duckdb_web_fs_get_file_info_by_id,duckdb_web_fs_get_file_info_by_name,duckdb_web_fs_glob_add_path,duckdb_web_fs_glob_file_infos,duckdb_web_fs_register_file_buffer,duckdb_web_fs_register_file_url,duckdb_web_get_feature_flags,duckdb_web_get_global_file_info,duckdb_web_get_tablenames,duckdb_web_get_tablenames_buffer,duckdb_web_get_version,duckdb_web_insert_arrow_from_ipc_stream,duckdb_web_insert_csv_from_path,duckdb_web_insert_json_from_path,duckdb_web_open,duckdb_web_pending_query_cancel,duckdb_web_pending_query_poll,duckdb_web_pending_query_start,duckdb_web_pending_query_start_buffer,duckdb_web_prepared_close,duckdb_web_prepared_create,duckdb_web_prepared_create_buffer,duckdb_web_prepared_run,duckdb_web_prepared_send,duckdb_web_query_fetch_results,duckdb_web_query_run,duckdb_web_query_run_buffer,duckdb_web_reset,duckdb_web_tokenize,duckdb_web_tokenize_buffer,duckdb_web_udf_scalar_create,emscripten_GetProcAddress,emscripten_builtin_calloc,emscripten_builtin_free,emscripten_builtin_malloc,emscripten_builtin_memalign,emscripten_builtin_memcpy,emscripten_builtin_memset,emscripten_builtin_mmap,emscripten_builtin_munmap,emscripten_builtin_pthread_create,emscripten_builtin_pthread_detach,emscripten_builtin_pthread_exit,emscripten_builtin_pthread_join,emscripten_compute_dom_pk_code,emscripten_console_errorf,emscripten_console_logf,emscripten_console_tracef,emscripten_console_warnf,emscripten_current_thread_process_queued_calls,emscripten_dlopen,emscripten_dlopen_promise,emscripten_dom_pk_code_to_string,emscripten_dom_vk_to_string,emscripten_errf,emscripten_fiber_init,emscripten_fiber_init_from_current_context,emscripten_futex_wait,emscripten_futex_wake,emscripten_get_heap_size,emscripten_get_sbrk_ptr,emscripten_has_threading_support,emscripten_is_main_runtime_thread,emscripten_main_runtime_thread_id,emscripten_main_thread_process_queued_calls,emscripten_num_logical_cores,emscripten_outf,emscripten_proxy_async,emscripten_proxy_execute_queue,emscripten_proxy_finish,emscripten_proxy_get_system_queue,emscripten_proxy_sync,emscripten_proxy_sync_with_ctx,emscripten_scan_stack,emscripten_set_thread_name,emscripten_stack_get_base,emscripten_stack_get_current,emscripten_stack_get_end,emscripten_stack_get_free,emscripten_stack_init,emscripten_stack_set_limits,emscripten_thread_sleep,emscripten_webgl1_get_proc_address,emscripten_webgl_get_proc_address,emscripten_webgl_init_context_attributes,emscripten_wget,fflush,free,getTempRet0,htonl,htons,main,malloc,ntohs,orig$emscripten_builtin_mmap,realloc,sched_yield,setTempRet0,setThrew,strerror",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs"
+        ],
+        "rawBytes": 6514871,
+        "gzipBytes": 1933613,
+        "brotliBytes": 1360357,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -864.3,
+        "rawDeltaPct": -81.86,
+        "gzipDeltaPct": -76.1,
+        "brotliDeltaPct": -75.05,
+        "funcs": 5432,
+        "funcImports": 21,
+        "tableSlots": 25635,
+        "dataBytes": 2639476,
+        "profileDataZeroedBytes": 0,
+        "prunedImportsCount": 110,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 559.45,
+        "v8CompileMs": {
+          "medianMs": 4.54,
+          "minMs": 4.46,
+          "maxMs": 4.6,
+          "samplesMs": [
+            4.6,
+            4.54,
+            4.46
+          ]
+        },
+        "v8CompileSpeedup": 12.77,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--exports=_Unwind_DeleteException,_Unwind_RaiseException,__cxa_decrement_exception_refcount,__cxa_increment_exception_refcount,__dl_seterr,__errno_location,__get_exception_message,__syscall_shutdown,__wasm_apply_data_relocs,__wasm_call_ctors,_emscripten_stack_alloc,_emscripten_stack_restore,_emscripten_tempret_get,_emscripten_tempret_set,_emscripten_timeout,_emval_coro_resume,calloc,duckdb_web_clear_response,duckdb_web_collect_file_stats,duckdb_web_connect,duckdb_web_copy_file_to_buffer,duckdb_web_copy_file_to_path,duckdb_web_disconnect,duckdb_web_export_file_stats,duckdb_web_fail_with,duckdb_web_flush_file,duckdb_web_flush_files,duckdb_web_fs_drop_file,duckdb_web_fs_drop_files,duckdb_web_fs_get_file_info_by_id,duckdb_web_fs_get_file_info_by_name,duckdb_web_fs_glob_add_path,duckdb_web_fs_glob_file_infos,duckdb_web_fs_register_file_buffer,duckdb_web_fs_register_file_url,duckdb_web_get_feature_flags,duckdb_web_get_global_file_info,duckdb_web_get_tablenames,duckdb_web_get_tablenames_buffer,duckdb_web_get_version,duckdb_web_insert_arrow_from_ipc_stream,duckdb_web_insert_csv_from_path,duckdb_web_insert_json_from_path,duckdb_web_open,duckdb_web_pending_query_cancel,duckdb_web_pending_query_poll,duckdb_web_pending_query_start,duckdb_web_pending_query_start_buffer,duckdb_web_prepared_close,duckdb_web_prepared_create,duckdb_web_prepared_create_buffer,duckdb_web_prepared_run,duckdb_web_prepared_send,duckdb_web_query_fetch_results,duckdb_web_query_run,duckdb_web_query_run_buffer,duckdb_web_reset,duckdb_web_tokenize,duckdb_web_tokenize_buffer,duckdb_web_udf_scalar_create,emscripten_GetProcAddress,emscripten_builtin_calloc,emscripten_builtin_free,emscripten_builtin_malloc,emscripten_builtin_memalign,emscripten_builtin_memcpy,emscripten_builtin_memset,emscripten_builtin_mmap,emscripten_builtin_munmap,emscripten_builtin_pthread_create,emscripten_builtin_pthread_detach,emscripten_builtin_pthread_exit,emscripten_builtin_pthread_join,emscripten_compute_dom_pk_code,emscripten_console_errorf,emscripten_console_logf,emscripten_console_tracef,emscripten_console_warnf,emscripten_current_thread_process_queued_calls,emscripten_dlopen,emscripten_dlopen_promise,emscripten_dom_pk_code_to_string,emscripten_dom_vk_to_string,emscripten_errf,emscripten_fiber_init,emscripten_fiber_init_from_current_context,emscripten_futex_wait,emscripten_futex_wake,emscripten_get_heap_size,emscripten_get_sbrk_ptr,emscripten_has_threading_support,emscripten_is_main_runtime_thread,emscripten_main_runtime_thread_id,emscripten_main_thread_process_queued_calls,emscripten_num_logical_cores,emscripten_outf,emscripten_proxy_async,emscripten_proxy_execute_queue,emscripten_proxy_finish,emscripten_proxy_get_system_queue,emscripten_proxy_sync,emscripten_proxy_sync_with_ctx,emscripten_scan_stack,emscripten_set_thread_name,emscripten_stack_get_base,emscripten_stack_get_current,emscripten_stack_get_end,emscripten_stack_get_free,emscripten_stack_init,emscripten_stack_set_limits,emscripten_thread_sleep,emscripten_webgl1_get_proc_address,emscripten_webgl_get_proc_address,emscripten_webgl_init_context_attributes,emscripten_wget,fflush,free,getTempRet0,htonl,htons,main,malloc,ntohs,orig$emscripten_builtin_mmap,realloc,sched_yield,setTempRet0,setThrew,strerror",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs"
+        ],
+        "primary": {
+          "rawBytes": 7575435,
+          "gzipBytes": 2194420,
+          "brotliBytes": 1533334,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -1119,
+          "rawDeltaPct": -78.91,
+          "gzipDeltaPct": -72.88,
+          "brotliDeltaPct": -71.88,
+          "v8CompileMs": {
+            "medianMs": 9.56,
+            "minMs": 9.54,
+            "maxMs": 9.73,
+            "samplesMs": [
+              9.73,
+              9.56,
+              9.54
+            ]
+          },
+          "v8CompileSpeedup": 6.07
+        },
+        "secondary": {
+          "rawBytes": 18937961,
+          "gzipBytes": 4403373,
+          "brotliBytes": 2925993,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -3276.2
+        },
+        "shakeMs": 240.38,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": false,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": "Split primary+secondary pass wasmshake check & WebAssembly.validate, but Emscripten dynamic-linking loader requires Custom(dylink.0) which --on-cold=split currently strips."
+      }
+    },
+    {
+      "id": "pglite",
+      "package": "@electric-sql/pglite",
+      "version": "0.6.4",
+      "wasmPackage": "@electric-sql/pglite",
+      "wasmFile": "@electric-sql/pglite/dist/pglite.wasm",
+      "category": "PostgreSQL 17 Database Engine (Emscripten dylink.0)",
+      "workload": "CREATE TABLE/INDEX, INSERT, UPDATE, DELETE, GROUP BY, parameterized SELECT + 22-slot CF trampoline pool",
+      "original": {
+        "rawBytes": 9468638,
+        "gzipBytes": 3427015,
+        "brotliBytes": 2654389,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -2322.7,
+        "funcs": 14262,
+        "funcImports": 155,
+        "exports": 2215,
+        "tableSlots": 7364,
+        "dataBytes": 2551996,
+        "v8CompileMs": {
+          "medianMs": 8.68,
+          "minMs": 8.67,
+          "maxMs": 8.82,
+          "samplesMs": [
+            8.67,
+            8.82,
+            8.68
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs"
+        ],
+        "rawBytes": 9468489,
+        "gzipBytes": 3532783,
+        "brotliBytes": 2680596,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -2426,
+        "rawDeltaPct": 0,
+        "gzipDeltaPct": 3.09,
+        "brotliDeltaPct": 0.99,
+        "funcs": 14262,
+        "icfFoldedFuncs": 0,
+        "shakeMs": 824.24,
+        "v8CompileMs": {
+          "medianMs": 9.25,
+          "minMs": 9.07,
+          "maxMs": 9.61,
+          "samplesMs": [
+            9.25,
+            9.07,
+            9.61
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 163.53,
+        "instancesTraced": 2,
+        "hotFuncs": 3585,
+        "touchedDataBlocks": 6174,
+        "executedBlockSites": 7497
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--cf-trampolines"
+        ],
+        "rawBytes": 4801545,
+        "gzipBytes": 1743285,
+        "brotliBytes": 1337938,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -678.4,
+        "rawDeltaPct": -49.29,
+        "gzipDeltaPct": -49.13,
+        "brotliDeltaPct": -49.6,
+        "funcs": 3699,
+        "funcImports": 83,
+        "tableSlots": 7364,
+        "dataBytes": 2551996,
+        "profileDataZeroedBytes": 0,
+        "prunedImportsCount": 72,
+        "cfTrampolines": {
+          "baseSlot": 7365,
+          "totalSlots": 22,
+          "createdTable": false,
+          "sigs": {
+            "v": {
+              "baseSlot": 7365,
+              "count": 2
+            },
+            "vi": {
+              "baseSlot": 7367,
+              "count": 4
+            },
+            "vii": {
+              "baseSlot": 7371,
+              "count": 4
+            },
+            "viii": {
+              "baseSlot": 7375,
+              "count": 2
+            },
+            "ii": {
+              "baseSlot": 7377,
+              "count": 4
+            },
+            "iii": {
+              "baseSlot": 7381,
+              "count": 4
+            },
+            "iiii": {
+              "baseSlot": 7385,
+              "count": 2
+            }
+          }
+        },
+        "cfSlotVerified": {
+          "baseSlot": 7365,
+          "totalSlots": 22,
+          "testedSlot": 7381
+        },
+        "shakeMs": 332.14,
+        "v8CompileMs": {
+          "medianMs": 3.32,
+          "minMs": 3.31,
+          "maxMs": 3.4,
+          "samplesMs": [
+            3.4,
+            3.31,
+            3.32
+          ]
+        },
+        "v8CompileSpeedup": 2.61,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--cf-trampolines"
+        ],
+        "primary": {
+          "rawBytes": 5462976,
+          "gzipBytes": 1945089,
+          "brotliBytes": 1501226,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -875.5,
+          "rawDeltaPct": -42.3,
+          "gzipDeltaPct": -43.24,
+          "brotliDeltaPct": -43.44,
+          "v8CompileMs": {
+            "medianMs": 5.15,
+            "minMs": 5.08,
+            "maxMs": 5.17,
+            "samplesMs": [
+              5.15,
+              5.08,
+              5.17
+            ]
+          },
+          "v8CompileSpeedup": 1.69
+        },
+        "secondary": {
+          "rawBytes": 4232990,
+          "gzipBytes": 1569514,
+          "brotliBytes": 1249720,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -508.7
+        },
+        "shakeMs": 78.27,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": false,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": "Split primary+secondary pass wasmshake check & WebAssembly.validate, but Emscripten dynamic-linking loader requires Custom(dylink.0) which --on-cold=split currently strips."
+      }
+    },
+    {
+      "id": "tiktoken",
+      "package": "tiktoken",
+      "version": "1.0.22",
+      "wasmPackage": "tiktoken",
+      "wasmFile": "tiktoken/tiktoken_bg.wasm",
+      "category": "OpenAI GPT-4 BPE Tokenizer (Rust wasm-bindgen)",
+      "workload": "cl100k_base BPE encode + decode roundtrip (pruning r50k/p50k/o200k embedded tables)",
+      "original": {
+        "rawBytes": 5593287,
+        "gzipBytes": 2505598,
+        "brotliBytes": 1662566,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -1422.9,
+        "funcs": 1253,
+        "funcImports": 7,
+        "exports": 19,
+        "tableSlots": 564,
+        "dataBytes": 4890633,
+        "v8CompileMs": {
+          "medianMs": 1.47,
+          "minMs": 1.46,
+          "maxMs": 1.49,
+          "samplesMs": [
+            1.49,
+            1.46,
+            1.47
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--exports=memory,__wbindgen_add_to_stack_pointer,__wbindgen_export_0,__wbindgen_export_1,__wbindgen_export_2,__wbindgen_export_3,__wbg_tiktoken_free,get_encoding,tiktoken_encode,tiktoken_decode",
+          "--prune-indirect-by-sig",
+          "--closed-tables",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 5566388,
+        "gzipBytes": 2497878,
+        "brotliBytes": 1655726,
+        "fitsCfFreeTier": false,
+        "cfHeadroomKiB": -1415.3,
+        "rawDeltaPct": -0.48,
+        "gzipDeltaPct": -0.31,
+        "brotliDeltaPct": -0.41,
+        "funcs": 1225,
+        "icfFoldedFuncs": 0,
+        "shakeMs": 62.68,
+        "v8CompileMs": {
+          "medianMs": 1.4,
+          "minMs": 1.36,
+          "maxMs": 1.68,
+          "samplesMs": [
+            1.4,
+            1.68,
+            1.36
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 24.55,
+        "instancesTraced": 1,
+        "hotFuncs": 386,
+        "touchedDataBlocks": 17267,
+        "executedBlockSites": 954
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--gc-data-profile",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 1431151,
+        "gzipBytes": 647049,
+        "brotliBytes": 521913,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 392.1,
+        "rawDeltaPct": -74.41,
+        "gzipDeltaPct": -74.18,
+        "brotliDeltaPct": -68.61,
+        "funcs": 394,
+        "funcImports": 5,
+        "tableSlots": 25,
+        "dataBytes": 1104693,
+        "profileDataZeroedBytes": 3642965,
+        "prunedImportsCount": 2,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 37.81,
+        "v8CompileMs": {
+          "medianMs": 0.63,
+          "minMs": 0.62,
+          "maxMs": 0.63,
+          "samplesMs": [
+            0.63,
+            0.63,
+            0.62
+          ]
+        },
+        "v8CompileSpeedup": 2.33,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--gc-data-profile",
+          "--trim-data-zeros",
+          "--strip-custom"
+        ],
+        "primary": {
+          "rawBytes": 1475919,
+          "gzipBytes": 660128,
+          "brotliBytes": 532885,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 379.3,
+          "rawDeltaPct": -73.61,
+          "gzipDeltaPct": -73.65,
+          "brotliDeltaPct": -67.95,
+          "v8CompileMs": {
+            "medianMs": 0.82,
+            "minMs": 0.78,
+            "maxMs": 0.83,
+            "samplesMs": [
+              0.83,
+              0.82,
+              0.78
+            ]
+          },
+          "v8CompileSpeedup": 1.79
+        },
+        "secondary": {
+          "rawBytes": 4136806,
+          "gzipBytes": 1860177,
+          "brotliBytes": 1228510,
+          "fitsCfFreeTier": false,
+          "cfHeadroomKiB": -792.6
+        },
+        "shakeMs": 23.31,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": null
+      }
+    },
+    {
+      "id": "resvg",
+      "package": "@resvg/resvg-wasm",
+      "version": "2.6.2",
+      "wasmPackage": "@resvg/resvg-wasm",
+      "wasmFile": "@resvg/resvg-wasm/index_bg.wasm",
+      "category": "Rust SVG -> PNG Renderer (OG Images)",
+      "workload": "SVG (gradients, shapes, paths, transforms) -> PNG byte-for-byte pixel rendering",
+      "original": {
+        "rawBytes": 2478606,
+        "gzipBytes": 957677,
+        "brotliBytes": 692224,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 88.8,
+        "funcs": 1433,
+        "funcImports": 18,
+        "exports": 51,
+        "tableSlots": 440,
+        "dataBytes": 452788,
+        "v8CompileMs": {
+          "medianMs": 2.17,
+          "minMs": 2.14,
+          "maxMs": 2.17,
+          "samplesMs": [
+            2.14,
+            2.17,
+            2.17
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--exports=memory,__wbindgen_add_to_stack_pointer,__wbindgen_malloc,__wbindgen_realloc,__wbindgen_free,__wbindgen_exn_store,__wbg_resvg_free,resvg_new,resvg_render,__wbg_renderedimage_free,renderedimage_asPng,renderedimage_width,renderedimage_height",
+          "--prune-indirect-by-sig",
+          "--closed-tables",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 2257582,
+        "gzipBytes": 869187,
+        "brotliBytes": 646599,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 175.2,
+        "rawDeltaPct": -8.92,
+        "gzipDeltaPct": -9.24,
+        "brotliDeltaPct": -6.59,
+        "funcs": 1319,
+        "icfFoldedFuncs": 0,
+        "shakeMs": 136.89,
+        "v8CompileMs": {
+          "medianMs": 1.84,
+          "minMs": 1.84,
+          "maxMs": 1.85,
+          "samplesMs": [
+            1.85,
+            1.84,
+            1.84
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 39.78,
+        "instancesTraced": 1,
+        "hotFuncs": 266,
+        "touchedDataBlocks": 388,
+        "executedBlockSites": 1247
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--gc-data-profile",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 448102,
+        "gzipBytes": 190295,
+        "brotliBytes": 152975,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 838.2,
+        "rawDeltaPct": -81.92,
+        "gzipDeltaPct": -80.13,
+        "brotliDeltaPct": -77.9,
+        "funcs": 279,
+        "funcImports": 11,
+        "tableSlots": 39,
+        "dataBytes": 24560,
+        "profileDataZeroedBytes": 334106,
+        "prunedImportsCount": 7,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 44.79,
+        "v8CompileMs": {
+          "medianMs": 0.56,
+          "minMs": 0.54,
+          "maxMs": 0.63,
+          "samplesMs": [
+            0.56,
+            0.63,
+            0.54
+          ]
+        },
+        "v8CompileSpeedup": 3.87,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--gc-data-profile",
+          "--trim-data-zeros",
+          "--strip-custom"
+        ],
+        "primary": {
+          "rawBytes": 638776,
+          "gzipBytes": 262114,
+          "brotliBytes": 208350,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 768,
+          "rawDeltaPct": -74.23,
+          "gzipDeltaPct": -72.63,
+          "brotliDeltaPct": -69.9,
+          "v8CompileMs": {
+            "medianMs": 0.92,
+            "minMs": 0.91,
+            "maxMs": 0.93,
+            "samplesMs": [
+              0.93,
+              0.91,
+              0.92
+            ]
+          },
+          "v8CompileSpeedup": 2.36
+        },
+        "secondary": {
+          "rawBytes": 1856284,
+          "gzipBytes": 703775,
+          "brotliBytes": 503565,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 336.7
+        },
+        "shakeMs": 21.61,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": null
+      }
+    },
+    {
+      "id": "sqlite",
+      "package": "@sqlite.org/sqlite-wasm",
+      "version": "3.55.0-build1",
+      "wasmPackage": "@sqlite.org/sqlite-wasm",
+      "wasmFile": "@sqlite.org/sqlite-wasm/dist/sqlite3.wasm",
+      "category": "Official SQLite3 Embedded Database (Emscripten)",
+      "workload": "In-memory SQLite3 DDL/DML (CREATE TABLE/INDEX, UNIQUE, INSERT, UPDATE, DELETE, GROUP BY, prepared statements)",
+      "original": {
+        "rawBytes": 909466,
+        "gzipBytes": 416531,
+        "brotliBytes": 359935,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 617.2,
+        "funcs": 2742,
+        "funcImports": 36,
+        "exports": 269,
+        "tableSlots": 640,
+        "dataBytes": 95426,
+        "v8CompileMs": {
+          "medianMs": 1.35,
+          "minMs": 1.34,
+          "maxMs": 1.37,
+          "samplesMs": [
+            1.35,
+            1.34,
+            1.37
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 903878,
+        "gzipBytes": 417842,
+        "brotliBytes": 359436,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 616,
+        "rawDeltaPct": -0.61,
+        "gzipDeltaPct": 0.31,
+        "brotliDeltaPct": -0.14,
+        "funcs": 2720,
+        "icfFoldedFuncs": 22,
+        "shakeMs": 122.44,
+        "v8CompileMs": {
+          "medianMs": 1.34,
+          "minMs": 1.32,
+          "maxMs": 1.35,
+          "samplesMs": [
+            1.34,
+            1.35,
+            1.32
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 22.77,
+        "instancesTraced": 1,
+        "hotFuncs": 774,
+        "touchedDataBlocks": 827,
+        "executedBlockSites": 1088
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--gc-data-profile",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 381324,
+        "gzipBytes": 172095,
+        "brotliBytes": 148115,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 855.9,
+        "rawDeltaPct": -58.07,
+        "gzipDeltaPct": -58.68,
+        "brotliDeltaPct": -58.85,
+        "funcs": 810,
+        "funcImports": 6,
+        "tableSlots": 640,
+        "dataBytes": 48538,
+        "profileDataZeroedBytes": 40856,
+        "prunedImportsCount": 30,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 56.2,
+        "v8CompileMs": {
+          "medianMs": 0.62,
+          "minMs": 0.61,
+          "maxMs": 0.67,
+          "samplesMs": [
+            0.62,
+            0.67,
+            0.61
+          ]
+        },
+        "v8CompileSpeedup": 2.18,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--gc-data-profile",
+          "--trim-data-zeros",
+          "--strip-custom"
+        ],
+        "primary": {
+          "rawBytes": 444090,
+          "gzipBytes": 195256,
+          "brotliBytes": 167435,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 833.3,
+          "rawDeltaPct": -51.17,
+          "gzipDeltaPct": -53.12,
+          "brotliDeltaPct": -53.48,
+          "v8CompileMs": {
+            "medianMs": 0.86,
+            "minMs": 0.85,
+            "maxMs": 0.91,
+            "samplesMs": [
+              0.86,
+              0.85,
+              0.91
+            ]
+          },
+          "v8CompileSpeedup": 1.57
+        },
+        "secondary": {
+          "rawBytes": 507335,
+          "gzipBytes": 239506,
+          "brotliBytes": 209956,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 790.1
+        },
+        "shakeMs": 14.54,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": null
+      }
+    },
+    {
+      "id": "quickjs",
+      "package": "quickjs-emscripten",
+      "version": "0.32.0",
+      "wasmPackage": "@jitl/quickjs-wasmfile-release-sync",
+      "wasmFile": "@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm",
+      "category": "QuickJS JavaScript Sandbox (Emscripten release-sync)",
+      "workload": "Sandboxed JS evaluation (algorithms, arrays, strings, Map, JSON.stringify)",
+      "original": {
+        "rawBytes": 503134,
+        "gzipBytes": 233588,
+        "brotliBytes": 199016,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 795.9,
+        "funcs": 1321,
+        "funcImports": 19,
+        "exports": 75,
+        "tableSlots": 470,
+        "dataBytes": 84533,
+        "v8CompileMs": {
+          "medianMs": 0.79,
+          "minMs": 0.73,
+          "maxMs": 0.81,
+          "samplesMs": [
+            0.73,
+            0.79,
+            0.81
+          ]
+        }
+      },
+      "static": {
+        "flags": [
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 503008,
+        "gzipBytes": 230548,
+        "brotliBytes": 198258,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 798.9,
+        "rawDeltaPct": -0.03,
+        "gzipDeltaPct": -1.3,
+        "brotliDeltaPct": -0.38,
+        "funcs": 1321,
+        "icfFoldedFuncs": 0,
+        "shakeMs": 53.03,
+        "v8CompileMs": {
+          "medianMs": 0.78,
+          "minMs": 0.77,
+          "maxMs": 0.8,
+          "samplesMs": [
+            0.78,
+            0.77,
+            0.8
+          ]
+        },
+        "parityVerified": true
+      },
+      "pgoTrace": {
+        "instrumentMs": 11.07,
+        "instancesTraced": 1,
+        "hotFuncs": 425,
+        "touchedDataBlocks": 413,
+        "executedBlockSites": 523
+      },
+      "pgoTrap": {
+        "flags": [
+          "--on-cold=trap",
+          "--gc-data-profile",
+          "--opt",
+          "--superopt",
+          "--icf=safe",
+          "--trim-data-zeros",
+          "--reorder-funcs",
+          "--strip-custom"
+        ],
+        "rawBytes": 203022,
+        "gzipBytes": 86831,
+        "brotliBytes": 75267,
+        "fitsCfFreeTier": true,
+        "cfHeadroomKiB": 939.2,
+        "rawDeltaPct": -59.65,
+        "gzipDeltaPct": -62.83,
+        "brotliDeltaPct": -62.18,
+        "funcs": 437,
+        "funcImports": 5,
+        "tableSlots": 61,
+        "dataBytes": 25877,
+        "profileDataZeroedBytes": 53230,
+        "prunedImportsCount": 14,
+        "cfTrampolines": null,
+        "cfSlotVerified": null,
+        "shakeMs": 20.77,
+        "v8CompileMs": {
+          "medianMs": 0.44,
+          "minMs": 0.44,
+          "maxMs": 0.47,
+          "samplesMs": [
+            0.44,
+            0.44,
+            0.47
+          ]
+        },
+        "v8CompileSpeedup": 1.8,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true
+      },
+      "pgoSplit": {
+        "flags": [
+          "--on-cold=split",
+          "--gc-data-profile",
+          "--trim-data-zeros",
+          "--strip-custom"
+        ],
+        "primary": {
+          "rawBytes": 232340,
+          "gzipBytes": 98279,
+          "brotliBytes": 83725,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 928,
+          "rawDeltaPct": -53.82,
+          "gzipDeltaPct": -57.93,
+          "brotliDeltaPct": -57.93,
+          "v8CompileMs": {
+            "medianMs": 0.54,
+            "minMs": 0.52,
+            "maxMs": 0.57,
+            "samplesMs": [
+              0.52,
+              0.57,
+              0.54
+            ]
+          },
+          "v8CompileSpeedup": 1.46
+        },
+        "secondary": {
+          "rawBytes": 295113,
+          "gzipBytes": 145480,
+          "brotliBytes": 125575,
+          "fitsCfFreeTier": true,
+          "cfHeadroomKiB": 881.9
+        },
+        "shakeMs": 8.3,
+        "wasmshakeCheck": true,
+        "wasmValidate": true,
+        "parityVerified": true,
+        "coldProbeLazyLoaded": false,
+        "splitLoads": 0,
+        "note": null
+      }
+    }
+  ]
+}

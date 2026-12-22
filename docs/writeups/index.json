@@ -1,0 +1,52 @@
+[
+  {
+    "slug": "gpu-lifting-wasm-to-wgsl",
+    "title": "Lifting Raw WebAssembly SIMD Loops to WebGPU WGSL Compute Shaders (Zero Source Code)",
+    "subtitle": "How gpu_lift.odin recovers affine induction variables, maps v128 f32x4 loops to vec4<f32>, coalesces RGBA byte stores into race-free array<u32>, and powers 3-tier WebGPU -> Wasm -> Zero-Wasm CSP fallback.",
+    "readingTime": "11 min read",
+    "tag": "GPU Lifting",
+    "accent": "#c084fc",
+    "heroStat": "546 B WGSL · 64/64 Bit-Exact",
+    "file": "01-gpu-lifting-wasm-to-wgsl.md"
+  },
+  {
+    "slug": "cracking-monolithic-wasm",
+    "title": "How We Shrank ONNX Runtime (-98.85%), FFmpeg (-95.56% gz), and ImageMagick (-98.60%) Without Recompiling",
+    "subtitle": "Breaking through C++/Rust vtable registries, opaque .data blobs, and startup init walls using 3-way relocation GC, packed i64 PGO, WSS1 preinit, lazy cold-data splitting, E-graph superoptimization, and O(log N) bisection.",
+    "readingTime": "12 min read",
+    "tag": "Binary Shrinking",
+    "accent": "#f472b6",
+    "heroStat": "14.16 MiB -> 166.2 KiB (-98.85%)",
+    "file": "02-cracking-monolithic-wasm.md"
+  },
+  {
+    "slug": "cloudflare-workers-edge-image",
+    "title": "Replacing a 200 MB Docker Image Server with a 770.8 KiB Cloudflare Workers Free-Tier Worker",
+    "subtitle": "Defeating workerd's WebAssembly.Module() lockdown with +227 B gz pre-compiled trampolines, a 4.7 KiB pure-Odin SIMD128 DCT JPEG decoder, SWAR integer resizing, and 110 ms 12/12 CDN masonry batches.",
+    "readingTime": "10 min read",
+    "tag": "Edge Runtime",
+    "accent": "#fb923c",
+    "heroStat": "770.8 KiB gz · 43.3 ms 12 MP",
+    "file": "03-cloudflare-workers-edge-image.md"
+  },
+  {
+    "slug": "formal-verification-and-attestation",
+    "title": "Machine-Proving a Wasm Tree-Shaker: 11 Edge-Case Bugs Closed with Lean 4 + Dual-Kernel Verification",
+    "subtitle": "36 theorems across 6 Odin files replayed in Lean 4 and odin-kernel (0 sorry, 0 native_decide), the subtle opt.odin:46 i64 underflow caught on re-verification, 1,200-case differential fuzzing, and SHA-256 build attestation.",
+    "readingTime": "10 min read",
+    "tag": "Formal Proofs",
+    "accent": "#34d399",
+    "heroStat": "36 Theorems · 11/11 Bugs Closed",
+    "file": "04-formal-verification-and-attestation.md"
+  },
+  {
+    "slug": "tanstack-and-effect-ui-architecture",
+    "title": "Zero-Dependency Edge Images & ThumbHash for TanStack Query and Effect UI",
+    "subtitle": "Strictly isolated @wasmshake/image-tanstack and @wasmshake/image-effect packages, SSR-safe stored-DEFLATE PNG ThumbHash decoding, Unpic-style zero-CLS srcSet, and Query Options vs Elm-Architecture Layers.",
+    "readingTime": "9 min read",
+    "tag": "UI Architecture",
+    "accent": "#38bdf8",
+    "heroStat": "0 Canvas · 0 Cross-Deps · 0 CLS",
+    "file": "05-tanstack-and-effect-ui-architecture.md"
+  }
+]

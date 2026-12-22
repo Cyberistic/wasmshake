@@ -1,4 +1,5 @@
 export {
+  buildEdgeImageSrcSet,
   buildEdgeImageUrl,
   buildEdgeMetaUrl,
   buildImageViewDescriptor,
@@ -23,6 +24,7 @@ export {
   type ImageFormat,
   type ImageLayout,
   type ImageModel,
+  type ImageSrcSetOptions,
   type ImageTransformerConfig,
   type ImageTransformerShape,
   type ImageUrlOptions,

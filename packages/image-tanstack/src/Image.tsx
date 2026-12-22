@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ImgHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes } from "react";
 import { useImageMeta } from "./query";
 import { thumbHashToDataURL } from "./thumbhash";
 import {
@@ -32,7 +32,7 @@ export interface ImageProps
 }
 
 /**
- * Drop-in `<Image>` component combining `next/image` + `@unpic/react` responsive ergonomics
+ * Drop-in `<Image>` component combining responsive ergonomics
  * with TanStack Query ThumbHash blur-up and Cloudflare CDN immutable caching.
  */
 export function Image({
@@ -59,6 +59,7 @@ export function Image({
   ...rest
 }: ImageProps) {
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
 
   const shouldFetchMeta = placeholder === "thumbhash" && !precomputedThumbhash;
   const metaQuery = useImageMeta(
@@ -67,6 +68,15 @@ export function Image({
   );
 
   const resolvedThumbhash = precomputedThumbhash ?? metaQuery.data?.thumbhash;
+
+  // Handle images that finished loading during SSR before React hydration attached onLoad
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setLoaded(true);
+      onMetrics?.({ loaded: true, src: el.currentSrc || src, thumbhash: resolvedThumbhash });
+    }
+  }, [src, resolvedThumbhash]);
   const placeholderUrl = precomputedThumbhash
     ? thumbHashToDataURL(precomputedThumbhash)
     : metaQuery.data?.placeholderDataUrl;
@@ -123,6 +133,7 @@ export function Image({
   return (
     <span style={wrapperStyle} className={className} data-image-engine="tanstack" data-loaded={loaded ? "true" : "false"}>
       <img
+        ref={imgRef}
         {...rest}
         src={attrs.src}
         srcSet={attrs.srcSet}

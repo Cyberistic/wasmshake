@@ -16,13 +16,13 @@
     "@tanstack/react-start": "1.169.2",
     "@wasmshake/image-effect": "file:../../packages/image-effect",
     "@wasmshake/image-tanstack": "file:../../packages/image-tanstack",
-    "effect": "4.1.2",
+    "effect": "4.2.1",
     "react": "19.2.4",
     "react-dom": "19.2.4"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.85",
-    "@effect/platform-node": "4.1.2",
+    "@effect/platform-node": "4.2.1",
     "@tailwindcss/vite": "4.3.2",
     "@types/node": "^22.0.0",
     "@types/react": "^19.2.0",

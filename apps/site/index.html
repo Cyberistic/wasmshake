@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WasmShake — Tree-Shake, Supercompile & GPU-Lift Any WebAssembly Binary</title>
+    <meta
+      name="description"
+      content="Zero-dependency WebAssembly tree-shaker, PGO pre-initializer, WebGPU WGSL compute lifter, and Cloudflare Workers edge image engine in pure Odin. Formally verified in Lean 4."
+    />
+    <meta name="color-scheme" content="dark light" />
+    <meta property="og:site_name" content="WasmShake" />
+    <meta property="og:title" content="WasmShake — Tree-Shake, Supercompile & GPU-Lift Any WebAssembly Binary" />
+    <meta
+      property="og:description"
+      content="Shrink ONNX Runtime -98.85%, FFmpeg -95.56% gz, ImageMagick -98.60%, lift Wasm SIMD loops straight to WebGPU WGSL, and run 5-codec edge image transforms on Cloudflare Workers Free Tier."
+    />
+    <meta property="og:image" content="https://wasmshake.sudokw.com/social.jpg" />
+    <meta property="og:url" content="https://wasmshake.sudokw.com/" />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="WasmShake — WebAssembly Tree-Shaker, Supercompiler & GPU Lifter" />
+    <meta name="twitter:image" content="https://wasmshake.sudokw.com/social.jpg" />
+    <link rel="icon" type="image/svg+xml" href="/wasmshake-taro.svg" />
+    <link rel="preload" as="image" href="/art/hero-sky-dark.jpg" />
+    <link rel="preconnect" href="https://api.fontshare.com" />
+    <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    />
+    <script>
+      (function () {
+        var dark = true;
+        try {
+          var stored = localStorage.getItem("wasmshake-site:theme");
+          if (stored === "light") dark = false;
+          else if (stored === "dark") dark = true;
+        } catch (e) {}
+        document.documentElement.classList.toggle("dark", dark);
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

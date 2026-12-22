@@ -1,0 +1,553 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --sans: "Satoshi", -apple-system, BlinkMacSystemFont, sans-serif;
+    --serif: "Instrument Serif", Georgia, serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+    --bg: #f8f6f2;
+    --surface: #ffffff;
+    --surface-2: #f1ede6;
+    --surface-glass: rgba(255, 255, 255, 0.78);
+    --ink: #131318;
+    --ink-2: #4b4a56;
+    --ink-3: #787687;
+    --line: rgba(19, 19, 24, 0.1);
+    --line-strong: rgba(19, 19, 24, 0.18);
+
+    --taro: #8b5cf6;
+    --taro-soft: #c9a7f5;
+    --matcha: #16a34a;
+    --matcha-soft: #a8e6a3;
+    --butter: #d97706;
+    --butter-soft: #ffe169;
+    --coral: #e11d48;
+    --coral-soft: #ff8fab;
+
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dark {
+    --bg: #0c0d14;
+    --surface: #131520;
+    --surface-2: #1a1d2b;
+    --surface-glass: rgba(18, 20, 32, 0.72);
+    --ink: #f4f3f8;
+    --ink-2: #b4b2c7;
+    --ink-3: #7c7a94;
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.17);
+
+    --taro: #c9a7f5;
+    --taro-soft: rgba(201, 167, 245, 0.16);
+    --matcha: #86efac;
+    --matcha-soft: rgba(134, 239, 172, 0.14);
+    --butter: #fde047;
+    --butter-soft: rgba(253, 224, 71, 0.14);
+    --coral: #fda4af;
+    --coral-soft: rgba(253, 164, 175, 0.15);
+  }
+
+  html {
+    scroll-behavior: smooth;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    overflow-x: hidden;
+  }
+}
+
+.font-mono-code {
+  font-family: var(--mono);
+}
+
+.font-editorial {
+  font-family: var(--serif);
+}
+
+/* Painted atmospheric hero sky (sheet.dipxsy.app inspired, dark & light swapped smoothly) */
+.hero-sky {
+  position: relative;
+  overflow: hidden;
+  background-color: #131426;
+}
+
+.hero-sky::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: url("/art/hero-sky-light.jpg");
+  background-size: cover;
+  background-position: center top;
+  opacity: 1;
+  transition: opacity 0.4s var(--ease-out);
+  pointer-events: none;
+}
+
+.dark .hero-sky::before {
+  background-image: url("/art/hero-sky-dark.jpg");
+}
+
+.hero-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(248, 246, 242, 0.08) 0%,
+    rgba(248, 246, 242, 0.04) 55%,
+    var(--bg) 100%
+  );
+  pointer-events: none;
+}
+
+.dark .hero-sky::after {
+  background: linear-gradient(
+    180deg,
+    rgba(12, 13, 20, 0.18) 0%,
+    rgba(12, 13, 20, 0.1) 52%,
+    var(--bg) 100%
+  );
+}
+
+/* Tactile glossy enamel app tile (sheet.dipxsy.app signature craft) */
+.app-tile {
+  --size: 46px;
+  --rim: 2px;
+  --curve: 12px;
+  --enamel: #232433;
+  width: var(--size);
+  height: var(--size);
+  border-radius: var(--curve);
+  background: linear-gradient(#ffffff, #e9e7f0);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.14),
+    0 2px 4px rgba(0, 0, 0, 0.12),
+    0 8px 18px -6px rgba(16, 19, 29, 0.35);
+  transition: transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out);
+}
+
+.dark .app-tile {
+  background: linear-gradient(#f5f3ff, #cbc6dc);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 4px 10px rgba(0, 0, 0, 0.35),
+    0 12px 24px -8px rgba(0, 0, 0, 0.55);
+}
+
+.app-tile:hover {
+  transform: translateY(-3px) scale(1.06);
+}
+
+.tile-face {
+  position: absolute;
+  inset: var(--rim);
+  border-radius: calc(var(--curve) - var(--rim));
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.05) 55%, transparent 74%, rgba(0, 0, 0, 0.14)),
+    var(--enamel);
+  display: grid;
+  place-items: center;
+  box-shadow:
+    inset 0 0 0 0.75px rgba(0, 0, 0, 0.22),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  color: #ffffff;
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: -0.02em;
+}
+
+/* Inline 3D glossy hero headline toy badges */
+.hero-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.14em;
+  width: 1.06em;
+  height: 1.06em;
+  border-radius: 0.28em;
+  margin: 0 0.12em;
+  position: relative;
+  box-shadow:
+    0 10px 24px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.55),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.25s var(--ease-out);
+}
+
+.hero-inline-badge:hover {
+  transform: rotate(-6deg) scale(1.08);
+}
+
+/* macOS Studio Workbench Frame */
+.studio-window {
+  background: rgba(17, 19, 29, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 32px 90px -20px rgba(4, 5, 12, 0.72),
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(22px);
+  color: #f3f2f8;
+}
+
+html:not(.dark) .studio-window {
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(19, 19, 24, 0.12);
+  box-shadow:
+    0 30px 80px -22px rgba(28, 22, 54, 0.24),
+    0 0 0 1px rgba(19, 19, 24, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #131318;
+}
+
+/* Glass pill */
+.glass-pill {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(14px);
+}
+
+html:not(.dark) .glass-pill {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(19, 19, 24, 0.12);
+}
+
+/* Tactile card surface */
+.craft-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  transition: border-color 0.2s var(--ease-out), transform 0.22s var(--ease-out), box-shadow 0.22s var(--ease-out);
+}
+
+.craft-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: 0 14px 36px -18px rgba(0, 0, 0, 0.28);
+}
+
+/* Subtle reveal animation */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rise-in {
+  animation: riseIn 0.6s var(--ease-out) both;
+}
+
+/* ===== Atmospheric Hero Breeze, Swaying Trees & Floating Particles ===== */
+.hero-sky::before {
+  animation: skyDrift 28s ease-in-out infinite alternate;
+  transform-origin: center center;
+}
+
+@keyframes skyDrift {
+  0% {
+    transform: scale(1.02) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(-1.2%, -0.8%, 0);
+  }
+}
+
+.breeze-layer {
+  color: rgba(139, 92, 246, 0.35);
+}
+
+.dark .breeze-layer {
+  color: rgba(216, 180, 254, 0.45);
+}
+
+.breeze-ribbon {
+  stroke-dasharray: 280 1200;
+  stroke-dashoffset: 1480;
+  opacity: 0;
+}
+
+.breeze-ribbon-1 {
+  animation: breezeGlide 11s ease-in-out infinite;
+}
+
+.breeze-ribbon-2 {
+  animation: breezeGlide 14s ease-in-out -4.5s infinite;
+}
+
+.breeze-ribbon-3 {
+  animation: breezeGlide 16s ease-in-out -8.5s infinite;
+}
+
+@keyframes breezeGlide {
+  0% {
+    stroke-dashoffset: 1480;
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.7;
+  }
+  72% {
+    opacity: 0.45;
+  }
+  100% {
+    stroke-dashoffset: -420;
+    opacity: 0;
+  }
+}
+
+/* Painterly tree fills — harmonized for light pastel day & dark twilight sky */
+.tree-grove {
+  opacity: 0.42;
+  filter: blur(0.4px);
+}
+
+.dark .tree-grove {
+  opacity: 0.52;
+}
+
+.tree-trunk-far {
+  fill: #988eb3;
+}
+
+.tree-trunk-near {
+  fill: #7d7399;
+}
+
+.tree-branch-near {
+  stroke: #7d7399;
+}
+
+.tree-foliage-far {
+  fill: #b9aed9;
+}
+
+.tree-foliage-mid {
+  fill: #a79bc9;
+}
+
+.tree-foliage-near {
+  fill: #9689bd;
+}
+
+.tree-foliage-highlight {
+  fill: #cbbef0;
+  opacity: 0.72;
+}
+
+.dark .tree-trunk-far {
+  fill: #1b1830;
+}
+
+.dark .tree-trunk-near {
+  fill: #131126;
+}
+
+.dark .tree-branch-near {
+  stroke: #131126;
+}
+
+.dark .tree-foliage-far {
+  fill: #241e42;
+}
+
+.dark .tree-foliage-mid {
+  fill: #1c1836;
+}
+
+.dark .tree-foliage-near {
+  fill: #15122b;
+}
+
+.dark .tree-foliage-highlight {
+  fill: #47367a;
+  opacity: 0.45;
+}
+
+/* Organic staggered wind sway for trees and canopies */
+.tree-sway-slow {
+  animation: treeSway 9.5s ease-in-out infinite;
+}
+
+.tree-sway-slow-alt {
+  animation: treeSwayAlt 10.5s ease-in-out -2.2s infinite;
+}
+
+.tree-sway-med {
+  animation: treeSway 7.2s ease-in-out -1.1s infinite;
+}
+
+.tree-sway-med-alt {
+  animation: treeSwayAlt 7.8s ease-in-out -3.4s infinite;
+}
+
+.tree-sway-fast {
+  animation: treeSway 5.6s ease-in-out -0.7s infinite;
+}
+
+.tree-sway-fast-alt {
+  animation: treeSwayAlt 6.1s ease-in-out -2.8s infinite;
+}
+
+.canopy-rustle-1 {
+  animation: canopyRustle 5.4s ease-in-out infinite;
+}
+
+.canopy-rustle-2 {
+  animation: canopyRustle 6.3s ease-in-out -1.9s infinite;
+}
+
+@keyframes treeSway {
+  0%,
+  100% {
+    transform: rotate(-1.4deg) skewX(-0.5deg);
+  }
+  42% {
+    transform: rotate(2.4deg) skewX(1.1deg);
+  }
+  68% {
+    transform: rotate(0.9deg) skewX(0.4deg);
+  }
+}
+
+@keyframes treeSwayAlt {
+  0%,
+  100% {
+    transform: rotate(-1.1deg) skewX(-0.4deg);
+  }
+  46% {
+    transform: rotate(2.6deg) skewX(1.2deg);
+  }
+  74% {
+    transform: rotate(0.6deg) skewX(0.2deg);
+  }
+}
+
+@keyframes canopyRustle {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(6px, -2px, 0) scale(1.018, 0.992);
+  }
+}
+
+/* Floating atmospheric particles */
+.hero-particle {
+  position: absolute;
+  display: block;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+
+.hero-particle-mote {
+  border-radius: 9999px;
+  filter: blur(0.6px);
+  box-shadow: 0 0 12px currentColor;
+  animation: particleFloat linear infinite;
+}
+
+.hero-particle-spark {
+  border-radius: 9999px;
+  box-shadow: 0 0 10px currentColor, 0 0 20px currentColor;
+  animation: particleSpark ease-in-out infinite;
+}
+
+.hero-particle-petal {
+  border-radius: 75% 15% 75% 15%;
+  opacity: 0;
+  animation: petalDrift ease-in-out infinite;
+}
+
+@keyframes particleFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.7);
+  }
+  20% {
+    opacity: 0.72;
+  }
+  75% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x, 80px), var(--drift-y, -100px), 0) scale(1.15);
+  }
+}
+
+@keyframes particleSpark {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.5);
+  }
+  25% {
+    opacity: 0.95;
+    transform: translate3d(calc(var(--drift-x, 60px) * 0.3), calc(var(--drift-y, -90px) * 0.3), 0) scale(1.2);
+  }
+  55% {
+    opacity: 0.35;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x, 60px), var(--drift-y, -90px), 0) scale(0.6);
+  }
+}
+
+@keyframes petalDrift {
+  0% {
+    opacity: 0;
+    transform: translate3d(-16px, -8px, 0) rotate(0deg) scale(0.85);
+  }
+  16% {
+    opacity: 0.75;
+  }
+  50% {
+    transform: translate3d(calc(var(--drift-x, 120px) * 0.52), calc(var(--drift-y, 20px) * 0.5 + 14px), 0) rotate(135deg) scale(1.05);
+  }
+  82% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift-x, 120px), var(--drift-y, 20px), 0) rotate(290deg) scale(0.8);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-sky::before,
+  .breeze-ribbon,
+  .tree-sway-slow,
+  .tree-sway-slow-alt,
+  .tree-sway-med,
+  .tree-sway-med-alt,
+  .tree-sway-fast,
+  .tree-sway-fast-alt,
+  .canopy-rustle-1,
+  .canopy-rustle-2,
+  .hero-particle {
+    animation: none !important;
+  }
+}

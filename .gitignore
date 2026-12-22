@@ -10,6 +10,13 @@ examples/edge-image-transform/package-lock.json
 examples/masonry-start/dist/
 examples/masonry-start/package-lock.json
 examples/masonry-start/.tanstack/
+examples/effect-ui-showcase/dist/
+examples/effect-ui-showcase/package-lock.json
+apps/site/dist/
+apps/site/package-lock.json
+packages/*/package-lock.json
+video-launch/.hyperframes/
+video-launch/out/
 .env
 .env.*
 .alchemy/
