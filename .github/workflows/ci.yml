@@ -57,7 +57,7 @@ jobs:
             if (JSON.stringify(r.exports) !== JSON.stringify(['init','used'])) { console.error('Bad AST exports:', r); process.exit(1); }
             const selfBin = fs.readFileSync('./wasmshake.wasm');
             const sh = shakeWasmInProcess(selfBin, { exportsList: ['memory', 'ws_out_len'], pruneIndirectBySig: true, trimDataZeros: true, icf: 'safe', opt: true, superopt: true, reorderFuncs: true, stripCustom: true });
-            if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs > 2 || sh.bytes.length >= 120000) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
+            if (!WebAssembly.validate(sh.bytes) || sh.report.keptFuncs > 2 || sh.bytes.length - sh.report.keptDataBytes >= 4096) { console.error('Bad wasmshake.wasm result:', sh.report); process.exit(1); }
             execFileSync('../../wasmshake', ['shake', './wasmshake.wasm', '-o', '/tmp/ci_nat.wasm', '--exports=memory,ws_out_len', '--prune-indirect-by-sig', '--trim-data-zeros', '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom']);
             if (Buffer.compare(sh.bytes, fs.readFileSync('/tmp/ci_nat.wasm')) !== 0) { console.error('wasmshake.wasm != native binary!'); process.exit(1); }
             const dtsWasm = generateDtsInProcess(sh.bytes);
