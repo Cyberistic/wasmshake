@@ -34,6 +34,26 @@
 
 ---
 
+## Self-Healing: `wasmshake heal`
+
+A profile-guided binary traps where its training never went. Production trap stacks (V8 prints `wasm-function[N]:0x<offset>` per frame) say exactly where:
+
+```bash
+wasmshake heal app.wasm app.shaken.wasm --trace=trace.json --logs=traps.log -o trace.json
+wasmshake shake app.wasm -o app.shaken.wasm --profile=trace.json --on-cold=trap   # rebuild
+```
+
+`heal` uses `verify-shake`'s instruction alignment to map each trap site back to the original function it stands for. That's the callee of the original `call`, or for `call_indirect` every function of that signature in the table. It adds those functions, plus everything they call directly (`--exact` disables that), to the trace. `--dry-run` only reports. `wasmshake auto --check` uses the same mapping to say where a held-out workload trapped. For `--on-cold=split` builds there are no traps: the split runtime's `onColdLoad` hook reports the stack when the cold half loads, and `wasmshake heal … --secondary=<cold.wasm>` maps the trampoline in it to the original function, which the next build keeps in the hot half. `verify-shake --secondary=<cold.wasm>` proves a split pair fail-stop by linking it back into one module first. `examples/edge-image-transform` wires this into a loop: the Worker's split codecs log `wasmshake.cold_load` to Workers Logs, `npm run heal -- --from-cloudflare --rebuild` heals each codec, and `npm run deploy` ships it. On photon, PNG formats outside the training set (16-bit, 1/2/4-bit greyscale, palette, tRNS) went from 12/17 trapping to 0/17 in two heal rounds for +1.5 KiB gz.
+
+## TypeScript 7.1 Content Mapper for `.wasm`
+
+TypeScript 7.1's content mappers let `tsc` and editors type-check non-TS files. `wasmshake` ships one for `.wasm`, so `import { add, memory } from "./app.wasm"` is checked against the binary's real exports with no generated `.d.ts`. Against a shaken binary, importing an export that was shaken out is a compile error (`TS2305`).
+
+```jsonc
+// tsconfig.json (run tsc --runExternalCode; in VS Code, allow content mappers for the workspace)
+{ "contentMappers": [{ "package": "wasmshake" }] }
+```
+
 ## Install & Quickstart
 
 ### Build from Source (Requires [Odin](https://odin-lang.org/))

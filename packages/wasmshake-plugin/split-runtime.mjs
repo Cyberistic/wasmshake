@@ -95,6 +95,35 @@ export function isSplitPrimaryModule(mod) {
 }
 
 /**
+ * Instantiate a split pair from precompiled modules only: no code path compiles Wasm, so it is safe
+ * where runtime compilation is forbidden (Cloudflare Workers, which import .wasm as CompiledWasm).
+ * The secondary is instantiated synchronously on the first call into cold code.
+ *
+ * @param {WebAssembly.Module} primaryModule
+ * @param {WebAssembly.Module} secondaryModule
+ * @param {WebAssembly.Imports} [baseImports]
+ * @param {{ onColdLoad?: (stack: string | undefined) => void }} [options]
+ */
+export function instantiateSplitModulesSync(primaryModule, secondaryModule, baseImports = {}, options = {}) {
+  let primaryInstance = null;
+  let loaded = false;
+  const load = () => {
+    if (loaded) return;
+    if (!primaryInstance) {
+      throw new Error('wasmshake split: cold code ran before the primary finished instantiating (include start-function callees in the trace)');
+    }
+    options.onColdLoad?.(new Error('wasmshake cold load').stack);
+    new WebAssembly.Instance(secondaryModule, { ...baseImports, __ws_prim: primaryInstance.exports });
+    loaded = true;
+  };
+  primaryInstance = new WebAssembly.Instance(
+    primaryModule,
+    isSplitPrimaryModule(primaryModule) ? { ...baseImports, __ws_split: { load } } : baseImports,
+  );
+  return { instance: primaryInstance };
+}
+
+/**
  * Synchronously instantiate a WasmShake split primary module with on-demand lazy loading
  * of its secondary module on the first call to any cold function.
  *
@@ -102,7 +131,7 @@ export function isSplitPrimaryModule(mod) {
  * @param {() => BufferSource | WebAssembly.Module} loadSecondarySource
  * @param {WebAssembly.Imports} [baseImports]
  */
-export function instantiateSplitWasmSync(primarySource, loadSecondarySource, baseImports = {}) {
+export function instantiateSplitWasmSync(primarySource, loadSecondarySource, baseImports = {}, options = {}) {
   const primaryModule = primarySource instanceof WebAssembly.Module
     ? primarySource
     : new WebAssembly.Module(primarySource);
@@ -115,6 +144,9 @@ export function instantiateSplitWasmSync(primarySource, loadSecondarySource, bas
 
   const loadSecondary = () => {
     if (secondaryLoaded) return;
+    // The stack passes through the primary's trampoline: `wasmshake heal --secondary` maps it to
+    // the cold function that was needed, so the next build can keep it in the primary.
+    options.onColdLoad?.(new Error('wasmshake cold load').stack);
     if (!primaryInstance) {
       throw new Error('wasmshake split: secondary load triggered before primary instantiation completed (include start-function callees in trace)');
     }
@@ -156,7 +188,7 @@ export function instantiateSplitWasmSync(primarySource, loadSecondarySource, bas
  * @param {() => BufferSource | WebAssembly.Module} loadSecondarySource
  * @param {WebAssembly.Imports} [baseImports]
  */
-export async function instantiateSplitWasm(primarySource, loadSecondarySource, baseImports = {}) {
+export async function instantiateSplitWasm(primarySource, loadSecondarySource, baseImports = {}, options = {}) {
   const primaryModule = primarySource instanceof WebAssembly.Module
     ? primarySource
     : await WebAssembly.compile(primarySource);
@@ -169,6 +201,9 @@ export async function instantiateSplitWasm(primarySource, loadSecondarySource, b
 
   const loadSecondary = () => {
     if (secondaryLoaded) return;
+    // The stack passes through the primary's trampoline: `wasmshake heal --secondary` maps it to
+    // the cold function that was needed, so the next build can keep it in the primary.
+    options.onColdLoad?.(new Error('wasmshake cold load').stack);
     if (!primaryInstance) {
       throw new Error('wasmshake split: secondary load triggered before primary instantiation completed (include start-function callees in trace)');
     }

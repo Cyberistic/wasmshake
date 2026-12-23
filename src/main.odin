@@ -31,7 +31,8 @@ Usage:
   wasmshake fuse           <a.wasm> <b.wasm> [<c.wasm>...] [--prefixes=a_,b_,...] -o <fused.wasm> [--dts-out=<out.d.ts>] [--no-opt] [--strip-custom] [--quiet] [--report-json]
   wasmshake shake          <in.wasm> -o <out.wasm> [options]
   wasmshake check          <in.wasm>
-  wasmshake verify-shake   <orig.wasm> <shaken.wasm> [--host-table-calls]   (prove the shaken binary is fail-stop: same result or trap)
+  wasmshake verify-shake   <orig.wasm> <shaken.wasm> [--secondary=<sec.wasm>] [--host-table-calls]   (prove the shaken binary is fail-stop: same result or trap)
+  wasmshake heal           <orig.wasm> <shaken.wasm> --trace=<trace.json> --logs=<file> [--secondary=<sec.wasm>] [-o <out.json>] [--dry-run] [--exact]   (add the functions behind logged traps or cold loads, and their callees, to the profile)
 
 Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
@@ -216,11 +217,14 @@ cmd_verify_shake :: proc(args: []string) -> int {
 	paths: [dynamic]string
 	defer delete(paths)
 	host_table_calls := false
+	secondary_path := ""
 	for arg in args {
-		if arg == "--host-table-calls" { host_table_calls = true } else { append(&paths, arg) }
+		if arg == "--host-table-calls" { host_table_calls = true }
+		else if strings.has_prefix(arg, "--secondary=") { secondary_path = arg[len("--secondary="):] }
+		else { append(&paths, arg) }
 	}
 	if len(paths) != 2 {
-		fmt.eprintln("error: verify-shake requires <orig.wasm> <shaken.wasm> [--host-table-calls]")
+		fmt.eprintln("error: verify-shake requires <orig.wasm> <shaken.wasm> [--secondary=<sec.wasm>] [--host-table-calls]")
 		return 2
 	}
 	mods: [2]wasm.Module
@@ -239,6 +243,25 @@ cmd_verify_shake :: proc(args: []string) -> int {
 	}
 	defer for &m in mods { wasm.module_destroy(&m) }
 
+	// --on-cold=split: link primary + secondary into one module, then verify that. (When nothing
+	// was cold the secondary is empty and the primary is verified alone.)
+	if secondary_path != "" {
+		sdata, serr := os.read_entire_file(secondary_path, context.allocator)
+		if serr != nil { fmt.eprintf("error: failed to read %s: %v\n", secondary_path, serr); return 2 }
+		sm, sperr := wasm.parse_module(sdata)
+		if sperr != .None { fmt.eprintf("error: failed to parse %s: %v\n", secondary_path, sperr); return 2 }
+		defer wasm.module_destroy(&sm)
+		merged, srep, mreason := wasm.merge_split_pair(&mods[1], &sm)
+		if mreason != "" { fmt.printf("FAIL %s + %s: %s\n", paths[1], secondary_path, mreason); return 1 }
+		if merged != nil {
+			mm, mperr := wasm.parse_module(merged)
+			if mperr != .None { fmt.printf("FAIL %s + %s: merged module does not parse (%v)\n", paths[1], secondary_path, mperr); return 1 }
+			wasm.module_destroy(&mods[1])
+			mods[1] = mm
+			fmt.printf("split pair linked: %d trampolines -> direct calls, %d secondary functions\n", srep.trampolines, srep.secondary_funcs)
+		}
+	}
+
 	rep, reason := wasm.verify_shake(&mods[0], &mods[1], host_table_calls)
 	if reason != "" {
 		fmt.printf("FAIL %s: %s\n", paths[1], reason)
@@ -247,6 +270,222 @@ cmd_verify_shake :: proc(args: []string) -> int {
 	}
 	fmt.printf("OK %s is fail-stop w.r.t. %s: %d kept, %d trap stubs, %d imports, %d globals, %d table slots (%d emptied), %d B memory image identical\n",
 		paths[1], paths[0], rep.kept_funcs, rep.stub_funcs, rep.imported_funcs, rep.globals, rep.table_slots, rep.emptied_slots, rep.memory_bytes)
+	return 0
+}
+
+// wasmshake heal: turn production trap stacks into profile additions. Each trap stack names the
+// shaken function and byte offset (`wasm-function[N]:0x<off>`); verify-shake maps that site back
+// to the original instruction, and the function it calls is added to the trace, so the next build
+// keeps it. A trap inside a shared stub is attributed to its caller's call site.
+cmd_heal :: proc(args: []string) -> int {
+	orig_path, shaken_path, trace_path, logs_path, out_path, secondary_path := "", "", "", "", "", ""
+	dry_run, host_table_calls, exact := false, false, false
+	for i := 0; i < len(args); i += 1 {
+		arg := args[i]
+		switch {
+		case strings.has_prefix(arg, "--trace="): trace_path = arg[len("--trace="):]
+		case strings.has_prefix(arg, "--logs="):  logs_path = arg[len("--logs="):]
+		case strings.has_prefix(arg, "--out="):   out_path = arg[len("--out="):]
+		case strings.has_prefix(arg, "--secondary="): secondary_path = arg[len("--secondary="):]
+		case arg == "-o" && i + 1 < len(args):     i += 1; out_path = args[i]
+		case arg == "--dry-run":                  dry_run = true
+		case arg == "--host-table-calls":         host_table_calls = true
+		case arg == "--exact":                    exact = true
+		case !strings.has_prefix(arg, "-") && orig_path == "":   orig_path = arg
+		case !strings.has_prefix(arg, "-") && shaken_path == "": shaken_path = arg
+		case:
+			fmt.eprintf("error: unknown heal option: %s\n", arg)
+			return 2
+		}
+	}
+	if orig_path == "" || shaken_path == "" || trace_path == "" || logs_path == "" {
+		fmt.eprintln("error: heal requires <orig.wasm> <shaken.wasm> --trace=<trace.json> --logs=<file> [--secondary=<sec.wasm>] [-o <out.json>] [--dry-run] [--exact] [--host-table-calls]")
+		return 2
+	}
+	if out_path == "" { out_path = trace_path }
+
+	read :: proc(path: string) -> ([]u8, bool) {
+		data, err := os.read_entire_file(path, context.allocator)
+		if err != nil { fmt.eprintf("error: failed to read %s: %v\n", path, err); return nil, false }
+		return data, true
+	}
+	orig_data, ok1 := read(orig_path)
+	shaken_data, ok2 := read(shaken_path)
+	trace_data, ok3 := read(trace_path)
+	logs_data, ok4 := read(logs_path)
+	if !(ok1 && ok2 && ok3 && ok4) { return 2 }
+	a, aerr := wasm.parse_module(orig_data)
+	b, berr := wasm.parse_module(shaken_data)
+	if aerr != .None || berr != .None { fmt.eprintln("error: failed to parse the wasm inputs"); return 2 }
+	defer { wasm.module_destroy(&a); wasm.module_destroy(&b) }
+
+	// --on-cold=split: there are no traps; the worker logs a stack when a trampoline loads the
+	// secondary. Map each logged trampoline to the original cold function it forwards to and keep it.
+	split_targets: [dynamic]u32 // original defined-function indices behind logged trampolines
+	defer delete(split_targets)
+	if secondary_path != "" {
+		sdata, ok5 := read(secondary_path)
+		if !ok5 { return 2 }
+		sm, sperr := wasm.parse_module(sdata)
+		if sperr != .None { fmt.eprintln("error: failed to parse the secondary"); return 2 }
+		defer wasm.module_destroy(&sm)
+		merged, srep, mreason := wasm.merge_split_pair(&b, &sm)
+		if mreason != "" || merged == nil { fmt.printf("FAIL split pair: %s\n", mreason); return 1 }
+		mm, mperr := wasm.parse_module(merged)
+		if mperr != .None { fmt.eprintln("error: merged module does not parse"); return 1 }
+		defer wasm.module_destroy(&mm)
+		pairs: []u32
+		_, vreason := wasm.verify_shake(&a, &mm, host_table_calls, nil, nil, &pairs)
+		if vreason != "" { fmt.printf("FAIL %s + %s is not a verified split of %s: %s\n", shaken_path, secondary_path, orig_path, vreason); return 1 }
+		ls := string(logs_data)
+		for line in strings.split_lines_iterator(&ls) {
+			rest := line
+			for {
+				k := strings.index(rest, "wasm-function[")
+				if k < 0 { break }
+				rest = rest[k + len("wasm-function["):]
+				e := strings.index(rest, "]")
+				if e < 0 { break }
+				f, okf := strconv.parse_int(rest[:e])
+				if !okf || f < 0 || f >= len(srep.alias) || srep.alias[f] == u32(f) { continue }
+				target := srep.alias[f]
+				for t, orig in pairs {
+					if t != target || u32(orig) < a.n_func_imports { continue }
+					d := u32(orig) - a.n_func_imports
+					dup := false
+					for x in split_targets { if x == d { dup = true } }
+					if !dup {
+						append(&split_targets, d)
+						fmt.printf("  trampoline wasm-function[%d] -> original func %d %s\n", f, orig, a.func_names[u32(orig)] or_else "")
+					}
+				}
+				break // the first trampoline frame is the cold entry point
+			}
+		}
+	}
+
+	// One probe per trap event: the top frame, or its caller when the top frame is a shared stub.
+	probes: [dynamic]wasm.Verify_Probe
+	defer delete(probes)
+	logs := string(logs_data)
+	for line in strings.split_lines_iterator(&logs) {
+		frames: [dynamic][2]int
+		defer delete(frames)
+		rest := line
+		for {
+			k := strings.index(rest, "wasm-function[")
+			if k < 0 { break }
+			rest = rest[k + len("wasm-function["):]
+			e := strings.index(rest, "]:0x")
+			if e < 0 { break }
+			fidx, okf := strconv.parse_int(rest[:e])
+			hex := rest[e + 4:]
+			n := 0
+			for n < len(hex) && strings.index_byte("0123456789abcdefABCDEF", hex[n]) >= 0 { n += 1 }
+			off, oko := strconv.parse_int(hex[:n], 16)
+			if okf && oko { append(&frames, [2]int{fidx, off}) }
+		}
+		if len(frames) == 0 { continue }
+		site := frames[0]
+		f := u32(site[0])
+		if f >= b.n_func_imports && int(f - b.n_func_imports) < len(b.codes) {
+			body := b.codes[f - b.n_func_imports]
+			if len(body) == 3 && body[0] == 0 && body[1] == 0 && body[2] == 0x0B && len(frames) > 1 { site = frames[1] }
+		}
+		dup := false
+		for p in probes { if p.func == u32(site[0]) && p.offset == site[1] { dup = true } }
+		if !dup { append(&probes, wasm.Verify_Probe{func = u32(site[0]), offset = site[1]}) }
+	}
+	if secondary_path != "" { clear(&probes) }
+	if len(probes) == 0 && len(split_targets) == 0 {
+		fmt.println("heal: no wasm trap or cold-load stacks (wasm-function[N]:0x...) found in the logs")
+		return 0
+	}
+
+	reason := ""
+	if len(probes) > 0 { _, reason = wasm.verify_shake(&a, &b, host_table_calls, probes[:], shaken_data) }
+	if reason != "" {
+		fmt.printf("FAIL %s is not a verified shake of %s: %s\n", shaken_path, orig_path, reason)
+		return 1
+	}
+
+	prof, perr := wasm.parse_profile_data(trace_data, len(a.codes))
+	if perr != .None { fmt.eprintf("error: invalid trace %s: %v\n", trace_path, perr); return 2 }
+	defer wasm.profile_data_destroy(&prof)
+	added: [dynamic]u32
+	defer delete(added)
+	for d in split_targets {
+		if int(d) < len(prof.hot_defs) && prof.hot_defs[d] { continue }
+		append(&added, d)
+	}
+	for p in probes {
+		if !p.found {
+			fmt.printf("  wasm-function[%d]:0x%x: not a site in this binary (another module?), skipped\n", p.func, p.offset)
+			continue
+		}
+		name := a.func_names[p.orig_func] or_else ""
+		cands := wasm.heal_candidates(&a, p)
+		defer delete(cands)
+		if len(cands) == 0 {
+			fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s (op 0x%02x): not a call, likely a pruned branch; rebuild without --prune-cold-blocks to cover it\n", p.func, p.offset, p.orig_func, name, p.orig_op)
+			continue
+		}
+		fresh := 0
+		for c in cands {
+			already := int(c) < len(prof.hot_defs) && prof.hot_defs[c]
+			for x in added { if x == c { already = true } }
+			if !already { append(&added, c); fresh += 1 }
+		}
+		callee := ""
+		if p.orig_op == 0x10 || p.orig_op == 0x12 { callee = a.func_names[p.imm0] or_else "" }
+		fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s calls %s%s: keep %d function(s)\n",
+			p.func, p.offset, p.orig_func, name, p.orig_op == 0x11 || p.orig_op == 0x13 ? "indirect " : "", callee, fresh)
+	}
+	// By default also keep everything the healed functions call directly, transitively: a trap only
+	// reveals the first cold function on a path, and keeping its callees fixes the whole path in one
+	// rebuild instead of one rebuild per level. --exact keeps only the trapping callees.
+	if !exact {
+		for i := 0; i < len(added); i += 1 {
+			refs: wasm.Expr_Refs
+			defer wasm.expr_refs_destroy(&refs)
+			if wasm.scan_code_body(a.codes[added[i]], &refs) != .None { continue }
+			for c in refs.calls {
+				if c < a.n_func_imports { continue }
+				d := c - a.n_func_imports
+				known := int(d) < len(prof.hot_defs) && prof.hot_defs[d]
+				for x in added { if x == d { known = true } }
+				if !known { append(&added, d) }
+			}
+		}
+	}
+	if len(added) == 0 || dry_run {
+		fmt.printf("heal: %d trap site(s), %d function(s) to add%s\n", len(probes), len(added), dry_run ? " (dry run, trace unchanged)" : "")
+		return 0
+	}
+
+	// Insert the new defined-function indices at the front of executed_funcs, keeping every other
+	// field of the trace (data/block traces) byte-for-byte.
+	src := string(trace_data)
+	at := -1
+	for key in ([]string{`"executed_funcs":[`, `"executedFuncs":[`}) {
+		if k := strings.index(src, key); k >= 0 { at = k + len(key); break }
+	}
+	if at < 0 && len(src) > 0 && src[0] == '[' { at = 1 }
+	if at < 0 { fmt.eprintln("error: trace has no executed_funcs array"); return 2 }
+	sb := strings.builder_make()
+	defer strings.builder_destroy(&sb)
+	strings.write_string(&sb, src[:at])
+	for x, i in added {
+		if i > 0 { strings.write_byte(&sb, ',') }
+		strings.write_u64(&sb, u64(x))
+	}
+	if at < len(src) && src[at] != ']' { strings.write_byte(&sb, ',') }
+	strings.write_string(&sb, src[at:])
+	if werr := os.write_entire_file(out_path, transmute([]u8)strings.to_string(sb)); werr != nil {
+		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
+		return 1
+	}
+	fmt.printf("heal: %d trap site(s) -> +%d function(s) in %s; rebuild with --profile=%s\n", len(probes), len(added), out_path, out_path)
 	return 0
 }
 
@@ -412,6 +651,10 @@ cmd_shake :: proc(args: []string) -> int {
 	defer delete(closed_table_list)
 	keep_funcs_list := make([dynamic]u32)
 	defer delete(keep_funcs_list)
+	keep_patterns_list := make([dynamic]string)
+	defer delete(keep_patterns_list)
+	has_keep_runtime := false
+	has_keep_pattern := false
 
 	i := 0
 	for i < len(args) {
@@ -464,8 +707,11 @@ cmd_shake :: proc(args: []string) -> int {
 			dts_out_path = arg[len("--dts-out="):]
 		} else if arg == "--static-only" {
 			static_only = true
-		} else if arg == "--gc-data-profile" {
+		} else if arg == "--gc-data-profile" || arg == "--gc-data-profile=unguarded" {
 			opts.gc_data_profile = true
+		} else if arg == "--gc-data-profile=guarded" {
+			opts.gc_data_profile = true
+			opts.gc_data_profile_guarded = true
 		} else if arg == "--prune-cold-blocks" {
 			opts.prune_cold_blocks = true
 		} else if arg == "--opt" {
@@ -491,6 +737,23 @@ cmd_shake :: proc(args: []string) -> int {
 					return 2
 				}
 			}
+		} else if strings.has_prefix(arg, "--keep-pattern=") {
+			pat := arg[len("--keep-pattern="):]
+			if len(pat) == 0 {
+				fmt.eprintln("error: --keep-pattern requires a non-empty regex")
+				return 2
+			}
+			append(&keep_patterns_list, pat)
+			has_keep_pattern = true
+		} else if strings.has_prefix(arg, "--keep-runtime=") {
+			rt := arg[len("--keep-runtime="):]
+			pat, ok := wasm.keep_runtime_pattern(rt)
+			if !ok {
+				fmt.eprintf("error: unknown --keep-runtime preset %q (supported: go)\n", rt)
+				return 2
+			}
+			append(&keep_patterns_list, pat)
+			has_keep_runtime = true
 		} else if strings.has_prefix(arg, "--attest=") {
 			attest_out_path = arg[len("--attest="):]
 		} else if strings.has_prefix(arg, "--leadin-receipt=") {
@@ -557,6 +820,8 @@ cmd_shake :: proc(args: []string) -> int {
 		else if opts.prune_cold_blocks { bad = "--prune-cold-blocks" }
 		else if split_out_path != "" || split_dir != "" { bad = "--split-out/--split-dir" }
 		else if len(keep_funcs_list) > 0 { bad = "--keep-funcs" }
+		else if has_keep_pattern { bad = "--keep-pattern" }
+		else if has_keep_runtime { bad = "--keep-runtime" }
 		if bad != "" {
 			fmt.eprintf("error: --static-only forbids %s (profile-guided removal)\n", bad)
 			return 2
@@ -594,6 +859,18 @@ cmd_shake :: proc(args: []string) -> int {
 		}
 		for ex in jres.exports {
 			append(&exports_list, ex)
+		}
+	}
+
+	if len(keep_patterns_list) > 0 {
+		matched_defs, merr := wasm.match_keep_patterns(&m, keep_patterns_list[:])
+		if merr != "" {
+			fmt.eprintf("error: %s\n", merr)
+			return 2
+		}
+		defer delete(matched_defs)
+		for d in matched_defs {
+			append(&keep_funcs_list, d)
 		}
 	}
 
@@ -2481,6 +2758,8 @@ main :: proc() {
 		code = cmd_check(rest)
 	case "verify-shake":
 		code = cmd_verify_shake(rest)
+	case "heal":
+		code = cmd_heal(rest)
 	case "-h", "--help", "help":
 		print_usage()
 		code = 0

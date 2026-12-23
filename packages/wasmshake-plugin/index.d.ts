@@ -464,15 +464,28 @@ export function preinitWasm<T = unknown>(
 export function extractTraceFromInstance(instance: WebAssembly.Instance): WasmshakeTrace;
 export function resetTraceOnInstance(instance: WebAssembly.Instance): void;
 export function isSplitPrimaryModule(mod: WebAssembly.Module): boolean;
+/** `onColdLoad(stack)` runs once when the secondary loads; the stack names the trampoline (`wasmshake heal --secondary`). */
+export interface SplitInstanceOptions {
+  onColdLoad?: (stack: string | undefined) => void;
+}
+/** Split pair from precompiled modules only (no runtime compilation; Cloudflare Workers). */
+export function instantiateSplitModulesSync(
+  primaryModule: WebAssembly.Module,
+  secondaryModule: WebAssembly.Module,
+  baseImports?: WebAssembly.Imports,
+  options?: SplitInstanceOptions,
+): { instance: WebAssembly.Instance };
 export function instantiateSplitWasmSync(
   primarySource: BufferSource | WebAssembly.Module,
   loadSecondarySource: () => BufferSource | WebAssembly.Module,
   baseImports?: WebAssembly.Imports,
+  options?: SplitInstanceOptions,
 ): SplitInstanceResult;
 export function instantiateSplitWasm(
   primarySource: BufferSource | WebAssembly.Module,
   loadSecondarySource: () => BufferSource | WebAssembly.Module,
   baseImports?: WebAssembly.Imports,
+  options?: SplitInstanceOptions,
 ): Promise<SplitInstanceResult>;
 export function instantiateMultiSplitWasmSync<TExports = WebAssembly.Exports>(
   primarySource: BufferSource | WebAssembly.Module,

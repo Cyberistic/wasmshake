@@ -1,0 +1,38 @@
+name: Trust Verification
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  trust:
+    name: Build, Fuzz & Mutate-Verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Odin
+        uses: laytan/setup-odin@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          release: latest
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Build CLI (-vet)
+        run: make build
+
+      - name: Run differential fuzzer (incl. fail-stop trap+data-guarded)
+        run: node scripts/fuzz_wasmshake.mjs
+
+      - name: Run verify-shake code-section mutation suite
+        run: node scripts/mutate_verify.mjs

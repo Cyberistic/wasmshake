@@ -27,8 +27,9 @@ Shake_Options :: struct {
 	profile_hot_defs:      []bool,   // len == len(m.codes); true iff defined func executed in trace
 	cold_policy:           Cold_Policy,
 	// v0.4.0 Extreme shrinking passes:
-	gc_data_profile:       bool,     // Pass A: zero untouched .data blocks from profile (implies trim_data_zeros)
-	profile_data_min:      u32,
+	gc_data_profile:         bool,     // Pass A: zero untouched .data blocks from profile (implies trim_data_zeros)
+	gc_data_profile_guarded: bool,     // Fail-stop Pass A: zero untouched .data blocks AND guard every memory-0 read
+	profile_data_min:        u32,
 	profile_data_block:    u32,
 	profile_hot_data:      []bool,   // len == num_blocks
 	prune_cold_blocks:     bool,     // Pass B: replace cold if/else/switch arms with 1-byte `unreachable`
@@ -86,6 +87,7 @@ Shake_Report :: struct {
 	profile_cold_funcs:        int,
 	profile_cold_stubs:        int,
 	profile_data_zeroed_bytes: int,
+	profile_data_guard_sites:  int,
 	profile_pruned_blocks:     int,
 	profile_folded_cold_calls: int,
 	profile_truncated_tails:   int,
@@ -846,7 +848,7 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 	// Analyze data layout once if profile-guided data GC or block pruning is requested.
 	dl := Data_Layout{start_def_idx = -1}
 	defer data_layout_destroy(&dl)
-	has_dl := (opts.gc_data_profile && len(opts.profile_hot_data) > 0) || (opts.prune_cold_blocks && len(opts.profile_hot_blocks) > 0)
+	has_dl := ((opts.gc_data_profile || opts.gc_data_profile_guarded) && len(opts.profile_hot_data) > 0) || (opts.prune_cold_blocks && len(opts.profile_hot_blocks) > 0)
 	if has_dl {
 		dl = analyze_data_layout(m)
 	}
@@ -1389,8 +1391,14 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 			report.reloc_zeroed_data_bytes = reloc_gc.zeroed_bytes
 		}
 	}
-	do_profile_data_gc := opts.gc_data_profile && len(opts.profile_hot_data) > 0 && dl.has_data && opts.profile_data_block > 0
+	do_profile_data_gc := (opts.gc_data_profile || opts.gc_data_profile_guarded) && len(opts.profile_hot_data) > 0 && dl.has_data && opts.profile_data_block > 0
 	do_trim_zeros := opts.trim_data_zeros || (opts.gc_data_relocs && reloc_gc.applied) || do_profile_data_gc
+	pruned_block_mask: []bool
+	defer delete(pruned_block_mask)
+	max_pruned_end: u64 = 0
+	if opts.gc_data_profile_guarded && do_profile_data_gc {
+		pruned_block_mask = make([]bool, len(opts.profile_hot_data))
+	}
 
 	ZERO_SPLIT_THRESHOLD :: 16
 	new_datas := make([dynamic]Data_Segment, 0, len(kept_data_indices))
@@ -1429,9 +1437,17 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 			}
 			if ok && base_off >= 0 && u64(base_off) + u64(len(d.bytes)) <= 0x7fffffff {
 				if do_profile_data_gc && (d.flags == 0 || d.mem_idx == 0) && (is_global_rel == dl.has_base_global) {
-					zeroed_slice, zcnt := zero_untouched_segment(
-						d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
-					)
+					zeroed_slice: []u8
+					zcnt: int
+					if opts.gc_data_profile_guarded {
+						zeroed_slice, zcnt = zero_untouched_segment_tracked(
+							d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data, pruned_block_mask, &max_pruned_end,
+						)
+					} else {
+						zeroed_slice, zcnt = zero_untouched_segment(
+							d.bytes, u32(base_off), opts.profile_data_min, opts.profile_data_block, opts.profile_hot_data,
+						)
+					}
 					append(&alloc_exprs, zeroed_slice)
 					d.bytes = zeroed_slice
 					report.profile_data_zeroed_bytes += zcnt
@@ -1488,7 +1504,7 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 					continue
 				}
 			}
-		} else if do_profile_data_gc && d.flags == 1 && di < len(dl.passive_dst) && dl.passive_dst[di] >= 0 {
+		} else if do_profile_data_gc && !opts.gc_data_profile_guarded && d.flags == 1 && di < len(dl.passive_dst) && dl.passive_dst[di] >= 0 {
 			// Passive start-init segment: zero untouched blocks & split on zero runs >= 16 B!
 			dst := u32(dl.passive_dst[di])
 			zeroed_slice, zcnt := zero_untouched_segment(
@@ -1619,6 +1635,74 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 		report.kept_code_bytes += len(stub)
 		append(&new_codes, stub)
 	}
+
+	// Fail-stop guarded data pruning: emit guard helpers & wrap every memory-0 read in kept code.
+	if opts.gc_data_profile_guarded && do_profile_data_gc && len(pruned_block_mask) > 0 {
+		bs := opts.profile_data_block
+		if bs > 0 && (bs & (bs - 1)) == 0 {
+			first_blk := len(pruned_block_mask)
+			last_blk := -1
+			for pruned, b_i in pruned_block_mask {
+				if pruned {
+					if b_i < first_blk { first_blk = b_i }
+					last_blk = b_i
+				}
+			}
+			if first_blk <= last_blk {
+				shift: u32 = 0
+				for (u32(1) << shift) < bs { shift += 1 }
+				guard_dmin := u64(opts.profile_data_min) + u64(first_blk) * u64(bs)
+				guard_n_blocks := u32(last_blk - first_blk + 1)
+				guard_dmax := guard_dmin + (u64(guard_n_blocks) << shift)
+				if max_pruned_end > guard_dmin && max_pruned_end < guard_dmax {
+					guard_dmax = max_pruned_end
+				}
+				n_words := int((u64(guard_n_blocks) + 63) / 64)
+				guard_words := make([]u64, n_words)
+				defer delete(guard_words)
+				for b_rel in 0 ..< int(guard_n_blocks) {
+					if pruned_block_mask[first_blk + b_rel] {
+						guard_words[b_rel >> 6] |= (u64(1) << u64(b_rel & 63))
+					}
+				}
+
+				word_raw := make([]u8, 5); copy(word_raw, []u8{0x60, 0x01, 0x7F, 0x01, 0x7E}); append(&alloc_exprs, word_raw)
+				load_raw := make([]u8, 7); copy(load_raw, []u8{0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x01, 0x7F}); append(&alloc_exprs, load_raw)
+				word_tidx := find_or_append_func_type(&new_types, word_raw, word_raw[2:3], word_raw[4:5])
+				load_tidx := find_or_append_func_type(&new_types, load_raw, load_raw[2:5], load_raw[6:7])
+				out_mod.types = new_types
+				report.kept_types = len(new_types)
+
+				fn_guard_word := new_n_func_imports + u32(len(new_codes))
+				word_body := emit_guard_word_fn(guard_words)
+				append(&new_func_types, word_tidx)
+				append(&new_codes, word_body)
+				report.kept_code_bytes += len(word_body)
+
+				fn_guard_load := new_n_func_imports + u32(len(new_codes))
+				base_gidx: u32 = global_map[dl.base_global_idx] if dl.has_base_global else 0
+				load_body := emit_guard_load_fn(guard_dmin, guard_dmax, shift, guard_n_blocks, fn_guard_word, dl.has_base_global, base_gidx)
+				append(&new_func_types, load_tidx)
+				append(&new_codes, load_body)
+				report.kept_code_bytes += len(load_body)
+
+				for di, k in kept_def_indices {
+					n_params, perr := func_param_count(m.types[m.func_types[di]])
+					if perr != .None { return nil, report, perr }
+					guarded_body, sites, gerr := insert_data_guards_body(new_codes[k], n_params, fn_guard_load)
+					if gerr != .None { return nil, report, gerr }
+					if sites > 0 {
+						report.kept_code_bytes += len(guarded_body) - len(new_codes[k])
+						delete(new_codes[k])
+						new_codes[k] = guarded_body
+						report.profile_data_guard_sites += sites
+					}
+				}
+				report.kept_funcs = len(new_codes)
+			}
+		}
+	}
+
 	out_mod.func_types = new_func_types
 	out_mod.codes = new_codes
 

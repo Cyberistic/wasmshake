@@ -2997,3 +2997,169 @@ test_open_table_call_indirect_trace_data :: proc(t: ^testing.T) {
 	testing.expect_value(t, wasm.scan_code_body(mi_closed.codes[1], &refs_closed), wasm.Error.None)
 	testing.expect_value(t, len(refs_closed.indirect_calls), 1)
 }
+
+@(test)
+test_keep_patterns_and_go_preset :: proc(t: ^testing.T) {
+	// 1. Missing name section must return a hard error.
+	m_noname: wasm.Module
+	defer wasm.module_destroy(&m_noname)
+	append(&m_noname.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m_noname.func_types, 0)
+	append(&m_noname.codes, []u8{0x00, 0x0B})
+	defs0, err0 := wasm.match_keep_patterns(&m_noname, []string{wasm.GO_RUNTIME_KEEP_PATTERN})
+	defer delete(defs0)
+	testing.expect(t, err0 != "", "expected hard error when binary has no name section")
+
+	// 2. Named binary with 1 import + 5 defined funcs: verify Go preset & custom regex matching.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.imports, wasm.Import{module_name = "env", field_name = "imp", kind = .Func, type_idx = 0})
+	append(&m.imp_func_types, 0)
+	m.n_func_imports = 1
+	for _ in 0 ..< 5 {
+		append(&m.func_types, 0)
+		append(&m.codes, []u8{0x00, 0x0B})
+	}
+	m.func_names[0] = "runtime.imported_ignored" // import: not a defined func
+	m.func_names[1] = "runtime.mallocgc"         // def 0: Go runtime
+	m.func_names[2] = "internal_abi.Name"        // def 1: Go runtime
+	m.func_names[3] = "main.handleRequest"       // def 2: user code
+	m.func_names[4] = "gcWriteBarrier"           // def 3: Go runtime
+	m.func_names[5] = "custom_helper_42"         // def 4: custom pattern
+
+	go_pat, go_ok := wasm.keep_runtime_pattern("go")
+	testing.expect(t, go_ok && go_pat == wasm.GO_RUNTIME_KEEP_PATTERN, "expected go runtime preset")
+	_, bad_rt := wasm.keep_runtime_pattern("unknown")
+	testing.expect(t, !bad_rt, "expected unknown runtime preset to fail")
+
+	defs, merr := wasm.match_keep_patterns(&m, []string{go_pat, "^custom_helper_"})
+	defer delete(defs)
+	testing.expect_value(t, merr, "")
+	testing.expect_value(t, len(defs), 4)
+	testing.expect_value(t, defs[0], u32(0))
+	testing.expect_value(t, defs[1], u32(1))
+	testing.expect_value(t, defs[2], u32(3))
+	testing.expect_value(t, defs[3], u32(4))
+
+	// 3. Invalid regex returns a clean error.
+	defs_bad, err_bad := wasm.match_keep_patterns(&m, []string{"[unclosed"})
+	defer delete(defs_bad)
+	testing.expect(t, err_bad != "", "expected invalid regex error")
+}
+
+@(test)
+test_guarded_data_pruning_all_opcodes_and_verify_guard :: proc(t: ^testing.T) {
+	// Build a module with active .data across 2 blocks (256 B each: block 0 hot, block 1 cold/pruned)
+	// and functions exercising scalar load, SIMD load + load_lane, atomic load/rmw/cmpxchg/wait32, and memory.copy.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types,
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}},             // 0: (i32)->i32
+		wasm.Func_Type{raw = []u8{0x60, 0x03, 0x7F, 0x7F, 0x7F, 0x00}, params = []u8{0x7F, 0x7F, 0x7F}},                  // 1: (i32,i32,i32)->()
+		wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7B}, params = []u8{0x7F}, results = []u8{0x7B}},             // 2: (i32)->v128
+	)
+
+	// f0: i32.load offset=4
+	b_scalar := []u8{0x00, 0x20, 0x00, 0x28, 0x02, 0x04, 0x0B}
+	// f1: memory.copy 0 0
+	b_copy := []u8{0x00, 0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFC, 0x0A, 0x00, 0x00, 0x0B}
+	// f2: v128.load offset=0; then v128.load8_lane offset=2 lane=0
+	b_simd := []u8{
+		0x00,
+		0x20, 0x00,                     // addr for load8_lane
+		0x20, 0x00, 0xFD, 0x00, 0x04, 0x00, // v128.load align=4 offset=0
+		0xFD, 0x54, 0x00, 0x02, 0x00,   // v128.load8_lane align=0 offset=2 lane=0
+		0x0B,
+	}
+	// f3: atomic load + rmw.add + cmpxchg + wait32
+	b_atom := []u8{
+		0x00,
+		0x20, 0x00, 0xFE, 0x10, 0x02, 0x00,                   // i32.atomic.load offset=0
+		0x20, 0x00, 0x41, 0x01, 0xFE, 0x1E, 0x02, 0x04,       // i32.atomic.rmw.add offset=4
+		0x6A,                                                 // i32.add
+		0x20, 0x00, 0x41, 0x01, 0x41, 0x02, 0xFE, 0x48, 0x02, 0x08, // i32.atomic.rmw.cmpxchg offset=8
+		0x6A,                                                 // i32.add
+		0x20, 0x00, 0x41, 0x00, 0x42, 0x00, 0xFE, 0x01, 0x02, 0x0C, // memory.atomic.wait32 offset=12
+		0x6A,                                                 // i32.add
+		0x0B,
+	}
+
+	append(&m.func_types, 0, 1, 2, 0)
+	append(&m.codes, b_scalar, b_copy, b_simd, b_atom)
+	m.has_memory = true
+	m.memory_raw = []u8{0x01, 0x00, 0x01}
+	data_buf := make([]u8, 512)
+	defer delete(data_buf)
+	for i in 0 ..< 512 { data_buf[i] = u8((i % 251) + 1) } // all non-zero
+	append(&m.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x41, 0x00, 0x0B}, bytes = data_buf})
+	append(&m.exports,
+		wasm.Export{name = "memory", kind = .Memory, index = 0},
+		wasm.Export{name = "f_scalar", kind = .Func, index = 0},
+		wasm.Export{name = "f_copy", kind = .Func, index = 1},
+		wasm.Export{name = "f_simd", kind = .Func, index = 2},
+		wasm.Export{name = "f_atom", kind = .Func, index = 3},
+	)
+
+	hot_defs := []bool{true, true, true, true}
+	hot_data := []bool{true, false} // block 0 [0,256) hot, block 1 [256,512) pruned
+	shaken, srep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+		has_profile             = true,
+		profile_hot_defs        = hot_defs,
+		cold_policy             = .Trap,
+		gc_data_profile         = true,
+		gc_data_profile_guarded = true,
+		profile_data_min        = 0,
+		profile_data_block      = 256,
+		profile_hot_data        = hot_data,
+	})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(shaken)
+	testing.expect_value(t, srep.profile_data_zeroed_bytes, 256)
+	testing.expect_value(t, srep.profile_data_guard_sites, 8) // 1 scalar + 1 copy + 2 simd + 4 atomic
+
+	ms, perr := wasm.parse_module(shaken)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&ms)
+
+	// 1. Positive verification: verify_shake MUST accept!
+	vrep, vreason := wasm.verify_shake(&m, &ms)
+	defer delete(vreason)
+	testing.expect_value(t, vreason, "")
+	testing.expect_value(t, vrep.pruned_bytes, 256)
+	testing.expect_value(t, vrep.guard_sites, 8)
+
+	// 2. Negative test A: replacing f0's guarded body with unguarded original body MUST be rejected!
+	ms_unguarded, _ := wasm.parse_module(shaken)
+	defer wasm.module_destroy(&ms_unguarded)
+	ms_unguarded.codes[0] = b_scalar
+	_, bad_r1 := wasm.verify_shake(&m, &ms_unguarded)
+	defer delete(bad_r1)
+	testing.expect(t, bad_r1 != "", "verify_guard must reject unguarded load")
+
+	// 3. Negative test B: flipping bit 0 of guard_word bitmap from 1 to 0 MUST be rejected!
+	ms_badword, _ := wasm.parse_module(shaken)
+	defer wasm.module_destroy(&ms_badword)
+	spec, found, derr := wasm.detect_data_guard(&ms_badword)
+	defer wasm.data_guard_spec_destroy(&spec)
+	testing.expect(t, found && derr == "", "expected guard detected")
+	// Overwrite guard_word body with constant 0 (claiming nothing is pruned)
+	zero_word := wasm.emit_guard_word_fn([]u64{0})
+	defer delete(zero_word)
+	ms_badword.codes[spec.fn_guard_word - ms_badword.n_func_imports] = zero_word
+	_, bad_r2 := wasm.verify_shake(&m, &ms_badword)
+	defer delete(bad_r2)
+	testing.expect(t, bad_r2 != "", "verify_guard must reject bitmap not covering pruned memory diff")
+
+	// 4. Negative test C: modifying 1 byte in unpruned block 0 MUST be rejected!
+	ms_badmem, _ := wasm.parse_module(shaken)
+	defer wasm.module_destroy(&ms_badmem)
+	mut_seg := make([]u8, len(ms_badmem.datas[0].bytes))
+	defer delete(mut_seg)
+	copy(mut_seg, ms_badmem.datas[0].bytes)
+	mut_seg[0] ~= 0xFF
+	ms_badmem.datas[0].bytes = mut_seg
+	_, bad_r3 := wasm.verify_shake(&m, &ms_badmem)
+	defer delete(bad_r3)
+	testing.expect(t, bad_r3 != "", "verify_guard must reject memory diff in unpruned block")
+}

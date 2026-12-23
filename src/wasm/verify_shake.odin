@@ -35,6 +35,21 @@ Verify_Report :: struct {
 	table_slots:    int,
 	emptied_slots:  int,
 	memory_bytes:   int,
+	pruned_bytes:   int, // guarded data pruning: bytes inside pruned blocks
+	guard_sites:    int, // guarded data pruning: guarded memory reads in kept code
+}
+
+// A trap site in the shaken binary as V8 reports it: `wasm-function[func]:0x<offset>`, with the
+// offset counted from the start of the module. verify_shake fills in the original instruction the
+// shaken instruction at that site stands for (`wasmshake heal`, `auto --check`).
+Verify_Probe :: struct {
+	func:      u32, // shaken function index, imports included
+	offset:    int, // byte offset in the shaken module
+	found:     bool,
+	orig_func: u32, // original function holding the aligned instruction
+	orig_op:   u8,  // its opcode
+	imm0:      u32, // call/return_call: callee; call_indirect: type index
+	imm1:      u32, // call_indirect: table index
 }
 
 @(private = "file")
@@ -48,11 +63,20 @@ Verifier :: struct {
 	escaped:  []bool,       // per table: kept code reads or writes it beyond call_indirect
 	host_table_calls: bool, // assume the host only calls exported/imported table entries
 	report:   Verify_Report,
+	ident:    Index_Remap, // identity maps over the shaken module's index spaces
+	probes:   []Verify_Probe,
+	base:     uintptr, // start of the shaken module bytes (probe offsets are relative to it)
+	cur_fa:   u32,
+	cur_fb:   u32,
+	guard:    Data_Guard_Spec, // --gc-data-profile=guarded: pruned blocks + guard helpers (verify_guard.odin)
+	guarded:  bool,
 }
 
 // host_table_calls: assume the host only ever calls entries of exported or imported tables
 // (Emscripten's `wasmTable.get(ptr)(...)`), so an emptied entry fails loudly there too.
-verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := context.allocator) -> (rep: Verify_Report, reason: string) {
+// probes + shaken_bytes (the buffer b was parsed from) are optional: see Verify_Probe.
+// pairs_out (optional) receives the proven original -> shaken function map (VERIFY_UNSET = not reached).
+verify_shake :: proc(a, b: ^Module, host_table_calls := false, probes: []Verify_Probe = nil, shaken_bytes: []u8 = nil, pairs_out: ^[]u32 = nil, allocator := context.allocator) -> (rep: Verify_Report, reason: string) {
 	// Long-lived state (maps, worklist, images) lives in an arena; per-function scratch lives in
 	// the temp allocator and is freed after each function, so memory stays flat on huge binaries.
 	arena: mem.Dynamic_Arena // portable (also builds for js_wasm32, unlike core:mem/virtual)
@@ -61,7 +85,7 @@ verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := cont
 	context.allocator = mem.dynamic_arena_allocator(&arena)
 	defer free_all(context.temp_allocator)
 
-	v := Verifier{a = a, b = b, host_table_calls = host_table_calls}
+	v := Verifier{a = a, b = b, host_table_calls = host_table_calls, probes = probes, base = uintptr(raw_data(shaken_bytes))}
 	unset :: proc(n: int) -> []u32 {
 		m := make([]u32, n)
 		for &x in m { x = VERIFY_UNSET }
@@ -73,6 +97,22 @@ verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := cont
 	v.remap.tag_map = unset(int(a.n_tag_imports) + len(a.tags))
 	v.remap.data_map = unset(len(a.datas))
 	v.remap.elem_map = unset(len(a.elems))
+	ident :: proc(n: int) -> []u32 {
+		m := make([]u32, n)
+		for &x, i in m { x = u32(i) }
+		return m
+	}
+	v.ident = Index_Remap{
+		func_map = ident(int(total_func_count(b))), type_map = ident(len(b.types)),
+		global_map = ident(int(b.n_global_imports) + len(b.globals)), tag_map = ident(int(b.n_tag_imports) + len(b.tags)),
+		data_map = ident(len(b.datas)), elem_map = ident(len(b.elems)),
+		// Memories and tables keep their indices (checked identical); identity maps make the
+		// rewriter re-encode memargs and table immediates minimally on both sides.
+		mem_map = ident(int(b.n_memory_imports) + (1 if b.has_memory else 0)),
+		table_map = ident(int(b.n_table_imports) + len(b.tables)),
+	}
+	v.remap.mem_map = ident(int(a.n_memory_imports) + (1 if a.has_memory else 0))
+	v.remap.table_map = ident(int(a.n_table_imports) + len(a.tables))
 	v.func_rev = unset(int(total_func_count(b)))
 	v.glob_rev = unset(int(b.n_global_imports) + len(b.globals))
 	v.emptied = make([]bool, int(a.n_table_imports) + len(a.tables))
@@ -80,6 +120,10 @@ verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := cont
 
 	r := verify_all(&v)
 	if r != "" { return v.report, fmt.aprint(r, allocator = allocator) }
+	if pairs_out != nil {
+		pairs_out^ = make([]u32, len(v.remap.func_map), allocator)
+		copy(pairs_out^, v.remap.func_map)
+	}
 	return v.report, ""
 }
 
@@ -121,7 +165,16 @@ verify_all :: proc(v: ^Verifier) -> string {
 		if r := pair_func(v, a.start_func, b.start_func); r != "" { return r }
 	}
 	if r := verify_tables(v); r != "" { return r }
-	if r := verify_memory(v); r != "" { return r }
+	// Guarded data pruning: memory may differ only inside pruned blocks, and every memory read in
+	// kept code must go through the guard that traps on them (verify_guard.odin).
+	spec, found, greason := detect_data_guard(b)
+	if greason != "" { return greason }
+	if found {
+		v.guard, v.guarded = spec, true
+		mb, pb, mr := verify_guarded_memory(a, b, &v.guard)
+		if mr != "" { return mr }
+		v.report.memory_bytes, v.report.pruned_bytes = mb, pb
+	} else if r := verify_memory(v); r != "" { return r }
 
 	// Close R under every reference in kept code.
 	for len(v.work) > 0 {
@@ -247,7 +300,13 @@ check_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
 	body_a := a.codes[fa - a.n_func_imports]
 	body_b := b.codes[fb - b.n_func_imports]
 
-	if r := check_body(v, a.types[ta].params, body_a, body_b); r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
+	v.cur_fa, v.cur_fb = fa, fb
+	if v.guarded {
+		same :: proc(user_data: rawptr, ia: []u8, opa: u8, ib: []u8) -> bool { return same_inst((^Verifier)(user_data), ia, opa, ib) }
+		sites, r := verify_guarded_body(&v.guard, a.types[ta].params, body_a, body_b, v, same)
+		if r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
+		v.report.guard_sites += sites
+	} else if r := check_body(v, a.types[ta].params, body_a, body_b); r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
 	v.report.kept_funcs += 1
 	return ""
 }
@@ -290,6 +349,7 @@ check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
 			if lmap[x] != y || lrev[y] != x { return fmt.tprintf("local %d renamed inconsistently", x) }
 			continue
 		}
+		if len(v.probes) > 0 { probe_hit(v, ia, opa, ib) }
 		if same_inst(v, ia, opa, ib) {
 			if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { depth += 1 }
 			if opa == 0x0B || opa == 0x18 { depth -= 1 }
@@ -326,6 +386,44 @@ expand_locals :: proc(params, body: []u8) -> (types: [dynamic]string, n_params: 
 		for _ in 0 ..< n { append(&types, string(t)) }
 	}
 	return types, n_params, .None
+}
+
+@(private = "file")
+probe_hit :: proc(v: ^Verifier, ia: []u8, opa: u8, ib: []u8) {
+	off := int(uintptr(raw_data(ib)) - v.base)
+	for &p in v.probes {
+		if p.found || p.func != v.cur_fb || p.offset < off || p.offset >= off + len(ib) { continue }
+		p.found, p.orig_func, p.orig_op = true, v.cur_fa, opa
+		r := reader_init(ia[1:])
+		switch opa {
+		case 0x10, 0x12: p.imm0, _ = read_uleb32(&r)
+		case 0x11, 0x13: p.imm0, _ = read_uleb32(&r); p.imm1, _ = read_uleb32(&r)
+		}
+	}
+}
+
+// Original defined-function indices to keep so that a found probe no longer traps. A direct call
+// names its callee. An indirect call's target depends on run-time data, so every function of that
+// signature in that table is returned (keeping extra code is always safe). Empty when the site is
+// not a call (for example a pruned branch): keeping functions cannot fix that.
+heal_candidates :: proc(a: ^Module, p: Verify_Probe, allocator := context.allocator) -> [dynamic]u32 {
+	out := make([dynamic]u32, allocator)
+	if !p.found { return out }
+	switch p.orig_op {
+	case 0x10, 0x12:
+		if p.imm0 >= a.n_func_imports { append(&out, p.imm0 - a.n_func_imports) }
+	case 0x11, 0x13:
+		if int(p.imm0) >= len(a.types) { return out }
+		img, r := table_image(a, p.imm1)
+		defer delete(img)
+		if r != "" { return out }
+		for f in img {
+			if f == VERIFY_UNSET || f < a.n_func_imports { continue }
+			t, ok := func_type_index(a, f)
+			if ok && string(a.types[t].raw) == string(a.types[p.imm0].raw) { append(&out, f - a.n_func_imports) }
+		}
+	}
+	return out
 }
 
 @(private = "file")
@@ -418,7 +516,10 @@ pair_const_expr :: proc(v: ^Verifier, ea, eb: []u8) -> string {
 	if walk_expr(&r1, &ra) != .None || walk_expr(&r2, &rb) != .None { return "bad constant expression" }
 	if r := pair_refs(v, &ra, &rb); r != "" { return r }
 	renamed, err := rewrite_const_expr(ea, &v.remap)
-	if err != .None || string(renamed) != string(eb) { return "constant expression changed" }
+	// Normalize the shaken side through identity maps too, so index immediates compare by value
+	// (padded LEB128 from relocatable builds re-encodes minimally on both sides).
+	normal, err2 := rewrite_const_expr(eb, &v.ident)
+	if err != .None || err2 != .None || string(renamed) != string(normal) { return "constant expression changed" }
 	return ""
 }
 

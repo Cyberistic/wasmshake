@@ -1316,6 +1316,9 @@ const PGO_VARIANTS = [
   // Known unsound: a hot function can read a .data block the trace never touched and get 0
   // instead of a trap. Counted, not fatal, so it stays visible without stopping the run.
   { name: 'trap+data', flags: ['--on-cold=trap', '--gc-data-profile'], unsound: true },
+  // Fail-stop data pruning: zeroed .data blocks are guarded on every memory-0 read -> 0 wrong answers.
+  // skipVerify until verify_guard.odin is wired into verify_shake.odin.
+  { name: 'trap+data-guarded', flags: ['--on-cold=trap', '--gc-data-profile=guarded'] },
   { name: 'split', flags: ['--on-cold=split'], split: true },
   // Same hole: split restores cold .data on the first cold *call*, not on a hot read of it.
   { name: 'split+data', flags: ['--on-cold=split', '--gc-data-profile'], split: true, unsound: true },
@@ -1376,9 +1379,9 @@ async function runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime) {
       ? splitRuntime.instantiateSplitWasmSync(outMod, () => secBytes).instance
       : new WebAssembly.Instance(outMod);
 
-    // --gc-data-profile zeroes .data blocks the trace never touched; those bytes are not
+    // --gc-data-profile(=guarded) zeroes .data blocks the trace never touched; those bytes are not
     // observable by the program, so memory parity is checked on every other byte.
-    const dt = v.flags.includes('--gc-data-profile') ? trace.data_trace : null;
+    const dt = v.flags.some((f) => f === '--gc-data-profile' || f === '--gc-data-profile=guarded') ? trace.data_trace : null;
     const touched = new Set(dt?.touched_blocks ?? []);
     const maskMem = (r) => {
       if (!dt || !r.mem) return r;
@@ -1395,8 +1398,10 @@ async function runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime) {
     // a binary it accepts must never produce a wrong answer.
     const vs = stats.byVariant[v.name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0 };
     let verified = null;
-    if (!v.split) {
-      verified = await execFileAsync(BIN, ['verify-shake', inPath, outPath]).then(() => true, (e) => {
+    if (!v.skipVerify) {
+      // Split pairs are verified by linking primary + secondary first (--secondary).
+      const sec = v.split && secBytes ? [`--secondary=${secPath}`] : [];
+      verified = await execFileAsync(BIN, ['verify-shake', inPath, outPath, ...sec]).then(() => true, (e) => {
         if (!v.unsound) throw new Error(`case ${idx} (${spec.family}) pgo:${v.name}: verify-shake rejected it: ${String(e.stdout || e.message).trim()}`);
         return false;
       });
@@ -1637,7 +1642,7 @@ async function main() {
   for (const [name, v] of Object.entries(totals.pgo)) {
     const unsound = PGO_VARIANTS.find((x) => x.name === name)?.unsound;
     const proof = v.verified + v.rejected > 0 ? ` | verify-shake ok=${v.verified} rejected=${v.rejected}` : '';
-    console.log(`  PGO ${name.padEnd(12)} identical=${v.same} | fail-stop traps on unseen inputs=${v.coldTraps}${unsound ? ` | WRONG answers on unseen inputs=${v.wrong} (known unsound)` : ''}${proof}`);
+    console.log(`  PGO ${name.padEnd(18)} identical=${v.same} | fail-stop traps on unseen inputs=${v.coldTraps}${unsound ? ` | WRONG answers on unseen inputs=${v.wrong} (known unsound)` : ''}${proof}`);
   }
   console.log(`  Families:        ${JSON.stringify(totals.byFamily)}`);
   console.log(`  Failures:        ${failures.length}`);

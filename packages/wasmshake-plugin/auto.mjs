@@ -231,6 +231,9 @@ export function formatAutoMarkdown(report) {
     lines.push(`| **Lazy Split Primary** | ${fmtKiB(report.origBytes)} | ${fmtKiB(report.split.primaryBytes)} (+ ${fmtKiB(report.split.secondaryBytes)} lazy) | **${fmtPct(report.origBytes, report.split.primaryBytes)}** |`);
   }
   lines.push('');
+  for (const c of report.checks.filter((x) => x.outcome === 'trap')) {
+    lines.push(`- **Trap in held-out \`${c.workload.split('/').pop()}\`**: ${c.trapAt.length ? c.trapAt.join('; ') : 'location unavailable (wasm engine)'}. Add such inputs to training, or run \`wasmshake heal\` with this stack.`);
+  }
   lines.push(`- **Artifacts**: \`shaken.wasm\`, \`shaken.d.ts\` (${report.dtsBytes} B), \`trace.json\`, \`report.json\``);
   if (report.profileDataZeroedBytes > 0 || report.profilePrunedBlocks > 0) {
     lines.push(`- **PGO Pruning**: ${report.profileDataZeroedBytes} B cold \`.data\` zeroed, ${report.profilePrunedBlocks} cold blocks pruned, ${report.icfFoldedFuncs} ICF folded`);
@@ -354,7 +357,18 @@ export function runAuto(options) {
       if (a.status !== 0) outcome = 'skipped'; // the original itself fails on this workload
       else if (b.status === 0 && b.stdout === a.stdout) outcome = 'identical';
       else if (/RuntimeError: (unreachable|.*function signature mismatch)/.test(b.stderr)) outcome = 'trap';
-      return { workload: p, outcome, origStdout: a.stdout.slice(0, 300), shakenStdout: b.stdout.slice(0, 300), shakenStderr: b.stderr.slice(0, 300) };
+      // Where did it trap? `wasmshake heal --dry-run` maps the stack back to the original function.
+      let trapAt = [];
+      if (outcome === 'trap' && binPath) {
+        const log = join(tmpDir, 'check-stderr.log');
+        writeFileSync(log, b.stderr.replace(/\n/g, ' '));
+        try {
+          trapAt = execFileSync(binPath, ['heal', wasmPath, shakenPath, `--trace=${tracePath}`, `--logs=${log}`, '--dry-run',
+            ...(hostTableCalls ? ['--host-table-calls'] : [])], { encoding: 'utf8', stdio: 'pipe' })
+            .split('\n').filter((l) => l.startsWith('  wasm-function')).map((l) => l.trim());
+        } catch { /* location is best-effort; the trap itself is already reported */ }
+      }
+      return { workload: p, outcome, trapAt, origStdout: a.stdout.slice(0, 300), shakenStdout: b.stdout.slice(0, 300), shakenStderr: b.stderr.slice(0, 300) };
     });
     const wrong = checks.filter((c) => c.outcome === 'wrong');
     if (wrong.length > 0) {
@@ -433,7 +447,7 @@ export function runAuto(options) {
       parityPassed,
       verified: true,
       hostTableCalls,
-      checks: checks.map(({ workload, outcome }) => ({ workload, outcome })),
+      checks: checks.map(({ workload, outcome, trapAt }) => ({ workload, outcome, trapAt })),
       origRunMs: origRun.elapsedMs,
       shakenRunMs: shakenRun.elapsedMs,
       origStdoutHash: sha256Hex(origRun.stdout),
