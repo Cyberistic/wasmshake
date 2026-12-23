@@ -4,10 +4,10 @@ package wasm
 //
 // Chains the full aggressive WasmShake pipeline:
 //   1. Optional `preinit` (when `--preinit-snap` is supplied)
-//   2. Aggressive `shake` (`--prune-indirect-by-sig --trim-data-zeros --icf=safe
-//      --opt --superopt --strip-custom`, plus fail-stop `--prune-cold-blocks`
-//      when a profile trace is provided; data is never pruned here)
-//   3. `defrag` memory min-page tightening (`--shrink-memory-min=auto`)
+//   2. `shake` (`--prune-indirect-by-sig --trim-data-zeros`, plus fail-stop `--prune-cold-blocks`
+//      with a profile), proven by verify_shake before anything is written. `--opt` adds
+//      `--opt --superopt --icf=safe` and reports the build unverified.
+//   3. opt-in `--shrink-memory`: memory min-page tightening (not fail-stop)
 //   4. Strict `.d.ts` generation (`shaken.d.ts`)
 //   5. Static Cloudflare Workers compatibility contract verification:
 //      - Total gzipped `.wasm` + `worker.ts` strictly under `--budget-kb` (default 1024 KiB)
@@ -45,6 +45,9 @@ Edge_Options :: struct {
 	profile_hot_blocks:   []bool,
 	has_mem_hwm:          bool,
 	profile_mem_hwm:      u32,
+	host_table_calls:     bool, // verify assuming the host only calls table entries
+	shrink_memory:        bool, // opt-in: lower memory[0].min (not fail-stop: memory.size changes)
+	opt:                  bool, // opt-in: --opt --superopt --icf=safe (correct rewrites verify-shake can't prove yet)
 }
 
 Edge_Report :: struct {
@@ -67,6 +70,9 @@ Edge_Report :: struct {
 	cf_trampolines_applied:     bool,
 	cf_trampolines_base_slot:   u32,
 	cf_trampolines_total_slots: u32,
+	verified:                   bool, // the shake step was proven fail-stop by verify_shake
+	host_table_calls:           bool,
+	mem_min_shrunk:             bool,
 }
 
 Edge_Output :: struct {
@@ -504,6 +510,16 @@ generate_edge_manifest :: proc(rep: ^Edge_Report, trep: ^Cf_Trampoline_Report, w
 	ed_str(&b, `  "keptExports": `); ed_int(&b, rep.kept_exports); ed_str(&b, ",\n")
 	ed_str(&b, `  "preinitApplied": `); ed_str(&b, "true" if rep.preinit_applied else "false"); ed_str(&b, ",\n")
 	ed_str(&b, `  "superoptSavedBytes": `); ed_int(&b, rep.superopt_saved_bytes); ed_str(&b, ",\n")
+	// What the proof covers: the input (after preinit, if any) against the shaken module, before the
+	// optional memory-min shrink and the additive trampoline pool (new imports + slots past table 0's end).
+	ed_str(&b, `  "verified": `); ed_str(&b, "true" if rep.verified else "false"); ed_str(&b, ",\n")
+	if rep.verified {
+		ed_str(&b, `  "verifiedScope": "shake step: input (after preinit) -> shaken, before the memory-min shrink and trampoline pool",` + "\n")
+	} else {
+		ed_str(&b, `  "verifiedScope": "none: --opt rewrites are not modelled by verify-shake",` + "\n")
+	}
+	ed_str(&b, `  "verifyAssumesHostOnlyCallsTableEntries": `); ed_str(&b, "true" if rep.host_table_calls else "false"); ed_str(&b, ",\n")
+	ed_str(&b, `  "memoryMinShrunk": `); ed_str(&b, "true" if rep.mem_min_shrunk else "false"); ed_str(&b, ",\n")
 	ed_str(&b, `  "cfTrampolinesApplied": `); ed_str(&b, "true" if rep.cf_trampolines_applied else "false")
 	if trep != nil && trep.applied {
 		ed_str(&b, ",\n" + `  "trampolines": `)
@@ -552,15 +568,15 @@ edge_bundle_module :: proc(
 		out.report.preinit_applied = true
 	}
 
-	// Step 2: Aggressive shake + --opt + --superopt + --icf=safe + --trim-data-zeros.
+	// Step 2: shake + --trim-data-zeros (+ --opt --superopt --icf=safe when asked for).
 	sopts := Shake_Options{
 		exports               = opts.exports,
 		prune_indirect_by_sig = true,
 		closed_tables         = opts.closed_tables,
 		trim_data_zeros       = true,
-		icf_mode              = .Safe,
-		opt                   = true,
-		superopt              = true,
+		icf_mode              = .Safe if opts.opt else .None,
+		opt                   = opts.opt,
+		superopt              = opts.opt,
 		inline_imports        = opts.inline_imports,
 		strip_custom          = true,
 		keep_memory_export    = true,
@@ -581,9 +597,27 @@ edge_bundle_module :: proc(
 	out.report.kept_exports = srep.kept_exports
 	out.report.superopt_saved_bytes = srep.superopt_bytes_saved
 
-	// Step 3: Defrag memory min-page tightening (`shrink_memory_min = 0` auto).
+	// Step 2b: prove the shake fail-stop (same result or a trap) against its input. Refuse to emit
+	// anything the verifier rejects. verify-shake models renaming and removal, not the --opt
+	// rewrites (constant folds, peepholes, merged functions), so --opt output is reported unverified.
+	if !opts.opt {
+		vm, vmerr := parse_module(shaken_bytes)
+		if vmerr != .None { delete(shaken_bytes); return out, vmerr }
+		_, vreason := verify_shake(work_mod, &vm, opts.host_table_calls)
+		module_destroy(&vm)
+		if vreason != "" {
+			delete(shaken_bytes)
+			out.fail_reason = strings.clone(vreason, allocator)
+			return out, .Verify_Failed
+		}
+		out.report.verified = true
+		out.report.host_table_calls = opts.host_table_calls
+	}
+
+	// Step 3 (opt-in): lower memory[0].min. Not fail-stop: code that reads memory.size sees a
+	// different value, so it is off unless asked for.
 	sm, smerr := parse_module(shaken_bytes)
-	if smerr == .None {
+	if opts.shrink_memory && smerr == .None {
 		defer module_destroy(&sm)
 		dopts := Defrag_Options{
 			shrink_memory_min = 0,
@@ -594,6 +628,7 @@ edge_bundle_module :: proc(
 		if derr == .None && drep.mem_min_shrunk {
 			delete(shaken_bytes)
 			shaken_bytes = shrunk
+			out.report.mem_min_shrunk = true
 		} else if derr == .None {
 			delete(shrunk)
 		}

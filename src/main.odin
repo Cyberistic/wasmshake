@@ -19,7 +19,7 @@ Usage:
   wasmshake bridge         <in.wasm> -o <bridge.mjs> [--dts-out=<bridge.d.ts>] [--wasm-path=<rel.wasm>] [--quiet] [--report-json]
   wasmshake gpu-lift       <in.wasm> --func=<export_name> -o <shader.wgsl> [--ts-out=<launcher.ts>] [--quiet] [--report-json]
   wasmshake tier           <in.wasm> -o <out_dir> [--exports=a,b] [--gpu-func=<name>] [--profile=<trace.json>] [--closed-tables] [--keep-custom] [--quiet] [--report-json]
-  wasmshake edge           <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines] [--closed-tables] [--inline-imports] [--quiet] [--report-json]
+  wasmshake edge           <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines] [--host-table-calls] [--opt] [--shrink-memory] [--closed-tables] [--inline-imports] [--quiet] [--report-json]
   wasmshake component      <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs] [--strip-custom] [--quiet] [--report-json]
   wasmshake attest         <in.wasm> -o <out.wasm> --attest=<attest.json> [shake options...] [--leadin-receipt=<file>]
   wasmshake verify-attest  <attest.json> --input=<in.wasm> --output=<out.wasm> [--profile=<trace.json>] [--report-json] [--quiet]
@@ -2420,6 +2420,9 @@ cmd_edge :: proc(args: []string) -> int {
 			opts.cf_trampolines_spec = arg[len("--cf-trampolines="):]
 		}
 		else if arg == "--no-cf-trampolines" { opts.no_cf_trampolines = true; opts.force_cf_trampolines = false }
+		else if arg == "--host-table-calls" { opts.host_table_calls = true }
+		else if arg == "--shrink-memory" { opts.shrink_memory = true }
+		else if arg == "--opt" { opts.opt = true }
 		else if arg == "--quiet" { quiet = true }
 		else if arg == "--report-json" { report_json = true }
 		else if !strings.has_prefix(arg, "-") && in_path == "" { in_path = arg }
@@ -2479,6 +2482,13 @@ cmd_edge :: proc(args: []string) -> int {
 	}
 
 	eout, eerr := wasm.edge_bundle_module(&m, opts)
+	if eerr == .Verify_Failed {
+		fmt.eprintf("error: verify-shake rejected the shaken module, nothing written: %s\n", eout.fail_reason)
+		if strings.contains(eout.fail_reason, "observable by the host") {
+			fmt.eprintln("  (pass --host-table-calls if the host only calls table entries, as Emscripten glue does)")
+		}
+		return 1
+	}
 	if eerr != .None { fmt.eprintf("error: edge failed: %v\n", eerr); return 1 }
 	defer wasm.edge_output_destroy(&eout)
 
@@ -2519,6 +2529,11 @@ cmd_edge :: proc(args: []string) -> int {
 		if rep.cf_trampolines_applied {
 			fmt.printf("  CF Tramps:   %d pre-compiled slots at table[0]+%d (0 runtime WebAssembly.Module())\n",
 				rep.cf_trampolines_total_slots, rep.cf_trampolines_base_slot)
+		}
+		if rep.verified {
+			fmt.printf("  Verified:    shake step proven fail-stop (same result or a trap)%s\n", ", assuming the host only calls table entries" if rep.host_table_calls else "")
+		} else {
+			fmt.printf("  Verified:    NO (--opt rewrites are not modelled by verify-shake; drop --opt for a proven build)\n")
 		}
 		fmt.printf("  Emitted:     wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts, edge-manifest.json\n")
 	}
