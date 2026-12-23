@@ -1176,17 +1176,25 @@ test_profile_on_cold_trap_stub_folding :: proc(t: ^testing.T) {
 	testing.expect(t, rep.profile_applied, "expected profile_applied")
 	testing.expect_value(t, rep.profile_hot_funcs, 2)
 	testing.expect_value(t, rep.profile_cold_funcs, 2) // f2 & f3 referenced-cold; f4 deleted completely!
-	testing.expect_value(t, rep.profile_cold_stubs, 1) // f2 & f3 share 1 per-sig 3B stub!
-	testing.expect_value(t, rep.kept_funcs, 3)         // f0, f1, 1 shared stub
+	testing.expect_value(t, rep.profile_cold_stubs, 2) // trap mode: f2 & f3 each get their own 3B stub
+	testing.expect_value(t, rep.kept_funcs, 4)         // f0, f1, 2 stubs
 
 	mo, perr := wasm.parse_module(out_bytes)
 	testing.expect_value(t, perr, wasm.Error.None)
 	defer wasm.module_destroy(&mo)
-	testing.expect_value(t, len(mo.codes), 3)
-	// Table slots 1 and 2 must both point to the shared trap stub (index 2).
+	testing.expect_value(t, len(mo.codes), 4)
+	// Table slots 1 and 2 point at distinct stubs (2 and 3), so a trap in either names its function.
 	testing.expect_value(t, mo.elems[0].func_indices[0], u32(1))
 	testing.expect_value(t, mo.elems[0].func_indices[1], u32(2))
-	testing.expect_value(t, mo.elems[0].func_indices[2], u32(2))
+	testing.expect_value(t, mo.elems[0].func_indices[2], u32(3))
+	testing.expect_value(t, len(mo.codes[2]), 3)
+	testing.expect_value(t, len(mo.codes[3]), 3)
+
+	// heal resolves a trap in the stub behind table slot 2 to exactly f3 (defined index 3).
+	cands := wasm.stub_table_candidates(&m, &mo, 3)
+	defer delete(cands)
+	testing.expect_value(t, len(cands), 1)
+	if len(cands) == 1 { testing.expect_value(t, cands[0], u32(3)) }
 }
 
 @(test)

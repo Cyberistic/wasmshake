@@ -48,6 +48,7 @@ Verify_Probe :: struct {
 	found:     bool,
 	orig_func: u32, // original function holding the aligned instruction
 	orig_op:   u8,  // its opcode
+	orig_off:  int, // its byte offset in the original body's instructions (after locals)
 	imm0:      u32, // call/return_call: callee; call_indirect: type index
 	imm1:      u32, // call_indirect: table index
 }
@@ -349,7 +350,7 @@ check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
 			if lmap[x] != y || lrev[y] != x { return fmt.tprintf("local %d renamed inconsistently", x) }
 			continue
 		}
-		if len(v.probes) > 0 { probe_hit(v, ia, opa, ib) }
+		if len(v.probes) > 0 { probe_hit(v, ia, opa, ib, pa) }
 		if same_inst(v, ia, opa, ib) {
 			if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { depth += 1 }
 			if opa == 0x0B || opa == 0x18 { depth -= 1 }
@@ -389,11 +390,11 @@ expand_locals :: proc(params, body: []u8) -> (types: [dynamic]string, n_params: 
 }
 
 @(private = "file")
-probe_hit :: proc(v: ^Verifier, ia: []u8, opa: u8, ib: []u8) {
+probe_hit :: proc(v: ^Verifier, ia: []u8, opa: u8, ib: []u8, pa: int) {
 	off := int(uintptr(raw_data(ib)) - v.base)
 	for &p in v.probes {
 		if p.found || p.func != v.cur_fb || p.offset < off || p.offset >= off + len(ib) { continue }
-		p.found, p.orig_func, p.orig_op = true, v.cur_fa, opa
+		p.found, p.orig_func, p.orig_op, p.orig_off = true, v.cur_fa, opa, pa
 		r := reader_init(ia[1:])
 		switch opa {
 		case 0x10, 0x12: p.imm0, _ = read_uleb32(&r)
@@ -424,6 +425,50 @@ heal_candidates :: proc(a: ^Module, p: Verify_Probe, allocator := context.alloca
 		}
 	}
 	return out
+}
+
+// Block-trace sites of every defined function, enumerated exactly as `instrument --trace-blocks`
+// and `shake --prune-cold-blocks` do (same order, same thresholds, same skipped start function),
+// so `base[d] + k` is the trace's id for site k of defined function d.
+Block_Site_Table :: struct {
+	base:  []int,
+	sites: [][dynamic]Block_Site,
+}
+
+block_site_table :: proc(a: ^Module, min_func, min_arm: int, allocator := context.allocator) -> (t: Block_Site_Table, ok: bool) {
+	t.base = make([]int, len(a.codes), allocator)
+	t.sites = make([][dynamic]Block_Site, len(a.codes), allocator)
+	dl := analyze_data_layout(a)
+	defer data_layout_destroy(&dl)
+	total := 0
+	for di in 0 ..< len(a.codes) {
+		t.base[di] = total
+		if di == dl.start_def_idx || len(a.codes[di]) < min_func { continue }
+		eoff, eerr := skip_locals(a.codes[di])
+		if eerr != .None { return t, false }
+		sites, serr := find_block_sites(a.codes[di][eoff:], min_arm, allocator)
+		if serr != .None { return t, false }
+		t.sites[di] = sites
+		total += len(sites)
+	}
+	return t, true
+}
+
+block_site_table_destroy :: proc(t: ^Block_Site_Table) {
+	for &s in t.sites { delete(s) }
+	delete(t.sites)
+	delete(t.base)
+}
+
+// The innermost arm of defined function `def` that starts at or before byte `off` (after locals):
+// where a pruned branch's inserted trap sits. Returns the arm's index within the function.
+innermost_arm :: proc(t: ^Block_Site_Table, def: int, off: int) -> (k: int, ok: bool) {
+	if def < 0 || def >= len(t.sites) { return 0, false }
+	best := -1
+	for s, i in t.sites[def] {
+		if s.arm_start <= off && off < s.arm_end && (best < 0 || s.arm_start >= t.sites[def][best].arm_start) { best = i }
+	}
+	return best, best >= 0
 }
 
 @(private = "file")
@@ -598,6 +643,40 @@ pair_elem :: proc(v: ^Verifier, ea, eb: u32) -> string {
 	for f, i in x.func_indices { if e := pair_func(v, f, y.func_indices[i]); e != "" { return e } }
 	for x_e, i in x.exprs { if e := pair_const_expr(v, x_e, y.exprs[i]); e != "" { return e } }
 	return ""
+}
+
+// Original defined functions a trap stub stands in for when the host reached it directly, so no
+// wasm caller names the target: every export of the stub (by export name) and every table slot
+// holding it (a function pointer, e.g. Emscripten's JS invoke_* wrappers). Signatures are not
+// filtered: calls from JS into wasm do not check them, so any slot holding the stub may be the one.
+stub_table_candidates :: proc(a, b: ^Module, stub: u32, allocator := context.allocator) -> [dynamic]u32 {
+	out := make([dynamic]u32, allocator)
+	for e in b.exports {
+		if e.kind != .Func || e.index != stub { continue }
+		for ea in a.exports {
+			if ea.kind != .Func || ea.name != e.name || ea.index < a.n_func_imports { continue }
+			d := ea.index - a.n_func_imports
+			dup := false
+			for x in out { if x == d { dup = true; break } }
+			if !dup { append(&out, d) }
+		}
+	}
+	n_tables := a.n_table_imports + u32(len(a.tables))
+	for t in 0 ..< n_tables {
+		ia, r1 := table_image(a, t)
+		defer delete(ia)
+		ib, r2 := table_image(b, t)
+		defer delete(ib)
+		if r1 != "" || r2 != "" { continue }
+		for i in 0 ..< min(len(ia), len(ib)) {
+			if ib[i] != stub || ia[i] == VERIFY_UNSET || ia[i] < a.n_func_imports { continue }
+			d := ia[i] - a.n_func_imports
+			dup := false
+			for x in out { if x == d { dup = true; break } }
+			if !dup { append(&out, d) }
+		}
+	}
+	return out
 }
 
 // Initial table images: slot -> function index, VERIFY_UNSET for empty.

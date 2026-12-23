@@ -371,6 +371,8 @@ cmd_heal :: proc(args: []string) -> int {
 	// One probe per trap event: the top frame, or its caller when the top frame is a shared stub.
 	probes: [dynamic]wasm.Verify_Probe
 	defer delete(probes)
+	stub_hits: [dynamic]u32
+	defer delete(stub_hits)
 	logs := string(logs_data)
 	for line in strings.split_lines_iterator(&logs) {
 		frames: [dynamic][2]int
@@ -394,14 +396,21 @@ cmd_heal :: proc(args: []string) -> int {
 		f := u32(site[0])
 		if f >= b.n_func_imports && int(f - b.n_func_imports) < len(b.codes) {
 			body := b.codes[f - b.n_func_imports]
-			if len(body) == 3 && body[0] == 0 && body[1] == 0 && body[2] == 0x0B && len(frames) > 1 { site = frames[1] }
+			if len(body) == 3 && body[0] == 0 && body[1] == 0 && body[2] == 0x0B {
+				// A trap stub. Its table slots name the functions it replaced (the only way to find the
+				// target when it was reached through a function pointer from the host).
+				sdup := false
+				for x in stub_hits { if x == f { sdup = true } }
+				if !sdup { append(&stub_hits, f) }
+				if len(frames) > 1 { site = frames[1] }
+			}
 		}
 		dup := false
 		for p in probes { if p.func == u32(site[0]) && p.offset == site[1] { dup = true } }
 		if !dup { append(&probes, wasm.Verify_Probe{func = u32(site[0]), offset = site[1]}) }
 	}
 	if secondary_path != "" { clear(&probes) }
-	if len(probes) == 0 && len(split_targets) == 0 {
+	if len(probes) == 0 && len(split_targets) == 0 && len(stub_hits) == 0 {
 		fmt.println("heal: no wasm trap or cold-load stacks (wasm-function[N]:0x...) found in the logs")
 		return 0
 	}
@@ -418,9 +427,31 @@ cmd_heal :: proc(args: []string) -> int {
 	defer wasm.profile_data_destroy(&prof)
 	added: [dynamic]u32
 	defer delete(added)
+	added_sites: [dynamic]int
+	defer delete(added_sites)
+	tbl: wasm.Block_Site_Table
+	tbl_ok := false
+	if prof.has_blocks { tbl, tbl_ok = wasm.block_site_table(&a, prof.min_block_func, prof.min_block_arm) }
+	defer if prof.has_blocks { wasm.block_site_table_destroy(&tbl) }
+	add_site :: proc(out: ^[dynamic]int, hot: []bool, s: int) {
+		if s < len(hot) && hot[s] { return }
+		for x in out { if x == s { return } }
+		append(out, s)
+	}
 	for d in split_targets {
 		if int(d) < len(prof.hot_defs) && prof.hot_defs[d] { continue }
 		append(&added, d)
+	}
+	for s in stub_hits {
+		cands := wasm.stub_table_candidates(&a, &b, s)
+		defer delete(cands)
+		fresh := 0
+		for c in cands {
+			known := int(c) < len(prof.hot_defs) && prof.hot_defs[c]
+			for x in added { if x == c { known = true } }
+			if !known { append(&added, c); fresh += 1 }
+		}
+		if len(cands) > 0 { fmt.printf("  trap stub wasm-function[%d] stands in for %d original function(s) (exports and table slots): keep %d\n", s, len(cands), fresh) }
 	}
 	for p in probes {
 		if !p.found {
@@ -430,8 +461,45 @@ cmd_heal :: proc(args: []string) -> int {
 		name := a.func_names[p.orig_func] or_else ""
 		cands := wasm.heal_candidates(&a, p)
 		defer delete(cands)
+		if len(cands) == 0 && (p.orig_op == 0x10 || p.orig_op == 0x12) && p.imm0 < a.n_func_imports {
+			fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s calls host import %d (the host called back into a trap stub, resolved above)\n", p.func, p.offset, p.orig_func, name, p.imm0)
+			continue
+		}
 		if len(cands) == 0 {
-			fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s (op 0x%02x): not a call, likely a pruned branch; rebuild without --prune-cold-blocks to cover it\n", p.func, p.offset, p.orig_func, name, p.orig_op)
+			// A pruned branch: mark its arm (and every arm nested in it) executed in the block trace,
+			// and keep what the arm calls.
+			def := int(p.orig_func) - int(a.n_func_imports)
+			k, sok := -1, false
+			if prof.has_blocks && tbl_ok { k, sok = wasm.innermost_arm(&tbl, def, p.orig_off) }
+			if !sok {
+				fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s (op 0x%02x): not a call and not a traced branch; rebuild without --prune-cold-blocks to cover it\n", p.func, p.offset, p.orig_func, name, p.orig_op)
+				continue
+			}
+			arm := tbl.sites[def][k]
+			site := tbl.base[def] + k
+			dup := (site < len(prof.block_hot_sites) && prof.block_hot_sites[site])
+			for s, i in tbl.sites[def] {
+				if s.arm_start >= arm.arm_start && s.arm_end <= arm.arm_end { add_site(&added_sites, prof.block_hot_sites, tbl.base[def] + i) }
+			}
+			body := a.codes[p.orig_func - a.n_func_imports]
+			eoff, _ := wasm.skip_locals(body)
+			ar := wasm.reader_init(body[eoff + arm.arm_start:eoff + arm.arm_end])
+			fresh := 0
+			for ar.pos < len(ar.data) {
+				ist := ar.pos
+				op, serr := wasm.step_instruction(&ar)
+				if serr != .None { break }
+				if op != 0x10 && op != 0x12 { continue }
+				cr := wasm.reader_init(ar.data[ist + 1:ar.pos])
+				c, _ := wasm.read_uleb32(&cr)
+				if c < a.n_func_imports { continue }
+				d := c - a.n_func_imports
+				known := int(d) < len(prof.hot_defs) && prof.hot_defs[d]
+				for x in added { if x == d { known = true } }
+				if !known { append(&added, d); fresh += 1 }
+			}
+			fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s: pruned branch, block site %d%s; keep %d function(s) it calls\n",
+				p.func, p.offset, p.orig_func, name, site, dup ? " (already traced)" : "", fresh)
 			continue
 		}
 		fresh := 0
@@ -445,31 +513,75 @@ cmd_heal :: proc(args: []string) -> int {
 		fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s calls %s%s: keep %d function(s)\n",
 			p.func, p.offset, p.orig_func, name, p.orig_op == 0x11 || p.orig_op == 0x13 ? "indirect " : "", callee, fresh)
 	}
-	// By default also keep everything the healed functions call directly, transitively: a trap only
-	// reveals the first cold function on a path, and keeping its callees fixes the whole path in one
-	// rebuild instead of one rebuild per level. --exact keeps only the trapping callees.
+	// By default also keep what the healed functions call directly, transitively: a trap only reveals
+	// the first cold function on a path, and keeping its callees fixes the whole path in one rebuild
+	// instead of one rebuild per level. In a large program the transitive closure of a new feature can
+	// be thousands of functions (most of them error paths), which undoes the shake, so past
+	// HEAL_CLOSURE_CAP new functions only the direct callees are kept. --exact keeps neither.
+	HEAL_CLOSURE_CAP :: 256
 	if !exact {
-		for i := 0; i < len(added); i += 1 {
+		in_set := make([]bool, len(a.codes))
+		defer delete(in_set)
+		for d in added { if int(d) < len(in_set) { in_set[d] = true } }
+		for d, i in prof.hot_defs { if d && i < len(in_set) { in_set[i] = true } }
+		seeds := len(added)
+		closure := make([dynamic]u32)
+		defer delete(closure)
+		append(&closure, ..added[:])
+		direct := 0 // closure entries [seeds, direct) are direct callees of the seeds
+		for i := 0; i < len(closure); i += 1 {
+			if i == seeds { direct = len(closure) }
 			refs: wasm.Expr_Refs
 			defer wasm.expr_refs_destroy(&refs)
-			if wasm.scan_code_body(a.codes[added[i]], &refs) != .None { continue }
+			if wasm.scan_code_body(a.codes[closure[i]], &refs) != .None { continue }
 			for c in refs.calls {
 				if c < a.n_func_imports { continue }
 				d := c - a.n_func_imports
-				known := int(d) < len(prof.hot_defs) && prof.hot_defs[d]
-				for x in added { if x == d { known = true } }
-				if !known { append(&added, d) }
+				if int(d) >= len(in_set) || in_set[d] { continue }
+				in_set[d] = true
+				append(&closure, d)
 			}
 		}
+		if seeds >= len(closure) { direct = len(closure) }
+		if len(closure) - seeds <= HEAL_CLOSURE_CAP {
+			for d in closure[seeds:] { append(&added, d) }
+		} else {
+			for d in closure[seeds:direct] { append(&added, d) }
+			fmt.printf("  call closure would add %d function(s) (> %d): keeping the %d direct callee(s) only\n", len(closure) - seeds, HEAL_CLOSURE_CAP, direct - seeds)
+		}
 	}
-	if len(added) == 0 || dry_run {
-		fmt.printf("heal: %d trap site(s), %d function(s) to add%s\n", len(probes), len(added), dry_run ? " (dry run, trace unchanged)" : "")
+	// A kept function restores whole: its branch arms were never traced either, so mark them all
+	// executed, or the rebuild would prune them again and trap one branch deeper.
+	if prof.has_blocks && tbl_ok {
+		for d in added {
+			if int(d) >= len(tbl.sites) { continue }
+			for _, i in tbl.sites[d] { add_site(&added_sites, prof.block_hot_sites, tbl.base[d] + i) }
+		}
+	}
+	if (len(added) == 0 && len(added_sites) == 0) || dry_run {
+		fmt.printf("heal: %d trap site(s), %d function(s) and %d branch(es) to add%s\n", len(probes), len(added), len(added_sites), dry_run ? " (dry run, trace unchanged)" : "")
 		return 0
 	}
 
-	// Insert the new defined-function indices at the front of executed_funcs, keeping every other
-	// field of the trace (data/block traces) byte-for-byte.
+	// Insert the new defined-function indices at the front of executed_funcs and the new block
+	// sites at the front of block_trace's executed_sites, keeping every other byte of the trace.
 	src := string(trace_data)
+	if len(added_sites) > 0 {
+		sat := -1
+		for key in ([]string{`"executed_sites":[`, `"executedSites":[`}) {
+			if k := strings.index(src, key); k >= 0 { sat = k + len(key); break }
+		}
+		if sat < 0 { fmt.eprintln("error: trace has no block_trace executed_sites array"); return 2 }
+		sbs := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sbs, src[:sat])
+		for x, i in added_sites {
+			if i > 0 { strings.write_byte(&sbs, ',') }
+			strings.write_int(&sbs, x)
+		}
+		if sat < len(src) && src[sat] != ']' { strings.write_byte(&sbs, ',') }
+		strings.write_string(&sbs, src[sat:])
+		src = strings.to_string(sbs)
+	}
 	at := -1
 	for key in ([]string{`"executed_funcs":[`, `"executedFuncs":[`}) {
 		if k := strings.index(src, key); k >= 0 { at = k + len(key); break }
@@ -483,13 +595,13 @@ cmd_heal :: proc(args: []string) -> int {
 		if i > 0 { strings.write_byte(&sb, ',') }
 		strings.write_u64(&sb, u64(x))
 	}
-	if at < len(src) && src[at] != ']' { strings.write_byte(&sb, ',') }
+	if len(added) > 0 && at < len(src) && src[at] != ']' { strings.write_byte(&sb, ',') }
 	strings.write_string(&sb, src[at:])
 	if werr := os.write_entire_file(out_path, transmute([]u8)strings.to_string(sb)); werr != nil {
 		fmt.eprintf("error: failed to write %s: %v\n", out_path, werr)
 		return 1
 	}
-	fmt.printf("heal: %d trap site(s) -> +%d function(s) in %s; rebuild with --profile=%s\n", len(probes), len(added), out_path, out_path)
+	fmt.printf("heal: %d trap site(s) -> +%d function(s), +%d branch(es) in %s; rebuild with --profile=%s\n", len(probes), len(added), len(added_sites), out_path, out_path)
 	return 0
 }
 

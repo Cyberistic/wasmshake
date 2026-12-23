@@ -1088,19 +1088,34 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 			func_map[old_fidx] = func_map[icf_res.canon_func[old_fidx]]
 		}
 	}
-	// Allocate one shared 3-byte `unreachable` stub per distinct canonical signature needed by cold refs.
-	for cs in 0 ..< rc.n_canon_types {
-		if need_cold_trap_sig[cs] {
-			cold_trap_fidx[cs] = new_func_idx
+	// Cold functions that are still referenced become 3-byte `unreachable` stubs. In profile trap
+	// mode each gets its OWN stub, so a trap names exactly which function the training missed (a
+	// shared stub reached through a table slot or an export would stand in for every cold function
+	// of its signature, and healing it would have to keep them all). Otherwise one shared stub per
+	// canonical signature.
+	unique_stubs := opts.has_profile && opts.cold_policy == .Trap
+	if unique_stubs {
+		for i in 0 ..< len(m.func_types) {
+			old_fidx := m.n_func_imports + u32(i)
+			if !rc.cold_stub_func[old_fidx] { continue }
+			func_map[old_fidx] = new_func_idx
 			new_func_idx += 1
 			report.profile_cold_stubs += 1
 		}
-	}
-	for i in 0 ..< len(m.func_types) {
-		old_fidx := m.n_func_imports + u32(i)
-		if rc.cold_stub_func[old_fidx] {
-			cs := rc.canon_type[m.func_types[i]]
-			func_map[old_fidx] = cold_trap_fidx[cs]
+	} else {
+		for cs in 0 ..< rc.n_canon_types {
+			if need_cold_trap_sig[cs] {
+				cold_trap_fidx[cs] = new_func_idx
+				new_func_idx += 1
+				report.profile_cold_stubs += 1
+			}
+		}
+		for i in 0 ..< len(m.func_types) {
+			old_fidx := m.n_func_imports + u32(i)
+			if rc.cold_stub_func[old_fidx] {
+				cs := rc.canon_type[m.func_types[i]]
+				func_map[old_fidx] = cold_trap_fidx[cs]
+			}
 		}
 	}
 	if opts.has_profile {
@@ -1616,15 +1631,24 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 	}
 	report.compact_nops_stripped = compact_stats.nops_stripped
 	report.compact_locals_removed = compact_stats.locals_removed
-	for cs in 0 ..< rc.n_canon_types {
-		if !need_cold_trap_sig[cs] { continue }
-		append(&new_func_types, canon_to_new[cs])
+	// Cold stubs, in the order their indices were allocated above.
+	emit_stub :: proc(new_func_types: ^[dynamic]u32, new_codes: ^[dynamic][]u8, report: ^Shake_Report, tidx: u32) {
+		append(new_func_types, tidx)
 		stub := make([]u8, 3)
 		stub[0] = 0x00 // 0 local decl groups
 		stub[1] = 0x00 // unreachable
 		stub[2] = 0x0B // end
 		report.kept_code_bytes += len(stub)
-		append(&new_codes, stub)
+		append(new_codes, stub)
+	}
+	if unique_stubs {
+		for i in 0 ..< len(m.func_types) {
+			if rc.cold_stub_func[m.n_func_imports + u32(i)] { emit_stub(&new_func_types, &new_codes, &report, canon_to_new[rc.canon_type[m.func_types[i]]]) }
+		}
+	} else {
+		for cs in 0 ..< rc.n_canon_types {
+			if need_cold_trap_sig[cs] { emit_stub(&new_func_types, &new_codes, &report, canon_to_new[cs]) }
+		}
 	}
 	if need_trap_stub {
 		append(&new_func_types, trap_stub_type_idx)
@@ -1922,9 +1946,16 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 		}
 		if any_missing {
 			extra_decl := make([dynamic]u32)
-			for cs in 0 ..< rc.n_canon_types {
-				if need_decl[cs] {
-					append(&extra_decl, cold_trap_fidx[cs])
+			if unique_stubs {
+				for i in 0 ..< len(m.func_types) {
+					old_fidx := m.n_func_imports + u32(i)
+					if rc.cold_stub_func[old_fidx] && rc.ref_func_used[old_fidx] { append(&extra_decl, func_map[old_fidx]) }
+				}
+			} else {
+				for cs in 0 ..< rc.n_canon_types {
+					if need_decl[cs] {
+						append(&extra_decl, cold_trap_fidx[cs])
+					}
 				}
 			}
 			append(&new_elems, Elem_Segment{
