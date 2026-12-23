@@ -3226,3 +3226,53 @@ test_guard_filter_never_skips_an_overlapping_read :: proc(t: ^testing.T) {
 	_, _, ok2 := wasm.guard_filter_consts(wasm.Guard_Filter{enabled = true, dmin = 0, dmax = 64}, 0, 0)
 	testing.expect(t, !ok1 && !ok2)
 }
+
+@(test)
+test_verify_position_independent_segments :: proc(t: ^testing.T) {
+	// Data and table placed at imported __memory_base / __table_base (Emscripten PIC): images compare
+	// base-relative. Moving a segment or swapping the base import must be rejected.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.imports,
+		wasm.Import{module_name = "env", field_name = "__memory_base", kind = .Global, raw_desc = []u8{0x7F, 0x00}},
+		wasm.Import{module_name = "env", field_name = "__table_base", kind = .Global, raw_desc = []u8{0x7F, 0x00}},
+	)
+	m.n_global_imports = 2
+	append(&m.func_types, 0, 0)
+	b0 := []u8{0x00, 0x41, 0x01, 0x0B}
+	b1 := []u8{0x00, 0x41, 0x02, 0x0B}
+	append(&m.codes, b0, b1)
+	m.has_memory = true
+	m.memory_raw = []u8{0x00, 0x01}
+	data := []u8{1, 2, 3, 4}
+	append(&m.datas, wasm.Data_Segment{flags = 0, offset_expr = []u8{0x23, 0x00, 0x0B}, bytes = data})
+	append(&m.tables, wasm.Table_Def{reftype = []u8{0x70}, flags = 0x00, min = 2, raw = []u8{0x70, 0x00, 0x02}})
+	eseg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x23, 0x01, 0x41, 0x01, 0x6A, 0x0B}}
+	append(&eseg.func_indices, 0, 1)
+	append(&m.elems, eseg)
+	append(&m.exports, wasm.Export{name = "f", kind = .Func, index = 0}, wasm.Export{name = "memory", kind = .Memory, index = 0})
+
+	out, _, serr := wasm.shake_module(&m, wasm.Shake_Options{})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(out)
+	b, perr := wasm.parse_module(out)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&b)
+	_, ok_r := wasm.verify_shake(&m, &b)
+	testing.expect_value(t, ok_r, "")
+
+	// Moving the data segment 4 bytes past the base changes the image.
+	moved, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&moved)
+	moved.datas[0].offset_expr = []u8{0x23, 0x00, 0x41, 0x04, 0x6A, 0x0B}
+	_, r1 := wasm.verify_shake(&m, &moved)
+	testing.expect(t, r1 != "", "moved PIC data segment must be rejected")
+
+	// Placing the data relative to __table_base instead of __memory_base is a different base.
+	swapped, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&swapped)
+	swapped.datas[0].offset_expr = []u8{0x23, 0x01, 0x0B}
+	_, r2 := wasm.verify_shake(&m, &swapped)
+	testing.expect(t, r2 != "", "data placed at a different base import must be rejected")
+}

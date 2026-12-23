@@ -399,10 +399,12 @@ cmd_heal :: proc(args: []string) -> int {
 			if len(body) == 3 && body[0] == 0 && body[1] == 0 && body[2] == 0x0B {
 				// A trap stub. Its table slots name the functions it replaced (the only way to find the
 				// target when it was reached through a function pointer from the host).
+				// The stub itself names what it replaced (per-function stubs), so the caller is not
+				// probed: a call_indirect caller would stand for every function of its signature.
 				sdup := false
 				for x in stub_hits { if x == f { sdup = true } }
 				if !sdup { append(&stub_hits, f) }
-				if len(frames) > 1 { site = frames[1] }
+				continue
 			}
 		}
 		dup := false

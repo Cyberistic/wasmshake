@@ -415,7 +415,7 @@ heal_candidates :: proc(a: ^Module, p: Verify_Probe, allocator := context.alloca
 		if p.imm0 >= a.n_func_imports { append(&out, p.imm0 - a.n_func_imports) }
 	case 0x11, 0x13:
 		if int(p.imm0) >= len(a.types) { return out }
-		img, r := table_image(a, p.imm1)
+		img, r, _ := table_image(a, p.imm1)
 		defer delete(img)
 		if r != "" { return out }
 		for f in img {
@@ -663,9 +663,9 @@ stub_table_candidates :: proc(a, b: ^Module, stub: u32, allocator := context.all
 	}
 	n_tables := a.n_table_imports + u32(len(a.tables))
 	for t in 0 ..< n_tables {
-		ia, r1 := table_image(a, t)
+		ia, r1, _ := table_image(a, t)
 		defer delete(ia)
-		ib, r2 := table_image(b, t)
+		ib, r2, _ := table_image(b, t)
 		defer delete(ib)
 		if r1 != "" || r2 != "" { continue }
 		for i in 0 ..< min(len(ia), len(ib)) {
@@ -679,13 +679,50 @@ stub_table_candidates :: proc(a, b: ^Module, stub: u32, allocator := context.all
 	return out
 }
 
-// Initial table images: slot -> function index, VERIFY_UNSET for empty.
+// A segment offset relative to a base: `i32.const k`, `global.get g`, or `global.get g; i32.const k;
+// i32.add` where g is an imported immutable i32 global (position-independent code: Emscripten's
+// __memory_base / __table_base). base is -1 for a constant offset. An image whose segments share one
+// base is the same function of that base in both modules, so images compare base-relative as long
+// as the two bases are the same import (`same_base`).
+Seg_Offset :: struct { base: i64, off: i64 }
+
+seg_offset :: proc(m: ^Module, expr: []u8) -> (so: Seg_Offset, ok: bool) {
+	if k, kok := eval_const_i32_expr(expr); kok { return Seg_Offset{-1, i64(k)}, true }
+	if len(expr) < 3 || expr[0] != 0x23 { return {}, false }
+	r := reader_init(expr[1:])
+	g, gerr := read_uleb32(&r)
+	if gerr != .None || g >= m.n_global_imports { return {}, false }
+	imp := nth_import(m, .Global, g)
+	if imp == nil || len(imp.raw_desc) != 2 || imp.raw_desc[0] != 0x7F || imp.raw_desc[1] != 0 { return {}, false }
+	rest := expr[1 + r.pos:]
+	if len(rest) == 1 && rest[0] == 0x0B { return Seg_Offset{i64(g), 0}, true }
+	if len(rest) >= 3 && rest[0] == 0x41 {
+		kr := reader_init(rest[1:])
+		k, kerr := read_sleb32(&kr)
+		tail := rest[1 + kr.pos:]
+		if kerr == .None && len(tail) == 2 && tail[0] == 0x6A && tail[1] == 0x0B && k >= 0 { return Seg_Offset{i64(g), i64(k)}, true }
+	}
+	return {}, false
+}
+
+// Two base globals name the same import (or both offsets are constant).
+same_base :: proc(a, b: ^Module, ba, bb: i64) -> bool {
+	if ba < 0 || bb < 0 { return ba == bb }
+	ia, ib := nth_import(a, .Global, u32(ba)), nth_import(b, .Global, u32(bb))
+	return ia != nil && ib != nil && ia.module_name == ib.module_name && ia.field_name == ib.field_name
+}
+
+// Initial table images: slot -> function index, VERIFY_UNSET for empty. base is the shared
+// segment base (-1 for constant offsets).
 @(private = "file")
-table_image :: proc(m: ^Module, table: u32) -> (img: [dynamic]u32, reason: string) {
+table_image :: proc(m: ^Module, table: u32) -> (img: [dynamic]u32, reason: string, base: i64) {
+	img_base: i64 = -2
 	for &e in m.elems {
 		if e.flags & 1 != 0 || e.table_idx != table { continue } // passive or declarative
-		off, ok := eval_const_i32_expr(e.offset_expr)
-		if !ok || off < 0 { return img, "element segment offset is not a constant" }
+		so, sok := seg_offset(m, e.offset_expr)
+		if !sok || so.off < 0 { return img, "element segment offset is not a constant", img_base }
+		if img_base == -2 { img_base = so.base } else if img_base != so.base { return img, "element segments of one table use different bases", img_base }
+		off := so.off
 		n := elem_len(&e)
 		for len(img) < int(off) + n { append(&img, VERIFY_UNSET) }
 		for i in 0 ..< n {
@@ -697,26 +734,27 @@ table_image :: proc(m: ^Module, table: u32) -> (img: [dynamic]u32, reason: strin
 				if len(x) >= 2 && x[0] == 0xD2 { // ref.func idx end
 					r := reader_init(x[1:])
 					idx, err := read_uleb32(&r)
-					if err != .None { return img, "bad ref.func in element expression" }
+					if err != .None { return img, "bad ref.func in element expression", img_base }
 					f = idx
 				} else if len(x) == 0 || x[0] != 0xD0 { // anything but ref.null
-					return img, "unsupported element expression"
+					return img, "unsupported element expression", img_base
 				}
 			}
 			img[int(off) + i] = f
 		}
 	}
-	return img, ""
+	return img, "", (img_base if img_base != -2 else -1)
 }
 
 @(private = "file")
 verify_tables :: proc(v: ^Verifier) -> string {
 	n_tables := v.a.n_table_imports + u32(len(v.a.tables))
 	for t in 0 ..< n_tables {
-		ia, r1 := table_image(v.a, t)
+		ia, r1, base_a := table_image(v.a, t)
 		if r1 != "" { return r1 }
-		ib, r2 := table_image(v.b, t)
+		ib, r2, base_b := table_image(v.b, t)
 		if r2 != "" { return r2 }
+		if len(ia) > 0 && len(ib) > 0 && !same_base(v.a, v.b, base_a, base_b) { return fmt.tprintf("table %d segments are placed relative to different bases", t) }
 		for i in 0 ..< max(len(ia), len(ib)) {
 			fa := ia[i] if i < len(ia) else VERIFY_UNSET
 			fb := ib[i] if i < len(ib) else VERIFY_UNSET
@@ -736,30 +774,34 @@ verify_tables :: proc(v: ^Verifier) -> string {
 
 // Initial memory image from active data segments with constant offsets.
 @(private = "file")
-memory_image :: proc(m: ^Module) -> (img: []u8, reason: string) {
+memory_image :: proc(m: ^Module) -> (img: []u8, reason: string, base: i64) {
 	size := 0 // size first: Go emits ~100k segments, growing per segment would copy quadratically
+	base = -2
 	for d in m.datas {
 		if d.flags == 1 { continue }
-		if d.mem_idx != 0 { return nil, "multi-memory data is not supported" }
-		off, ok := eval_const_i32_expr(d.offset_expr)
-		if !ok || off < 0 { return nil, "data segment offset is not a constant" }
-		size = max(size, int(off) + len(d.bytes))
+		if d.mem_idx != 0 { return nil, "multi-memory data is not supported", -1 }
+		so, ok := seg_offset(m, d.offset_expr)
+		if !ok || so.off < 0 { return nil, "data segment offset is not a constant", -1 }
+		if base == -2 { base = so.base } else if base != so.base { return nil, "data segments use different bases", -1 }
+		size = max(size, int(so.off) + len(d.bytes))
 	}
+	if base == -2 { base = -1 }
 	img = make([]u8, size)
 	for d in m.datas {
 		if d.flags == 1 { continue }
-		off, _ := eval_const_i32_expr(d.offset_expr)
-		copy(img[int(off):], d.bytes)
+		so, _ := seg_offset(m, d.offset_expr)
+		copy(img[int(so.off):], d.bytes)
 	}
-	return img, ""
+	return img, "", base
 }
 
 @(private = "file")
 verify_memory :: proc(v: ^Verifier) -> string {
-	ia, r1 := memory_image(v.a)
+	ia, r1, base_a := memory_image(v.a)
 	if r1 != "" { return r1 }
-	ib, r2 := memory_image(v.b)
+	ib, r2, base_b := memory_image(v.b)
 	if r2 != "" { return r2 }
+	if len(ia) > 0 && len(ib) > 0 && !same_base(v.a, v.b, base_a, base_b) { return "data segments are placed relative to different bases" }
 	diff, first := 0, -1
 	for i in 0 ..< max(len(ia), len(ib)) {
 		x := ia[i] if i < len(ia) else 0
