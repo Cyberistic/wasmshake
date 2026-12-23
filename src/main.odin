@@ -453,7 +453,11 @@ cmd_heal :: proc(args: []string) -> int {
 			for x in added { if x == c { known = true } }
 			if !known { append(&added, c); fresh += 1 }
 		}
-		if len(cands) > 0 { fmt.printf("  trap stub wasm-function[%d] stands in for %d original function(s) (exports and table slots): keep %d\n", s, len(cands), fresh) }
+		if len(cands) == 1 {
+			fmt.printf("  trap stub wasm-function[%d] -> original func %d %s (reached from the host): keep %d\n", s, cands[0] + a.n_func_imports, a.func_names[cands[0] + a.n_func_imports] or_else "", fresh)
+		} else if len(cands) > 1 {
+			fmt.printf("  trap stub wasm-function[%d] stands in for %d original functions (shared stub): keep %d\n", s, len(cands), fresh)
+		}
 	}
 	for p in probes {
 		if !p.found {

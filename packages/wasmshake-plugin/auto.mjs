@@ -414,7 +414,7 @@ export function runAuto(options) {
         try {
           trapAt = execFileSync(binPath, ['heal', wasmPath, shakenPath, `--trace=${tracePath}`, `--logs=${log}`, '--dry-run',
             ...(hostTableCalls ? ['--host-table-calls'] : [])], { encoding: 'utf8', stdio: 'pipe' })
-            .split('\n').filter((l) => l.startsWith('  wasm-function')).map((l) => l.trim());
+            .split('\n').filter((l) => l.startsWith('  wasm-function') || l.startsWith('  trap stub')).map((l) => l.trim());
         } catch { /* location is best-effort; the trap itself is already reported */ }
       }
       return { workload: p, outcome, trapAt, origStdout: a.stdout.slice(0, 300), shakenStdout: b.stdout.slice(0, 300), shakenStderr: b.stderr.slice(0, 300) };
