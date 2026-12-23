@@ -408,6 +408,12 @@ export function extractWasmExportsFromAst(code: string, options?: AstExtractOpti
 export function getWasmModuleExports(wasmBytes: Uint8Array): string[];
 export function computeCacheKey(wasmBytes: Uint8Array, exportsList?: string[], flags?: Record<string, unknown>): string;
 export function shakeWasmInProcess(wasmBytes: Uint8Array, options?: ShakeWasmInProcessOptions): ShakeWasmInProcessResult;
+/** Check that `shakenBytes` returns the original's result or traps, never a different answer (same as `wasmshake verify-shake`). */
+export function verifyShakeInProcess(
+  origBytes: Uint8Array,
+  shakenBytes: Uint8Array,
+  options?: { hostTableCalls?: boolean },
+): { ok: true } | { ok: false; reason: string };
 export function instrumentWasmInProcess(
   wasmBytes: Uint8Array,
   options?: InstrumentWasmOptions,

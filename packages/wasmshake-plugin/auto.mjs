@@ -1,15 +1,20 @@
-// Frontier 2 (v0.8.0): Autonomous One-Command Profile-Guided Tree-Shaker (`wasmshake auto`).
+// `wasmshake auto`: one-command profile-guided shake that never returns a wrong answer.
 //
-// Pipeline:
-//   1. Instrument `<in.wasm>` (`--trace-data --trace-blocks --trace-mem-hwm`) into a temp file.
-//   2. Execute `<workload.mjs>` with `WASMSHAKE_WASM_PATH=<inst.wasm>` AND an automatic zero-boilerplate
-//      Node `--import` WebAssembly instantiation hook that captures the live function + block + `.data`
-//      + memory-HWM trace automatically (even if `<workload.mjs>` has zero trace code!).
-//   3. Shake `<in.wasm>` with the live trace (+ optional `--split` / `--preinit` + strict `.d.ts`!).
-//   4. Re-execute `<workload.mjs>` against BOTH `<in.wasm>` AND `<out_dir>/shaken.wasm`, asserting
-//      100% exact stdout / JSON live differential parity!
-//   5. Emit `<out_dir>/shaken.wasm`, `<out_dir>/shaken.d.ts`, `<out_dir>/trace.json`, `<out_dir>/report.json`,
-//      and a PR-ready Markdown summary table.
+//   wasmshake auto --wasm=in.wasm --run=train.mjs --out=out/ [--check=unseen.mjs ...] [--split]
+//
+//   1. Instrument <in.wasm> (function + branch coverage).
+//   2. Run the training workload <train.mjs> with WASMSHAKE_WASM_PATH=<instrumented> and record
+//      which code ran (a Node --import hook captures the trace; the workload needs no trace code).
+//   3. Shake fail-stop only: --profile --on-cold=trap --prune-cold-blocks. No --gc-data-profile,
+//      --opt or --icf, and no memory shrinking: those can change results in ways that can't be
+//      proven safe.
+//   4. Prove the result fail-stop with verify-shake (same result or a trap, never a different
+//      answer). The command fails if the proof fails.
+//   5. Re-run the training workload against both builds (must be identical), then every held-out
+//      --check workload, which the profile never saw: identical, trap (a coverage gap: add such
+//      inputs to training, or use --split), or WRONG (fails the command; cannot happen if
+//      verify-shake passed, so it would be a bug worth reporting).
+//   6. Emit shaken.wasm, shaken.d.ts, trace.json, report.json and a Markdown summary.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -20,11 +25,11 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brotliCompressSync, constants as zconst } from 'node:zlib';
 import {
-  defragInProcess,
   generateDtsInProcess,
   instrumentWasmInProcess,
   shakeWasmInProcess,
   splitWasmInProcess,
+  verifyShakeInProcess,
 } from './index.mjs';
 
 function findNativeBin(explicitBin) {
@@ -170,6 +175,15 @@ process.on('exit', flushTrace);
   return hookPath;
 }
 
+function verifyNative(binPath, origPath, shakenPath, hostTableCalls) {
+  try {
+    execFileSync(binPath, ['verify-shake', origPath, shakenPath, ...(hostTableCalls ? ['--host-table-calls'] : [])], { encoding: 'utf8', stdio: 'pipe' });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: String(e.stdout || e.message).replace(/^FAIL [^:]*: /, '').trim() };
+  }
+}
+
 function runWorkload(workloadPath, wasmPath, extraEnv = {}, preloadHook = null, timeoutMs = 60000) {
   const args = [];
   if (preloadHook) {
@@ -206,8 +220,13 @@ export function formatAutoMarkdown(report) {
     `| **Brotli Size** | ${fmtKiB(report.origBrotli)} (${report.origBrotli} B) | ${fmtKiB(report.shakenBrotli)} (${report.shakenBrotli} B) | **${fmtPct(report.origBrotli, report.shakenBrotli)}** |`,
     `| **Defined Funcs** | ${report.origFuncs} | ${report.keptFuncs} (${report.hotFuncs} hot) | **${fmtPct(report.origFuncs, report.keptFuncs)}** |`,
     `| **Initial RAM** | ${report.origMemPages} pages (${fmtKiB(report.origMemPages * 65536)}) | ${report.shakenMemPages} pages (${fmtKiB(report.shakenMemPages * 65536)}) | **${fmtPct(report.origMemPages || 1, report.shakenMemPages || 1)}** |`,
-    `| **Live Parity** | \`${report.origStdoutHash}\` | \`${report.shakenStdoutHash}\` | ${report.parityPassed ? '✅ **100% Exact Match**' : '❌ **MISMATCH**'} |`,
+    `| **Training parity** | \`${report.origStdoutHash}\` | \`${report.shakenStdoutHash}\` | ${report.parityPassed ? '✅ identical' : '❌ MISMATCH'} |`,
+    `| **verify-shake** | | | ✅ fail-stop: same result or a trap, never a different answer${report.hostTableCalls ? ' (assuming the host only calls table entries)' : ''} |`,
   ];
+  if (report.checks.length > 0) {
+    const n = (k) => report.checks.filter((c) => c.outcome === k).length;
+    lines.push(`| **Held-out workloads** | ${report.checks.length} | | ${n('identical')} identical, ${n('trap')} trap (coverage gap), ${n('wrong')} wrong${n('skipped') ? `, ${n('skipped')} skipped` : ''} |`);
+  }
   if (report.split) {
     lines.push(`| **Lazy Split Primary** | ${fmtKiB(report.origBytes)} | ${fmtKiB(report.split.primaryBytes)} (+ ${fmtKiB(report.split.secondaryBytes)} lazy) | **${fmtPct(report.origBytes, report.split.primaryBytes)}** |`);
   }
@@ -227,6 +246,9 @@ export function runAuto(options) {
   const outDir = resolve(options.out);
   const split = Boolean(options.split);
   const preinit = Boolean(options.preinit);
+  const hostTableCalls = Boolean(options.hostTableCalls);
+  const checkPaths = [].concat(options.check || []).map((p) => resolve(p));
+  for (const p of checkPaths) if (!existsSync(p)) throw new Error(`Held-out workload not found: ${p}`);
   const binPath = findNativeBin(options.binPath);
   const engine = binPath ? 'native' : 'wasm';
 
@@ -249,14 +271,13 @@ export function runAuto(options) {
     // Step 1: Instrument `<in.wasm>` with data + block + memory HWM tracing.
     if (binPath) {
       execFileSync(binPath, [
-        'instrument', wasmPath, '-o', instPath,
-        '--trace-data', '--trace-blocks', '--trace-mem-hwm', '--quiet',
+        'instrument', wasmPath, '-o', instPath, '--trace-blocks', '--quiet',
       ], { maxBuffer: 64 * 1024 * 1024 });
     } else {
       const ins = instrumentWasmInProcess(origBytes, {
-        traceData: true,
+        traceData: false,
         traceBlocks: true,
-        traceMemHwm: true,
+        traceMemHwm: false,
       });
       writeFileSync(instPath, ins.bytes);
     }
@@ -279,20 +300,16 @@ export function runAuto(options) {
     if (binPath) {
       const rawRep = execFileSync(binPath, [
         'shake', wasmPath, '-o', shakenPath,
-        `--profile=${tracePath}`,
-        '--gc-data-profile', '--prune-cold-blocks',
-        '--icf=safe', '--opt', '--trim-data-zeros', '--reorder-funcs', '--strip-custom',
-        '--report-json',
+        `--profile=${tracePath}`, '--on-cold=trap', '--prune-cold-blocks',
+        '--trim-data-zeros', '--reorder-funcs', '--strip-custom', '--report-json',
       ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
       shakeReport = JSON.parse(rawRep.trim());
     } else {
       const sh = shakeWasmInProcess(origBytes, {
         profile: trace,
         pruneIndirectBySig: false,
-        gcDataProfile: true,
+        gcDataProfile: false,
         pruneColdBlocks: true,
-        icf: 'safe',
-        opt: true,
         trimDataZeros: true,
         reorderFuncs: true,
         stripCustom: true,
@@ -307,42 +324,16 @@ export function runAuto(options) {
       throw new Error(`Original workload failed (exit ${origRun.status}):\n${origRun.stderr || origRun.stdout}`);
     }
 
-    // Try safe HWM initial-memory compaction when trace recorded mem_hwm; auto-verify & keep only if 100% parity!
-    if (trace.mem_hwm && trace.mem_hwm.max_addr > 0 && origMemPages > 1) {
-      const hwmPages = Math.max(1, Math.ceil(trace.mem_hwm.max_addr / 65536));
-      if (hwmPages < origMemPages) {
-        const candPath = join(tmpDir, 'shaken_hwm.wasm');
-        let candOk = false;
-        try {
-          if (binPath) {
-            execFileSync(binPath, [
-              'defrag', shakenPath, '-o', candPath,
-              `--shrink-memory-min=${hwmPages}`, '--quiet',
-            ], { maxBuffer: 64 * 1024 * 1024, stdio: 'pipe' });
-            candOk = existsSync(candPath);
-          } else {
-            const df = defragInProcess(readFileSync(shakenPath), { shrinkMemoryMin: hwmPages });
-            writeFileSync(candPath, df.bytes);
-            candOk = true;
-          }
-        } catch { candOk = false; }
-        if (candOk) {
-          const candBytes = readFileSync(candPath);
-          const candPages = readMemoryMinPages(candBytes);
-          if (candPages > 0 && candPages < origMemPages && WebAssembly.validate(candBytes)) {
-            const candRun = runWorkload(runPath, candPath);
-            if (candRun.status === 0 && candRun.stdout === origRun.stdout) {
-              writeFileSync(shakenPath, candBytes);
-            }
-          }
-        }
-      }
-    }
-
     const shakenBytes = readFileSync(shakenPath);
     if (!WebAssembly.validate(shakenBytes)) {
       throw new Error('Shaken binary failed WebAssembly.validate()');
     }
+
+    // Step 4: prove the shaken binary fail-stop (same result or a trap, never a different answer).
+    const verify = binPath
+      ? verifyNative(binPath, wasmPath, shakenPath, hostTableCalls)
+      : verifyShakeInProcess(origBytes, shakenBytes, { hostTableCalls });
+    if (!verify.ok) throw new Error(`verify-shake rejected the shaken binary: ${verify.reason}`);
 
     const shakenRun = runWorkload(runPath, shakenPath);
     const parityPassed = shakenRun.status === 0 && shakenRun.stdout === origRun.stdout;
@@ -354,6 +345,21 @@ export function runAuto(options) {
         `  shaken stdout: ${shakenRun.stdout.slice(0, 300)}\n` +
         `  shaken stderr: ${shakenRun.stderr.slice(0, 300)}`,
       );
+    }
+
+    // Step 5: held-out workloads the profile never saw.
+    const checks = checkPaths.map((p) => {
+      const a = runWorkload(p, wasmPath), b = runWorkload(p, shakenPath);
+      let outcome = 'wrong';
+      if (a.status !== 0) outcome = 'skipped'; // the original itself fails on this workload
+      else if (b.status === 0 && b.stdout === a.stdout) outcome = 'identical';
+      else if (/RuntimeError: (unreachable|.*function signature mismatch)/.test(b.stderr)) outcome = 'trap';
+      return { workload: p, outcome, origStdout: a.stdout.slice(0, 300), shakenStdout: b.stdout.slice(0, 300), shakenStderr: b.stderr.slice(0, 300) };
+    });
+    const wrong = checks.filter((c) => c.outcome === 'wrong');
+    if (wrong.length > 0) {
+      throw new Error(`Held-out workload gave a DIFFERENT result (please report this as a bug):\n` +
+        wrong.map((c) => `  ${c.workload}\n    orig:   ${c.origStdout}\n    shaken: ${c.shakenStdout}\n    stderr: ${c.shakenStderr}`).join('\n'));
     }
 
     // Emit strict TypeScript `.d.ts` for shaken.wasm
@@ -376,7 +382,7 @@ export function runAuto(options) {
         const spRep = JSON.parse(execFileSync(binPath, [
           'shake', wasmPath, '-o', primPath,
           `--profile=${tracePath}`, '--on-cold=split', `--split-out=${secPath}`,
-          '--gc-data-profile', '--trim-data-zeros', '--strip-custom', '--report-json',
+          '--trim-data-zeros', '--strip-custom', '--report-json',
         ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim());
         splitInfo = {
           primaryPath: primPath,
@@ -386,7 +392,7 @@ export function runAuto(options) {
         };
       } else {
         const sp = splitWasmInProcess(origBytes, trace, {
-          gcDataProfile: true,
+          gcDataProfile: false,
           trimDataZeros: true,
           stripCustom: true,
         });
@@ -425,6 +431,9 @@ export function runAuto(options) {
       dtsBytes: Buffer.byteLength(dtsContent, 'utf8'),
       split: splitInfo,
       parityPassed,
+      verified: true,
+      hostTableCalls,
+      checks: checks.map(({ workload, outcome }) => ({ workload, outcome })),
       origRunMs: origRun.elapsedMs,
       shakenRunMs: shakenRun.elapsedMs,
       origStdoutHash: sha256Hex(origRun.stdout),

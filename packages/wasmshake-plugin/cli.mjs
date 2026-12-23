@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.0)
+// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.1)
 // Supports:
-//   wasmshake auto    --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
+//   wasmshake auto    --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
 //   wasmshake bisect  --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
 //   wasmshake edge    <in.wasm> -o <out_dir> [--profile=<trace.json>] [--budget-kb=1024] [...]
 //   wasmshake component <in.wasm> -o <out.wasm> [--exports=a,b] [...]
@@ -34,10 +34,10 @@ function findNativeBinary() {
 }
 
 function printHelp() {
-  console.log(`wasmshake (v0.10.0) — Autonomous WebAssembly Tree-Shaker CLI
+  console.log(`wasmshake (v0.10.1) — Autonomous WebAssembly Tree-Shaker CLI
 
 Usage:
-  wasmshake auto          --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]
+  wasmshake auto          --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
   wasmshake bisect        --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
   wasmshake edge          <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines]
   wasmshake component     <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs]
@@ -82,7 +82,7 @@ function parseBisectArgs(args) {
 }
 
 function parseAutoArgs(args) {
-  const opts = { split: false, preinit: false, markdown: false, json: false };
+  const opts = { split: false, preinit: false, markdown: false, json: false, check: [], hostTableCalls: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const next = () => {
@@ -95,6 +95,9 @@ function parseAutoArgs(args) {
     else if (a === '--run') opts.run = next();
     else if (a.startsWith('--out=')) opts.out = a.slice(6);
     else if (a === '--out' || a === '-o') opts.out = next();
+    else if (a.startsWith('--check=')) opts.check.push(a.slice(8));
+    else if (a === '--check') opts.check.push(next());
+    else if (a === '--host-table-calls') opts.hostTableCalls = true;
     else if (a === '--split') opts.split = true;
     else if (a === '--preinit') opts.preinit = true;
     else if (a === '--markdown') opts.markdown = true;

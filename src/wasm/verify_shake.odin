@@ -1,7 +1,7 @@
 package wasm
 
 import "core:fmt"
-import "core:mem/virtual"
+import "core:mem"
 import "base:runtime"
 import "core:strings"
 
@@ -55,10 +55,10 @@ Verifier :: struct {
 verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := context.allocator) -> (rep: Verify_Report, reason: string) {
 	// Long-lived state (maps, worklist, images) lives in an arena; per-function scratch lives in
 	// the temp allocator and is freed after each function, so memory stays flat on huge binaries.
-	arena: virtual.Arena
-	if virtual.arena_init_growing(&arena) != nil { return {}, fmt.aprint("out of memory", allocator = allocator) }
-	defer virtual.arena_destroy(&arena)
-	context.allocator = virtual.arena_allocator(&arena)
+	arena: mem.Dynamic_Arena // portable (also builds for js_wasm32, unlike core:mem/virtual)
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
 	defer free_all(context.temp_allocator)
 
 	v := Verifier{a = a, b = b, host_table_calls = host_table_calls}

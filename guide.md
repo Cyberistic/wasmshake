@@ -16,6 +16,12 @@
 > wasmshake verify-shake app.wasm app.small.wasm
 > ```
 >
+> Or let one command do all four steps: `train.mjs` and `unseen.mjs` load `process.env.WASMSHAKE_WASM_PATH` and print results; `--check` runs inputs the profile never saw and reports each as identical, trap (a coverage gap) or wrong (fails the command).
+>
+> ```bash
+> npx wasmshake auto --wasm=app.wasm --run=train.mjs --check=unseen.mjs --out=dist/shaken
+> ```
+>
 > - `--on-cold=trap`: an input that needs removed code stops with an error, so keep the full build as a fallback.
 > - `--on-cold=split`: removed code moves to a second module that loads on first use.
 > - The more your training inputs look like real traffic, the fewer traps. Untrusted, open-ended inputs (user-uploaded images, arbitrary SQL) are better served by `split` or by staying static.
@@ -117,7 +123,7 @@ make test    # odin test tests -vet
 ./wasmshake tier app.wasm -o dist/adaptive --exports=memory,relu,add_bias --gpu-func=relu
 
 # Autonomous one-command PGO + live parity CLI (v0.8.0 — zero trace boilerplate in workload.mjs!)
-npx wasmshake auto --wasm=app.wasm --run=workload.mjs --out=dist/shaken --split --markdown
+npx wasmshake auto --wasm=app.wasm --run=train.mjs --check=unseen.mjs --out=dist/shaken --split --markdown
 
 # Cloudflare Workers Free-Tier Edge Compiler (v0.10.0 — pre-compiled CF trampoline pool ON by default + verifies < 1 MB gz & < 128 MB RAM + emits wrangler.toml, worker.ts, shaken.wasm, shaken.d.ts!)
 ./wasmshake edge app.wasm -o dist/cf-worker --profile=trace.json --worker-name=my-edge-worker --budget-kb=1024
@@ -231,7 +237,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 
 2. **Autonomous One-Command CLI (`npx wasmshake auto` in `packages/wasmshake-plugin`)**:
    - `packages/wasmshake-plugin` now ships `"bin": { "wasmshake": "./cli.mjs" }` (`auto`, `inspect`, `bloat`, `dts`, `shake`, plus full native forwarding & in-process `wasmshake.wasm` fallback).
-   - `wasmshake auto --wasm=<in.wasm> --run=<workload.mjs> --out=<out_dir> [--split] [--preinit] [--markdown] [--json]` automatically instruments with `--trace-data --trace-blocks --trace-mem-hwm`, hooks `WebAssembly.Instance`/`instantiate` transparently via Node `--import` (zero trace boilerplate in `<workload.mjs>`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `<workload.mjs>` against BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown table:
+   - `wasmshake auto --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]` (fail-stop flags only, proven with `verify-shake`, held-out `--check` workloads) automatically instruments with `--trace-data --trace-blocks --trace-mem-hwm`, hooks `WebAssembly.Instance`/`instantiate` transparently via Node `--import` (zero trace boilerplate in `<workload.mjs>`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `<workload.mjs>` against BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown table:
      - **120-lang Odin highlighter**: `452,557 B → 9,293 B (-97.9%)`, Brotli `36,051 B → 3,533 B (-90.2%)`, `136 → 11` funcs, `100%` live parity
      - **`@silvia-odwyer/photon-node` (1.88 MB Rust)**: `1,881,634 B → 60,574 B (-96.8%)`, Brotli `518,175 B → 31,071 B (-94.0%)`, `2,283 → 101` funcs, `100%` live parity
 

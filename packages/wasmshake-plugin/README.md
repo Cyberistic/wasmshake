@@ -73,7 +73,7 @@ export default defineConfig({
 
 - **One-Command Autonomous CLI (`npx wasmshake auto`)**:
   ```bash
-  npx wasmshake auto --wasm=./app.wasm --run=./workload.mjs --out=./dist/shaken --split --markdown
+  npx wasmshake auto --wasm=./app.wasm --run=./train.mjs --check=./unseen.mjs --out=./dist/shaken --split --markdown
   ```
   Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake-plugin/auto`).
 - **Unified `wasmshake` Bin**: Also exposes `npx wasmshake inspect`, `bloat`, `dts`, `shake`, and `tier` (transparently using native `wasmshake` when installed or falling back to bundled `wasmshake.wasm` in-process).

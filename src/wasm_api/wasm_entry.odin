@@ -11,6 +11,8 @@ import wasm "../wasm"
 //   3. rc = ws_shake(in_len, exp_len, flags) -> 0 on success, <0 on error
 //   4. read shaken .wasm from [ws_out_ptr(), ws_out_len())
 //   5. read JSON report from [ws_report_ptr(), ws_report_len())
+// ws_verify_shake: original in ws_alloc_in, shaken in ws_alloc_snapshot; 0 = fail-stop proven,
+// 1 = rejected (reason in the report buffer), <0 = parse error.
 
 FLAG_PRUNE_INDIRECT_BY_SIG :: u32(1 << 0)
 FLAG_CLOSED_TABLES         :: u32(1 << 1)
@@ -908,4 +910,27 @@ ws_gpu_lift :: proc "c" (in_len: i32, func_name_len: i32) -> i32 {
 	append_kv_int(&g_rep_buf, "outTsBytes", rep.out_ts_bytes)
 	append(&g_rep_buf, '}')
 	return 0
+}
+
+VERIFY_FLAG_HOST_TABLE_CALLS :: u32(1 << 0)
+
+@(export)
+ws_verify_shake :: proc "c" (orig_len: i32, shaken_len: i32, flags: u32) -> i32 {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+
+	clear(&g_rep_buf)
+	if orig_len <= 0 || int(orig_len) > len(g_in_buf) || shaken_len <= 0 || int(shaken_len) > len(g_snap_buf) { return -1 }
+	a, aerr := wasm.parse_module(g_in_buf[:int(orig_len)])
+	if aerr != .None { return -2 }
+	defer wasm.module_destroy(&a)
+	b, berr := wasm.parse_module(g_snap_buf[:int(shaken_len)])
+	if berr != .None { return -3 }
+	defer wasm.module_destroy(&b)
+
+	_, reason := wasm.verify_shake(&a, &b, flags & VERIFY_FLAG_HOST_TABLE_CALLS != 0)
+	if reason == "" { return 0 }
+	append(&g_rep_buf, reason)
+	delete(reason)
+	return 1
 }

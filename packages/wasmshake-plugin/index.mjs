@@ -384,6 +384,28 @@ export function preinitWasmInProcess(wasmBytes, snapshotBytes, options = {}) {
 }
 
 /**
+ * Check that `shakenBytes` is fail-stop with respect to `origBytes` (same result or a trap,
+ * never a different answer), in-process via the bundled `wasmshake.wasm`. Same check as the
+ * `wasmshake verify-shake` CLI. Returns `{ ok: true }` or `{ ok: false, reason }`.
+ */
+export function verifyShakeInProcess(origBytes, shakenBytes, { hostTableCalls = false } = {}) {
+  const ex = getWasmEngine();
+  const a = origBytes instanceof Uint8Array ? origBytes : new Uint8Array(origBytes);
+  const b = shakenBytes instanceof Uint8Array ? shakenBytes : new Uint8Array(shakenBytes);
+  const aPtr = ex.ws_alloc_in(a.length);
+  if (!aPtr) throw new Error('wasmshake.wasm: failed to allocate input buffer');
+  new Uint8Array(ex.memory.buffer, aPtr, a.length).set(a);
+  const bPtr = ex.ws_alloc_snapshot(b.length);
+  if (!bPtr) throw new Error('wasmshake.wasm: failed to allocate second buffer');
+  new Uint8Array(ex.memory.buffer, bPtr, b.length).set(b);
+  const rc = ex.ws_verify_shake(a.length, b.length, hostTableCalls ? 1 : 0);
+  if (rc < 0) throw new Error(`wasmshake.wasm verify-shake could not parse its inputs (code ${rc})`);
+  if (rc === 0) return { ok: true };
+  const reason = Buffer.from(new Uint8Array(ex.memory.buffer, ex.ws_report_ptr(), ex.ws_report_len())).toString('utf8');
+  return { ok: false, reason };
+}
+
+/**
  * Generate a strict TypeScript declaration file (`.d.ts`) directly from a `.wasm` binary
  * purely in-process via bundled self-hosted `wasmshake.wasm`.
  */
