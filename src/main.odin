@@ -349,8 +349,10 @@ cmd_heal :: proc(args: []string) -> int {
 				f, okf := strconv.parse_int(rest[:e])
 				if !okf || f < 0 || f >= len(srep.alias) || srep.alias[f] == u32(f) { continue }
 				target := srep.alias[f]
+				mapped := false
 				for t, orig in pairs {
 					if t != target || u32(orig) < a.n_func_imports { continue }
+					mapped = true
 					d := u32(orig) - a.n_func_imports
 					dup := false
 					for x in split_targets { if x == d { dup = true } }
@@ -359,7 +361,9 @@ cmd_heal :: proc(args: []string) -> int {
 						fmt.printf("  trampoline wasm-function[%d] -> original func %d %s\n", f, orig, a.func_names[u32(orig)] or_else "")
 					}
 				}
-				break // the first trampoline frame is the cold entry point
+				// The first frame that maps to an original function is the cold entry point. Frames
+				// above it (the shared cold-half loader) map to nothing and are skipped.
+				if mapped { break }
 			}
 		}
 	}
