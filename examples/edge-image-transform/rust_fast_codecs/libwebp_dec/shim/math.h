@@ -1,0 +1,3 @@
+#ifndef FREESTANDING_MATH_H
+#define FREESTANDING_MATH_H
+#endif

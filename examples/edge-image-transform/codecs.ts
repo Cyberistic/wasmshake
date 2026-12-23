@@ -1,19 +1,18 @@
 // Cloudflare Workers `workerd`-native Wasm Image Codec Layer (WasmShake v0.10.0)
 // - Static `CompiledWasm` module imports ONLY (ZERO runtime WebAssembly.compile / WebAssembly.Module!)
 // - ZERO Node.js built-ins or polyfills
-// - Inputs:  PNG, JPEG (12 MP via MozJPEG in ~47 MiB RAM!), WebP, Apple `.heic` (incl. tiled 2048x1536!)
-// - Outputs: AVIF (shaken libaom!), WebP, PNG, JPEG
+// - Inputs:  PNG (zune-png SIMD128), JPEG (Odin SIMD128 + MozJPEG fallback), WebP (libwebp SIMD128), Apple `.heic`
+// - Outputs: AVIF (shaken libaom!), WebP (libwebp SIMD128), PNG (fdeflate SIMD128), JPEG (jpeg-encoder 4:2:0)
 // - Features: EXIF Orientation 1..8 auto-rotate, `fit=contain|cover|scale-down` center-crop + separable
 //             Lanczos3/area resampling, `MAX_PIXELS` DoS guard (413 Payload Too Large)
 
-import photonWasm from './wasm/photon.wasm';
+import fastCodecsWasm from './wasm/fast_codecs.wasm';
 import jpegFastWasm from './wasm/jpeg_fast.wasm';
 import mozjpegDecWasm from './wasm/mozjpeg_dec.wasm';
 import webpEncWasm from './wasm/webp_enc.wasm';
 import libheifWasm from './wasm/libheif.wasm';
 import avifEncWasm from './wasm/avif_enc.wasm';
 // Cold halves of the split (profile-shaken) codecs: loaded synchronously on first use.
-import photonColdWasm from './wasm/photon_cold.wasm';
 import webpEncColdWasm from './wasm/webp_enc_cold.wasm';
 import avifEncColdWasm from './wasm/avif_enc_cold.wasm';
 import { instantiateSplitModulesSync } from '../../packages/wasmshake-plugin/split-runtime.mjs';
@@ -65,18 +64,31 @@ export interface TransformResult {
   readonly peakMemoryBytes: number;
 }
 
-interface PhotonExports {
+interface FastCodecsExports {
   readonly memory: WebAssembly.Memory;
-  __wbindgen_malloc(size: number, align: number): number;
-  __wbindgen_free(ptr: number, size: number, align: number): void;
-  __wbg_photonimage_free(ptr: number, flag: number): void;
-  photonimage_new(ptr: number, len: number, width: number, height: number): number;
-  photonimage_new_from_byteslice(ptr: number, len: number): number;
-  photonimage_get_width(ptr: number): number;
-  photonimage_get_height(ptr: number): number;
-  photonimage_get_raw_pixels(ptr: number): readonly [number, number];
-  photonimage_get_bytes(ptr: number): readonly [number, number];
-  photonimage_get_bytes_jpeg(ptr: number, quality: number): readonly [number, number];
+  alloc(size: number): number;
+  dealloc(ptr: number, size: number): void;
+  out_ptr(): number;
+  out_len(): number;
+  out_width(): number;
+  out_height(): number;
+  orig_width(): number;
+  orig_height(): number;
+  release_output(): void;
+  png_decode(inPtr: number, inLen: number): number;
+  png_encode(rgbaPtr: number, width: number, height: number): number;
+  jpeg_encode(rgbaPtr: number, width: number, height: number, quality: number): number;
+  webp_decode(inPtr: number, inLen: number): number;
+  webp_decode_opts(
+    inPtr: number,
+    inLen: number,
+    cropX: number,
+    cropY: number,
+    cropW: number,
+    cropH: number,
+    dstW: number,
+    dstH: number,
+  ): number;
 }
 
 interface JpegFastExports {
@@ -104,21 +116,21 @@ interface JpegFastExports {
   pixel_out_height(): number;
 }
 
-let photonPromise: Promise<PhotonExports> | null = null;
+let fastCodecsPromise: Promise<FastCodecsExports> | null = null;
 let jpegFastPromise: Promise<JpegFastExports> | null = null;
 let mozjpegPromise: Promise<MozJpegDecModule> | null = null;
 let webpEncPromise: Promise<WebpEncModule> | null = null;
 let avifEncPromise: Promise<AvifEncModule> | null = null;
 let libheifInstance: LibHeifModule | null = null;
 
-let photonMemoryRef: WebAssembly.Memory | null = null;
+let fastCodecsMemoryRef: WebAssembly.Memory | null = null;
 let jpegFastMemoryRef: WebAssembly.Memory | null = null;
 let mozjpegMemoryRef: WebAssembly.Memory | null = null;
 let webpMemoryRef: WebAssembly.Memory | null = null;
 let heifMemoryRef: WebAssembly.Memory | null = null;
 let avifMemoryRef: WebAssembly.Memory | null = null;
 
-let photonInitialBytes = 0;
+let fastCodecsInitialBytes = 0;
 let jpegFastInitialBytes = 0;
 let mozjpegInitialBytes = 0;
 let webpInitialBytes = 0;
@@ -138,10 +150,10 @@ function shouldEvictMemory(mem: WebAssembly.Memory | null, initialBytes: number)
  * (re-instantiating a precompiled `WebAssembly.Module` in `workerd` takes < 0.5 ms).
  */
 export function evictOversizedCodecs(): void {
-  if (shouldEvictMemory(photonMemoryRef, photonInitialBytes)) {
-    photonPromise = null;
-    photonMemoryRef = null;
-    photonInitialBytes = 0;
+  if (shouldEvictMemory(fastCodecsMemoryRef, fastCodecsInitialBytes)) {
+    fastCodecsPromise = null;
+    fastCodecsMemoryRef = null;
+    fastCodecsInitialBytes = 0;
   }
   if (shouldEvictMemory(jpegFastMemoryRef, jpegFastInitialBytes)) {
     jpegFastPromise = null;
@@ -170,7 +182,7 @@ export function evictOversizedCodecs(): void {
   }
 }
 
-// photon, WebP and AVIF are profile-shaken and split (`--on-cold=split`, proven fail-stop by
+// WebP encoder and AVIF encoder are profile-shaken and split (`--on-cold=split`, proven fail-stop by
 // `wasmshake verify-shake --secondary`): code the training used is in <codec>.wasm, the rest in
 // <codec>_cold.wasm, which loads synchronously the first time any of it is needed. Nothing traps
 // on unusual inputs; the first one per isolate just pays the cold load, which is logged with the
@@ -201,29 +213,16 @@ function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Impo
   return null;
 }
 
-// photon's wasm-bindgen imports only report a Rust panic (Error, .stack, console.error, throw).
-// The profile-shaken build drops them; the full build keeps them. A call means photon already
-// panicked, so fail loudly with a plain Error (not a cold trap: the worker won't retry it).
-function panicImports(...mods: WebAssembly.Module[]): WebAssembly.Imports {
-  const imports: Record<string, Record<string, () => never>> = {};
-  for (const imp of mods.flatMap((m) => WebAssembly.Module.imports(m))) {
-    if (imp.kind !== 'function' || imp.module.startsWith('__ws_')) continue; // split bridge: provided by the runtime
-    (imports[imp.module] ??= {})[imp.name] = () => {
-      throw new Error(`photon panicked (${imp.module}.${imp.name})`);
-    };
+async function getFastCodecs(): Promise<FastCodecsExports> {
+  if (fastCodecsPromise === null) {
+    fastCodecsPromise = WebAssembly.instantiate(fastCodecsWasm, {}).then((inst) => {
+      const exports = inst.exports as unknown as FastCodecsExports;
+      fastCodecsMemoryRef = exports.memory;
+      fastCodecsInitialBytes = exports.memory.buffer.byteLength;
+      return exports;
+    });
   }
-  return imports;
-}
-
-async function getPhoton(): Promise<PhotonExports> {
-  if (photonPromise === null) {
-    const inst = splitInstance('photon', photonWasm, photonColdWasm, panicImports(photonWasm, photonColdWasm));
-    const exports = inst.exports as unknown as PhotonExports;
-    photonMemoryRef = exports.memory;
-    photonInitialBytes = exports.memory.buffer.byteLength;
-    photonPromise = Promise.resolve(exports);
-  }
-  return photonPromise;
+  return fastCodecsPromise;
 }
 
 async function getJpegFast(): Promise<JpegFastExports> {
@@ -421,19 +420,22 @@ export function probeHeaderDimensions(bytes: Uint8Array, format: InputFormat): {
   return null;
 }
 
-function photonReadVec(ph: PhotonExports, ret: readonly [number, number]): Uint8Array<ArrayBuffer> {
-  const ptr = ret[0] >>> 0;
-  const len = ret[1] >>> 0;
-  const copy = new Uint8Array(len);
-  copy.set(new Uint8Array(ph.memory.buffer, ptr, len));
-  ph.__wbindgen_free(ptr, len, 1);
-  return copy;
+function fastCodecsPassBytes(fc: FastCodecsExports, bytes: Uint8Array): number {
+  const ptr = fc.alloc(bytes.length) >>> 0;
+  if (ptr === 0 && bytes.length > 0) {
+    throw new Error('fast_codecs allocation failed');
+  }
+  new Uint8Array(fc.memory.buffer, ptr, bytes.length).set(bytes);
+  return ptr;
 }
 
-function photonPassBytes(ph: PhotonExports, bytes: Uint8Array): number {
-  const ptr = ph.__wbindgen_malloc(bytes.length, 1) >>> 0;
-  new Uint8Array(ph.memory.buffer, ptr, bytes.length).set(bytes);
-  return ptr;
+function fastCodecsTakeOutput(fc: FastCodecsExports): Uint8Array<ArrayBuffer> {
+  const ptr = fc.out_ptr() >>> 0;
+  const len = fc.out_len() >>> 0;
+  const copy = new Uint8Array(len);
+  copy.set(new Uint8Array(fc.memory.buffer, ptr, len));
+  fc.release_output();
+  return copy;
 }
 
 interface LibHeifDecodedChannel {
@@ -830,9 +832,9 @@ export function resolveAutoOutputFormat(inputFormat: InputFormat | null): Output
 
 export async function getLinearMemorySnapshotBytes(): Promise<number> {
   let total = 0;
-  if (photonPromise !== null) {
-    const ph = await photonPromise;
-    total += ph.memory.buffer.byteLength;
+  if (fastCodecsPromise !== null) {
+    const fc = await fastCodecsPromise;
+    total += fc.memory.buffer.byteLength;
   }
   if (jpegFastPromise !== null) {
     const jf = await jpegFastPromise;
@@ -1053,20 +1055,100 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
       decodedH = heic.height;
       originalWidth = decodedW;
       originalHeight = decodedH;
-    } else {
-      // PNG or WebP decoded via shaken photon.wasm
-      const ph = await getPhoton();
-      const ptr = photonPassBytes(ph, req.bytes);
-      const handle = ph.photonimage_new_from_byteslice(ptr, req.bytes.length) >>> 0;
+    } else if (inputFormat === 'webp') {
+      // WebP decoded via libwebp SIMD128 (`fast_codecs.wasm`) with fused decode+scale on non-cropped downscales!
+      const fc = await getFastCodecs();
+      const inPtr = fastCodecsPassBytes(fc, req.bytes);
       try {
-        decodedW = ph.photonimage_get_width(handle) >>> 0;
-        decodedH = ph.photonimage_get_height(handle) >>> 0;
-        if (decodedW * decodedH > MAX_PIXELS) {
-          throw new PayloadTooLargeError(`Decoded image ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+        let fusedWebp = false;
+        if (probed !== null) {
+          const estPlan = computeResizeCropPlan(probed.width, probed.height, req.targetWidth, req.targetHeight, fit);
+          const isUncropped =
+            estPlan.cropX === 0 &&
+            estPlan.cropY === 0 &&
+            estPlan.cropW === probed.width &&
+            estPlan.cropH === probed.height;
+          if (skipEncode) {
+            let thumbRgba: Uint8Array | undefined;
+            let thumbW: number | undefined;
+            let thumbH: number | undefined;
+            if (req.needRgbaForThumbhash && isUncropped) {
+              const thScale = Math.min(1, 32 / Math.max(1, estPlan.dstW), 32 / Math.max(1, estPlan.dstH));
+              const thW = Math.max(1, Math.round(estPlan.dstW * thScale));
+              const thH = Math.max(1, Math.round(estPlan.dstH * thScale));
+              const ok = fc.webp_decode_opts(inPtr, req.bytes.length, 0, 0, 0, 0, thW, thH);
+              if (ok !== 0) {
+                originalWidth = fc.orig_width() >>> 0;
+                originalHeight = fc.orig_height() >>> 0;
+                thumbW = fc.out_width() >>> 0;
+                thumbH = fc.out_height() >>> 0;
+                thumbRgba = fastCodecsTakeOutput(fc);
+                const peakMemoryBytes = await getLinearMemorySnapshotBytes();
+                return {
+                  bytes: new Uint8Array(0),
+                  format: req.outputFormat,
+                  contentType: formatToContentType(req.outputFormat),
+                  width: estPlan.dstW,
+                  height: estPlan.dstH,
+                  originalWidth,
+                  originalHeight,
+                  exifOrientation,
+                  rgba: thumbRgba,
+                  rgbaWidth: thumbW,
+                  rgbaHeight: thumbH,
+                  peakMemoryBytes,
+                };
+              }
+            }
+          } else if (isUncropped && (estPlan.dstW < probed.width || estPlan.dstH < probed.height)) {
+            const ok = fc.webp_decode_opts(inPtr, req.bytes.length, 0, 0, 0, 0, estPlan.dstW, estPlan.dstH);
+            if (ok !== 0) {
+              originalWidth = fc.orig_width() >>> 0;
+              originalHeight = fc.orig_height() >>> 0;
+              const fw = fc.out_width() >>> 0;
+              const fh = fc.out_height() >>> 0;
+              fusedFinalRgba = fastCodecsTakeOutput(fc);
+              fusedPlan = { cropX: 0, cropY: 0, cropW: fw, cropH: fh, dstW: fw, dstH: fh };
+              fusedWebp = true;
+            }
+          }
         }
-        decodedRgba = photonReadVec(ph, ph.photonimage_get_raw_pixels(handle));
+        if (!fusedWebp) {
+          const ok = fc.webp_decode(inPtr, req.bytes.length);
+          if (ok === 0) {
+            throw new Error('WebP decode failed');
+          }
+          decodedW = fc.out_width() >>> 0;
+          decodedH = fc.out_height() >>> 0;
+          if (decodedW * decodedH > MAX_PIXELS) {
+            fc.release_output();
+            throw new PayloadTooLargeError(`Decoded WebP ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+          }
+          decodedRgba = fastCodecsTakeOutput(fc);
+          originalWidth = decodedW;
+          originalHeight = decodedH;
+        }
       } finally {
-        ph.__wbg_photonimage_free(handle, 0);
+        fc.dealloc(inPtr, req.bytes.length);
+      }
+    } else {
+      // PNG decoded via SIMD128 `zune-png` (`fast_codecs.wasm`)
+      const fc = await getFastCodecs();
+      const inPtr = fastCodecsPassBytes(fc, req.bytes);
+      try {
+        const ok = fc.png_decode(inPtr, req.bytes.length);
+        if (ok === 0) {
+          throw new Error('PNG decode failed');
+        }
+        decodedW = fc.out_width() >>> 0;
+        decodedH = fc.out_height() >>> 0;
+        if (decodedW * decodedH > MAX_PIXELS) {
+          fc.release_output();
+          throw new PayloadTooLargeError(`Decoded PNG ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+        }
+        decodedRgba = fastCodecsTakeOutput(fc);
+      } finally {
+        fc.dealloc(inPtr, req.bytes.length);
       }
       originalWidth = decodedW;
       originalHeight = decodedH;
@@ -1140,18 +1222,25 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
       outBytes = new Uint8Array(encoded.byteLength);
       outBytes.set(encoded);
     } else {
-      const ph = await getPhoton();
-      const ptr = photonPassBytes(ph, finalRgba);
-      const outHandle = ph.photonimage_new(ptr, finalRgba.length, orientedPlan.dstW, orientedPlan.dstH) >>> 0;
+      const fc = await getFastCodecs();
+      const ptr = fastCodecsPassBytes(fc, finalRgba);
       try {
         if (req.outputFormat === 'png') {
-          outBytes = photonReadVec(ph, ph.photonimage_get_bytes(outHandle));
+          const ok = fc.png_encode(ptr, orientedPlan.dstW, orientedPlan.dstH);
+          if (ok === 0) {
+            throw new Error('PNG encode failed');
+          }
+          outBytes = fastCodecsTakeOutput(fc);
         } else {
           const q = Math.min(100, Math.max(1, Math.round(req.quality)));
-          outBytes = photonReadVec(ph, ph.photonimage_get_bytes_jpeg(outHandle, q));
+          const ok = fc.jpeg_encode(ptr, orientedPlan.dstW, orientedPlan.dstH, q);
+          if (ok === 0) {
+            throw new Error('JPEG encode failed');
+          }
+          outBytes = fastCodecsTakeOutput(fc);
         }
       } finally {
-        ph.__wbg_photonimage_free(outHandle, 0);
+        fc.dealloc(ptr, finalRgba.length);
       }
     }
 

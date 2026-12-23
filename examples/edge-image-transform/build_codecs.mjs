@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Reproducible build script for `examples/edge-image-transform/` (WasmShake v0.10.0):
-//   1. Instruments & profiles 5 production codecs:
-//        - `photon.wasm`       (PNG + WebP decode, PNG + JPEG encode)
-//        - `mozjpeg_dec.wasm`  (MozJPEG decoder — 12 MP 4000x3000 JPEG in ~82 ms / 47 MiB RAM!)
-//        - `webp_enc.wasm`     (LibWebP encoder with quality control)
+//   1. Builds & shakes 6 production codecs:
+//        - `fast_codecs.wasm`  (Rust + libwebp SIMD128: PNG decode/encode, JPEG encode, WebP decode — 0 imports!)
+//        - `jpeg_fast.wasm`    (Odin SIMD128 baseline JPEG 1/1..1/8 + Lanczos3/Box resizer + EXIF 1..8)
+//        - `mozjpeg_dec.wasm`  (MozJPEG fallback decoder for progressive/CMYK/exotic JPEGs)
+//        - `webp_enc.wasm`     (LibWebP SIMD128 encoder with quality control)
 //        - `libheif.wasm`      (Apple `.heic` / H.265 HEVC decoder incl. tiled 2048x1536 HEIC!)
 //        - `avif_enc.wasm`     (libaom AV1 / AVIF encoder)
 //   2. Shakes the codecs fail-stop only and refuses to ship any build that `wasmshake verify-shake`
@@ -328,103 +329,26 @@ const heicBytes = fs.readFileSync(heicFixture);
 const heic2kBytes = fs.readFileSync(heic2kFixture);
 const heic2kRichBytes = fs.readFileSync(heic2kRichFixture);
 
-// --- 1. Shake photon.wasm (PNG + WebP decode + PNG/JPEG encode) ---
-const photonOrigPath = path.join(ROOT, 'corpus/real-world/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm');
-const photonInstPath = path.join(TMP, 'photon.inst.wasm');
-const photonTracePath = path.join(TMP, 'photon.trace.json');
-const photonOutPath = path.join(WASM_OUT, 'photon.wasm');
-execFileSync(BIN, ['instrument', photonOrigPath, '-o', photonInstPath, '--trace-data', '--data-block=64', '--trace-blocks', '--trace-mem-hwm', '--quiet']);
+// --- 1. Build & static-shake fast_codecs.wasm (Rust + libwebp SIMD128: PNG dec/enc, JPEG enc, WebP dec; 0 imports!) ---
+const fastCodecsDir = path.join(__dirname, 'rust_fast_codecs');
+const fastCodecsRawPath = path.join(fastCodecsDir, 'target/wasm32-unknown-unknown/release/rust_fast_codecs.wasm');
+const fastCodecsOutPath = path.join(WASM_OUT, 'fast_codecs.wasm');
 {
-  const photonDir = path.join(ROOT, 'corpus/real-world/node_modules/@silvia-odwyer/photon-node');
-  const jsCode = fs.readFileSync(path.join(photonDir, 'photon_rs.js'), 'utf8');
-  let capturedInst = null;
-  const OrigInstance = WebAssembly.Instance;
-  WebAssembly.Instance = new Proxy(OrigInstance, {
-    construct(t, a, nt) {
-      const inst = Reflect.construct(t, a, nt);
-      if (inst.exports.__wasmshake_num_funcs) capturedInst = inst;
-      return inst;
+  execFileSync('cargo', ['build', '--release', '--target', 'wasm32-unknown-unknown'], {
+    cwd: fastCodecsDir,
+    env: {
+      ...process.env,
+      RUSTFLAGS: '-C target-feature=+simd128,+bulk-memory,+sign-ext,+nontrapping-fptoint -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort',
     },
+    stdio: 'pipe',
   });
-  const mod = { exports: {} };
-  const customReq = (id) => {
-    if (id === 'fs') {
-      return {
-        ...require('node:fs'),
-        readFileSync: (p, ...r) => (String(p).endsWith('photon_rs_bg.wasm') ? fs.readFileSync(photonInstPath) : require('node:fs').readFileSync(p, ...r)),
-      };
-    }
-    return require(id);
-  };
-  new Function('require', 'module', 'exports', '__filename', '__dirname', jsCode)(customReq, mod, mod.exports, path.join(photonDir, 'photon_rs.js'), photonDir);
-  WebAssembly.Instance = OrigInstance;
-  const ph = mod.exports;
-  // 1a. Decode diverse PNGs: RGBA, RGB (small + medium + HD 1280x720), all 5 PNG row filters,
-  //     stored/fast/default/best deflate levels, multi-IDAT, sips-encoded, Gray, Gray+A, Palette+tRNS!
-  const pngCorpus = [
-    pngBytes,
-    pngSipsBytes,
-    makeRgbPng(32, 32),
-    makePngCustom(64, 48, { colorType: 2, zlibLevel: 0, allFilters: true, mode: 2 }),
-    makePngCustom(256, 192, { colorType: 2, zlibLevel: 1, allFilters: true, multiIdat: true, mode: 3 }),
-    makePngCustom(256, 192, { colorType: 2, zlibLevel: 9, allFilters: true, mode: 2 }),
-    pngHdTextured,
-    makePngCustom(1280, 720, { colorType: 2, zlibLevel: 6, allFilters: true, mode: 3 }),
-    makePngCustom(256, 192, { colorType: 6, zlibLevel: 6, allFilters: true, multiIdat: true, mode: 3 }),
-    makePngCustom(64, 48, { colorType: 0, zlibLevel: 6, allFilters: true, mode: 3 }),
-    makePngCustom(64, 48, { colorType: 4, zlibLevel: 6, allFilters: true, mode: 3 }),
-    makePngCustom(64, 48, { colorType: 3, zlibLevel: 6, allFilters: false, mode: 0 }),
-  ];
-  for (const buf of [...pngCorpus, ...webpCorpus]) {
-    const img = ph.PhotonImage.new_from_byteslice(new Uint8Array(buf));
-    img.get_width();
-    img.get_height();
-    img.get_raw_pixels();
-    img.free();
-  }
-  // 1b. Encode diverse PNG & JPEG outputs (small, flat, noise, stripes, 4-quadrant, medium, HD 640x360)
-  const realQuad = new Uint8Array(64 * 48 * 4);
-  const rotQuad = new Uint8Array(48 * 64 * 4);
-  const vStripe = new Uint8Array(48 * 64 * 4);
-  for (let y = 0; y < 48; y++) for (let x = 0; x < 64; x++) {
-    const i = (y * 64 + x) * 4;
-    if (x < 32 && y < 24) { realQuad[i] = 240; realQuad[i + 1] = 20; realQuad[i + 2] = 20; }
-    else if (x >= 32 && y < 24) { realQuad[i] = 20; realQuad[i + 1] = 230; realQuad[i + 2] = 20; }
-    else if (x < 32 && y >= 24) { realQuad[i] = 20; realQuad[i + 1] = 20; realQuad[i + 2] = 240; }
-    else { realQuad[i] = 240; realQuad[i + 1] = 230; realQuad[i + 2] = 20; }
-    realQuad[i + 3] = 255;
-    const di = (x * 48 + (47 - y)) * 4;
-    rotQuad[di] = realQuad[i]; rotQuad[di + 1] = realQuad[i + 1]; rotQuad[di + 2] = realQuad[i + 2]; rotQuad[di + 3] = 255;
-    vStripe[di] = (x & 1) ? 220 : 30; vStripe[di + 1] = (y & 1) ? 200 : 40; vStripe[di + 2] = 120; vStripe[di + 3] = 255;
-  }
-  for (const [arr, rw, rh] of [
-    [srcRgba, 64, 48],
-    [makePatternRgba(64, 48, 2), 64, 48],
-    [makePatternRgba(48, 64, 1), 48, 64],
-    [realQuad, 64, 48],
-    [rotQuad, 48, 64],
-    [vStripe, 48, 64],
-    [makePatternRgba(256, 192, 3, true), 256, 192],
-    [makePatternRgba(640, 360, 3), 640, 360],
-  ]) {
-    const tmpImg = new ph.PhotonImage(new Uint8Array(arr), rw, rh);
-    const tmpPng = tmpImg.get_bytes();
-    for (const q of [50, 80, 95]) tmpImg.get_bytes_jpeg(q);
-    tmpImg.free();
-    const tmpDec = ph.PhotonImage.new_from_byteslice(new Uint8Array(tmpPng));
-    tmpDec.get_raw_pixels();
-    tmpDec.free();
-  }
-  fs.writeFileSync(photonTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
+  const FAST_CODECS_EXPORTS = [
+    'memory', 'alloc', 'dealloc', 'out_ptr', 'out_len',
+    'out_width', 'out_height', 'orig_width', 'orig_height', 'release_output',
+    'png_decode', 'png_encode', 'jpeg_encode', 'webp_decode_opts', 'webp_decode',
+  ].join(',');
+  shakeVerified(fastCodecsRawPath, fastCodecsOutPath, [`--exports=${FAST_CODECS_EXPORTS}`, '--static-only']);
 }
-const PHOTON_EXPORTS = [
-  'memory', '__wbindgen_malloc', '__wbindgen_realloc', '__wbindgen_free',
-  '__wbindgen_add_to_stack_pointer', '__wbg_photonimage_free',
-  'photonimage_new', 'photonimage_new_from_byteslice',
-  'photonimage_get_width', 'photonimage_get_height',
-  'photonimage_get_raw_pixels', 'photonimage_get_bytes', 'photonimage_get_bytes_jpeg',
-].join(',');
-splitVerified(photonOrigPath, photonOutPath, [`--exports=${PHOTON_EXPORTS}`, `--profile=${withHeal('photon', photonTracePath)}`, '--closed-tables']);
 
 // --- 2. Static-shake mozjpeg_dec.wasm (162.6 KiB -> 62.5 KiB gz, ZERO PGO traps on any internet JPEG!) ---
 // Untrusted internet JPEGs span 50+ modes (progressive SOF2, restart markers, 4:2:2/4:4:0/4:1:1,
@@ -564,13 +488,12 @@ fs.writeFileSync(path.join(VENDOR_OUT, 'libheif.mjs'), heifEsm, 'utf8');
 const report = [];
 let sumOrig = 0, sumShaken = 0, sumGz = 0, sumBr = 0;
 for (const [name, origP, outP] of [
-  ['photon.wasm', photonOrigPath, photonOutPath],
+  ['fast_codecs.wasm', fastCodecsRawPath, fastCodecsOutPath],
   ['jpeg_fast.wasm', jpegFastRawPath, jpegFastOutPath],
   ['mozjpeg_dec.wasm', jpegDecOrigPath, jpegOutPath],
   ['webp_enc.wasm', webpEncOrigPath, webpOutPath],
   ['libheif.wasm', heifOrigPath, heifOutPath],
   ['avif_enc.wasm', avifOrigPath, avifOutPath],
-  ['photon_cold.wasm', photonOrigPath, coldPath(photonOutPath)],
   ['webp_enc_cold.wasm', webpEncOrigPath, coldPath(webpOutPath)],
   ['avif_enc_cold.wasm', avifOrigPath, coldPath(avifOutPath)],
 ]) {

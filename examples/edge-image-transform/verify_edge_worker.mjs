@@ -6,7 +6,7 @@
 //      `conditions: ['workerd', 'worker']`, `.wasm` kept as external CompiledWasm imports)
 //      and asserts ZERO Node built-ins, ZERO `WebAssembly.compile`, ZERO `WebAssembly.Module()`!
 //   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all shaken codecs + *_cold split halves:
-//      `photon.wasm` + `mozjpeg_dec.wasm` + `webp_enc.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
+//      `fast_codecs.wasm` + `jpeg_fast.wasm` + `mozjpeg_dec.wasm` + `webp_enc.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
 //   4. Executes the bundled Worker inside a STRICT `workerd`-faithful lockdown sandbox (BLOCKS
 //      `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`,
 //      `WebAssembly.instantiateStreaming`, `WebAssembly.instantiate(ArrayBuffer)`!).
@@ -36,15 +36,14 @@ const HIRES_TMP = path.join(ROOT, 'out/edge-worker-hires');
 fs.mkdirSync(DIST, { recursive: true });
 fs.mkdirSync(HIRES_TMP, { recursive: true });
 
-// Step 1: Ensure all 5 shaken codecs & workerd vendor glue exist.
+// Step 1: Ensure all 6 shaken codecs & workerd vendor glue exist.
 const requiredFiles = [
-  'wasm/photon.wasm',
+  'wasm/fast_codecs.wasm',
   'wasm/jpeg_fast.wasm',
   'wasm/mozjpeg_dec.wasm',
   'wasm/webp_enc.wasm',
   'wasm/libheif.wasm',
   'wasm/avif_enc.wasm',
-  'wasm/photon_cold.wasm',
   'wasm/webp_enc_cold.wasm',
   'wasm/avif_enc_cold.wasm',
   'vendor/mozjpeg_dec.mjs',
@@ -97,8 +96,8 @@ console.log(`[PASS] esbuild Cloudflare Workers bundle clean (0 Node built-ins, 0
 // Copy shaken .wasm files (plus the *_cold halves of the split codecs) alongside the bundle.
 const wasmDir = path.join(DIST, 'wasm');
 fs.mkdirSync(wasmDir, { recursive: true });
-const wasmFiles = ['photon.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm',
-  'photon_cold.wasm', 'webp_enc_cold.wasm', 'avif_enc_cold.wasm'];
+const wasmFiles = ['fast_codecs.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm',
+  'webp_enc_cold.wasm', 'avif_enc_cold.wasm'];
 const sizeBreakdown = [];
 let totalRaw = Buffer.byteLength(bundledJs);
 let totalGz = gzipSync(bundledJs, { level: 9 }).length;
@@ -213,41 +212,32 @@ function injectExifOrientation(jpegBuf, orientation, bigEndian = false) {
 }
 
 // Generate 4-quadrant JPEG (Red=TL, Green=TR, Blue=BL, Yellow=BR) for EXIF pixel-orientation verification!
-const phHelperMod = new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon.wasm')));
-// photon is a split pair (hot + cold half): instantiate it the way codecs.ts does.
-const phHelperCold = new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon_cold.wasm')));
-const { instantiateSplitModulesSync } = await import(pathToFileURL(path.join(ROOT, 'packages/wasmshake-plugin/split-runtime.mjs')).href);
-function photonHelperExports() {
-  const imports = {};
-  for (const m of [phHelperMod, phHelperCold]) {
-    for (const i of WebAssembly.Module.imports(m)) {
-      if (i.kind === 'function' && !i.module.startsWith('__ws_')) (imports[i.module] ??= {})[i.name] = () => { throw new Error('photon panicked'); };
-    }
-  }
-  return instantiateSplitModulesSync(phHelperMod, phHelperCold, imports).instance.exports;
+const fcHelperMod = new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'fast_codecs.wasm')));
+function fastCodecsHelperExports() {
+  return new WebAssembly.Instance(fcHelperMod, {}).exports;
 }
-function encodeJpegWithPhoton(rgba, w, h, q = 95) {
-  const ph = photonHelperExports();
-  const ptr = ph.__wbindgen_malloc(rgba.length, 1) >>> 0;
-  new Uint8Array(ph.memory.buffer, ptr, rgba.length).set(rgba);
-  const handle = ph.photonimage_new(ptr, rgba.length, w, h) >>> 0;
-  const [optr, olen] = ph.photonimage_get_bytes_jpeg(handle, q);
-  const out = Buffer.from(new Uint8Array(ph.memory.buffer, optr >>> 0, olen >>> 0));
-  ph.__wbindgen_free(optr >>> 0, olen >>> 0, 1);
-  ph.__wbg_photonimage_free(handle, 0);
+function encodeJpegWithFastCodecs(rgba, w, h, q = 95) {
+  const fc = fastCodecsHelperExports();
+  const ptr = fc.alloc(rgba.length) >>> 0;
+  new Uint8Array(fc.memory.buffer, ptr, rgba.length).set(rgba);
+  const ok = fc.jpeg_encode(ptr, w, h, q);
+  fc.dealloc(ptr, rgba.length);
+  assert.equal(ok, 1, 'fast_codecs jpeg_encode failed');
+  const out = Buffer.from(new Uint8Array(fc.memory.buffer, fc.out_ptr() >>> 0, fc.out_len() >>> 0));
+  fc.release_output();
   return out;
 }
-function decodePngRgbaWithPhoton(pngBuf) {
-  const ph = photonHelperExports();
-  const ptr = ph.__wbindgen_malloc(pngBuf.length, 1) >>> 0;
-  new Uint8Array(ph.memory.buffer, ptr, pngBuf.length).set(pngBuf);
-  const handle = ph.photonimage_new_from_byteslice(ptr, pngBuf.length) >>> 0;
-  const w = ph.photonimage_get_width(handle) >>> 0;
-  const h = ph.photonimage_get_height(handle) >>> 0;
-  const [rptr, rlen] = ph.photonimage_get_raw_pixels(handle);
-  const rgba = new Uint8Array(ph.memory.buffer, rptr >>> 0, rlen >>> 0).slice();
-  ph.__wbindgen_free(rptr >>> 0, rlen >>> 0, 1);
-  ph.__wbg_photonimage_free(handle, 0);
+function decodePngRgbaWithFastCodecs(pngBuf) {
+  const fc = fastCodecsHelperExports();
+  const ptr = fc.alloc(pngBuf.length) >>> 0;
+  new Uint8Array(fc.memory.buffer, ptr, pngBuf.length).set(pngBuf);
+  const ok = fc.png_decode(ptr, pngBuf.length);
+  fc.dealloc(ptr, pngBuf.length);
+  assert.equal(ok, 1, 'fast_codecs png_decode failed');
+  const w = fc.out_width() >>> 0;
+  const h = fc.out_height() >>> 0;
+  const rgba = new Uint8Array(fc.memory.buffer, fc.out_ptr() >>> 0, fc.out_len() >>> 0).slice();
+  fc.release_output();
   return { w, h, rgba };
 }
 
@@ -262,7 +252,7 @@ for (let y = 0; y < 48; y++) {
     quadRgba[i + 3] = 255;
   }
 }
-const quadJpgBase = encodeJpegWithPhoton(quadRgba, 64, 48, 95);
+const quadJpgBase = encodeJpegWithFastCodecs(quadRgba, 64, 48, 95);
 const jpgExifRot6 = injectExifOrientation(quadJpgBase, 6, false); // 90° CW (II little-endian)
 const jpgExifRot3 = injectExifOrientation(quadJpgBase, 3, true);  // 180° (MM big-endian)
 
@@ -287,7 +277,7 @@ if (hasSips) {
   }
   heic2kFixture = fs.readFileSync(heic2kPath);
 } else {
-  // Cross-platform fallback (Linux CI): encode a real 4000x3000 (12 MP) JPEG via photon helper!
+  // Cross-platform fallback (Linux CI): encode a real 4000x3000 (12 MP) JPEG via fast_codecs helper!
   if (!fs.existsSync(jpg12mpPath)) {
     const rgba12 = new Uint8Array(4000 * 3000 * 4);
     for (let y = 0; y < 3000; y++) {
@@ -297,7 +287,7 @@ if (hasSips) {
         rgba12[i] = ((x * 255) / 4000) | 0; rgba12[i + 1] = g; rgba12[i + 2] = 96; rgba12[i + 3] = 255;
       }
     }
-    fs.writeFileSync(jpg12mpPath, encodeJpegWithPhoton(rgba12, 4000, 3000, 65));
+    fs.writeFileSync(jpg12mpPath, encodeJpegWithFastCodecs(rgba12, 4000, 3000, 65));
   }
   jpg12mpFixture = fs.readFileSync(jpg12mpPath);
 }
@@ -315,24 +305,23 @@ const pixelBombPng = Buffer.from([
 const precompiledModules = Object.fromEntries(wasmFiles.map((wf) =>
   [wf.replace(/\.wasm$/, ''), new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, wf)))]));
 
-// A photon whose every function is a cold-trap stub (profile with nothing executed): the first
-// call through it hits `unreachable`, exactly like a real input outside the training profile.
-// The tracked full photon (the worker's fallback build), so this runs on a clean checkout.
-const PHOTON_ORIG = path.join(__dirname, 'wasm/photon_full.wasm');
-const PHOTON_EXPORTS = 'memory,__wbindgen_malloc,__wbindgen_realloc,__wbindgen_free,__wbg_photonimage_free,photonimage_new,photonimage_new_from_byteslice,photonimage_get_width,photonimage_get_height,photonimage_get_raw_pixels,photonimage_get_bytes,photonimage_get_bytes_jpeg';
+// A webp_enc whose every function is a cold-trap stub (profile with nothing executed): the first
+// call through it hits the cold split or `unreachable`, exactly like a real input outside the
+// training profile. Uses the tracked full webp_enc so this runs on a clean checkout.
+const WEBP_ORIG = path.join(__dirname, 'wasm/webp_enc_full.wasm');
 const emptyProfilePath = path.join(DIST, 'empty_profile.json');
 fs.writeFileSync(emptyProfilePath, JSON.stringify({ executed_funcs: [] }));
 const WS = path.join(ROOT, 'wasmshake');
-// All-cold split pair: every photon function lives in the cold half, so any call loads it.
-const allColdPath = path.join(DIST, 'photon_allcold.wasm');
-execFileSync(WS, ['shake', PHOTON_ORIG, '-o', allColdPath, `--exports=${PHOTON_EXPORTS}`, `--profile=${emptyProfilePath}`,
+// All-cold split pair: every webp_enc function lives in the cold half, so any call loads it.
+const allColdPath = path.join(DIST, 'webp_enc_allcold.wasm');
+execFileSync(WS, ['shake', WEBP_ORIG, '-o', allColdPath, `--profile=${emptyProfilePath}`,
   '--on-cold=split', `--split-out=${allColdPath.replace(/\.wasm$/, '_cold.wasm')}`, '--quiet']);
-precompiledModules.photon_allcold = new WebAssembly.Module(fs.readFileSync(allColdPath));
-precompiledModules.photon_allcold_cold = new WebAssembly.Module(fs.readFileSync(allColdPath.replace(/\.wasm$/, '_cold.wasm')));
-// All-stubs trap build: every photon export traps, like a real codec failure.
-const coldTrapPath = path.join(DIST, 'photon_coldtrap.wasm');
-execFileSync(WS, ['shake', PHOTON_ORIG, '-o', coldTrapPath, `--exports=${PHOTON_EXPORTS}`, `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
-precompiledModules.photon_coldtrap = new WebAssembly.Module(fs.readFileSync(coldTrapPath));
+precompiledModules.webp_enc_allcold = new WebAssembly.Module(fs.readFileSync(allColdPath));
+precompiledModules.webp_enc_allcold_cold = new WebAssembly.Module(fs.readFileSync(allColdPath.replace(/\.wasm$/, '_cold.wasm')));
+// All-stubs trap build: every fast_codecs export traps, like a real codec failure.
+const coldTrapPath = path.join(DIST, 'fast_codecs_coldtrap.wasm');
+execFileSync(WS, ['shake', path.join(wasmDir, 'fast_codecs.wasm'), '-o', coldTrapPath, `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
+precompiledModules.fast_codecs_coldtrap = new WebAssembly.Module(fs.readFileSync(coldTrapPath));
 
 globalThis.__WORKERD_COMPILED_WASM__ = precompiledModules;
 const sandboxJs = bundledJs.replace(
@@ -341,14 +330,14 @@ const sandboxJs = bundledJs.replace(
 );
 const sandboxEntry = path.join(DIST, 'worker.workerd-sandbox.mjs');
 fs.writeFileSync(sandboxEntry, sandboxJs, 'utf8');
-// Independent worker instances: one whose photon is entirely cold (split), one whose photon traps.
+// Independent worker instances: one whose webp_enc is entirely cold (split), one whose fast_codecs traps.
 const coldLoadSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldload.mjs');
 fs.writeFileSync(coldLoadSandboxEntry, sandboxJs
-  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.photon;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_allcold;')
-  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.photon_cold;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_allcold_cold;'), 'utf8');
+  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.webp_enc;/, 'globalThis.__WORKERD_COMPILED_WASM__.webp_enc_allcold;')
+  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.webp_enc_cold;/, 'globalThis.__WORKERD_COMPILED_WASM__.webp_enc_allcold_cold;'), 'utf8');
 const trapSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldtrap.mjs');
 fs.writeFileSync(trapSandboxEntry, sandboxJs.replace(
-  /globalThis\.__WORKERD_COMPILED_WASM__\.photon;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_coldtrap;'), 'utf8');
+  /globalThis\.__WORKERD_COMPILED_WASM__\.fast_codecs;/, 'globalThis.__WORKERD_COMPILED_WASM__.fast_codecs_coldtrap;'), 'utf8');
 
 // Install STRICT Cloudflare Workers `workerd` lockdown sandbox!
 const trackedMemories = new Set();
@@ -626,7 +615,7 @@ try {
     assert.equal(res6.headers.get('x-original-width'), '48');
     assert.equal(res6.headers.get('x-original-height'), '64');
     const png6 = new Uint8Array(await res6.arrayBuffer());
-    const dec6 = decodePngRgbaWithPhoton(png6);
+    const dec6 = decodePngRgbaWithFastCodecs(png6);
     assert.equal(dec6.w, 48); assert.equal(dec6.h, 64);
     // Check top-right quadrant pixel (40, 8) is RED (original TL) and top-left (8, 8) is BLUE (original BL)!
     const px = (d, x, y) => {
@@ -649,7 +638,7 @@ try {
     assert.equal(res3.status, 200);
     assert.equal(res3.headers.get('x-image-width'), '64');
     assert.equal(res3.headers.get('x-image-height'), '48');
-    const dec3 = decodePngRgbaWithPhoton(new Uint8Array(await res3.arrayBuffer()));
+    const dec3 = decodePngRgbaWithFastCodecs(new Uint8Array(await res3.arrayBuffer()));
     const tl3 = px(dec3, 8, 8);
     const br3 = px(dec3, 56, 40);
     assert.ok(tl3[0] > 180 && tl3[1] > 180 && tl3[2] < 80, `Orientation=3 TL should be YELLOW, got ${tl3}`);
@@ -822,7 +811,7 @@ try {
   const peakMiB = peakLinearMemBytes / (1024 * 1024);
   const CF_RAM_CAP_BYTES = 128 * 1024 * 1024;
   assert.ok(peakLinearMemBytes < CF_RAM_CAP_BYTES, `Peak Wasm linear memory ${peakMiB.toFixed(2)} MiB exceeds 128 MiB cap!`);
-  // Test 11: split cold load. Photon is entirely in its cold half: the first call loads it,
+  // Test 11: split cold load. webp_enc is entirely in its cold half: the first call loads it,
   // the worker logs wasmshake.cold_load, and the image is still correct.
   {
     const coldWorker = (await import(pathToFileURL(coldLoadSandboxEntry).href)).default;
@@ -831,15 +820,15 @@ try {
     console.error = (msg) => logged.push(String(msg));
     let r;
     try {
-      r = await coldWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=png&v=cold'), env, ctx);
+      r = await coldWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=webp&v=cold'), env, ctx);
       await Promise.all(pendingWaitUntil.splice(0));
     } finally {
       console.error = origError;
     }
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('x-image-width'), '20');
-    assert.ok(logged.some((l) => l.includes('wasmshake.cold_load') && l.includes('"codec":"photon"')), 'cold load was not logged');
-    console.log(`[PASS] Split cold load: all-cold photon loaded its cold half on first use, logged wasmshake.cold_load, correct 20px PNG`);
+    assert.ok(logged.some((l) => l.includes('wasmshake.cold_load') && l.includes('"codec":"webp_enc"')), 'cold load was not logged');
+    console.log(`[PASS] Split cold load: all-cold webp_enc loaded its cold half on first use, logged wasmshake.cold_load, correct 20px WebP`);
   }
 
   // Test 12: a real trap. Default: serve the original image uncached; WASMSHAKE_ON_TRAP=error: 500.
