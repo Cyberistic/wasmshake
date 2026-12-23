@@ -34,7 +34,7 @@ export function createEdgeImageLoader(
     if (options?.thumbhash === true) {
       params.set('thumbhash', '1');
     }
-    return `${base}/image/${normalizedSrc}?${params.toString()}`;
+    return `${base}/image/${normalizedSrc.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')}?${params.toString()}`;
   };
 }
 

@@ -11,7 +11,7 @@
 ### Build from Source (Requires [Odin](https://odin-lang.org/))
 
 ```bash
-git clone https://github.com/Cyberistic/wasmshake.git
+git clone https://github.com/sudo-kw/wasmshake.git
 cd wasmshake
 make build   # odin build src -out:wasmshake -o:speed -vet (zero external deps)
 make test    # odin test tests -vet
@@ -216,7 +216,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 3. **One-Line PR Bloat-Diff GitHub Action (`.github/actions/wasmshake-pr/`)**:
    - Zero-dependency composite GitHub Action comparing base vs PR `.wasm` binaries via `wasmshake inspect` + `wasmshake bloat`, posting a Markdown PR comment with exact raw & Brotli-11 byte deltas, **Top-5 dominator retainers**, measured actionable optimization flags (`--gc-relocs`, `--prune-indirect-by-sig`, `--icf`, `--trim-data-zeros`, `--strip-custom`), and an optional `fail-on-increase-kb` CI size budget gate.
    ```yaml
-   - uses: Cyberistic/wasmshake/.github/actions/wasmshake-pr@v0.8.0
+   - uses: sudo-kw/wasmshake/.github/actions/wasmshake-pr@v0.8.0
      with:
        base: dist/base.wasm
        head: dist/pr.wasm
@@ -612,6 +612,27 @@ node scripts/verify_realworld_highlight_image.mjs
 
 ---
 
+## Proving a Shake Is Safe: `verify-shake` + Profile-Guided Fuzzing
+
+Static shaking only deletes code nothing can reach. Profile-guided shaking (`--profile`) deletes code your traces never ran, which real inputs *can* reach. The guarantee to want is **fail-stop**: on any input the shaken binary returns exactly what the original returns, or traps. It must never return a different answer.
+
+```bash
+wasmshake verify-shake app.wasm app.shaken.wasm                      # OK ... | FAIL <reason>
+wasmshake verify-shake app.wasm app.shaken.wasm --host-table-calls   # Emscripten: JS only calls table entries
+```
+
+`verify-shake` checks one output against its original (translation validation, `src/wasm/verify_shake.odin`). It infers the index renaming from exports, start, the initial table image and every reference in kept code. It then requires every reachable function to be either the original body (instruction for instruction, up to renaming; inserted `unreachable`, the dead arm after it, dropped `nop`s and compacted locals allowed) or a 3-byte `unreachable` stub with the same signature. Globals, imports and the initial memory image must be identical. It accepts static shakes and `--on-cold=trap` with or without `--prune-cold-blocks`. It rejects optimizer rewrites (`--opt`, `--superopt`, `--icf`, `--devirt`), preinit snapshots and `--gc-data-profile`.
+
+`scripts/fuzz_wasmshake.mjs` now runs a profile-guided round on every generated module: instrument, train on 1–2 inputs, shake five ways, run 6 unseen inputs, and run `verify-shake` on every trap-mode output. Last run (1,200 modules, 9,000 runs per variant):
+
+| Variant | identical | trap on unseen input | wrong answer | `verify-shake` |
+|---|---:|---:|---:|---|
+| `--on-cold=trap` | 8,167 | 833 | **0** | 1,200 / 1,200 ok |
+| `+ --prune-cold-blocks` | 7,445 | 1,555 | **0** | 1,200 / 1,200 ok |
+| `+ --gc-data-profile` | 8,061 | 833 | **106** | 188 rejected, 0 wrong answers among the accepted |
+| `--on-cold=split` | 9,000 | 0 | **0** | (two modules, out of scope) |
+| `split + --gc-data-profile` | 8,894 | 0 | **106** | (out of scope) |
+
 ## Publish-Readiness & Honest Limitations
 
 **Ready for `v0.2.0`** across Rust, C/C++, Odin, Zig, and modular Wasm libraries:
@@ -621,6 +642,7 @@ node scripts/verify_realworld_highlight_image.mjs
 **Honest remaining limitations**:
 1. **Stripped binaries without `--emit-relocs`**: Coupled 3-way `CODE ↔ DATA ↔ TABLE` vtable GC and non-zero `.rodata` GC require linking the producer `.wasm` with `--emit-relocs` and passing `--gc-relocs`. On already-stripped binaries without `linking`/`reloc.*`, `--prune-indirect-by-sig`, `--icf`, `--devirt`, and `--trim-data-zeros` still apply cleanly.
 2. **Wasm GC (`struct`/`array`/`rec` types)**: Core Wasm 2.0 + EH + Tail Calls + SIMD + Relaxed SIMD + Atomics + Multi-Memory + Memory64 + Extended Const are supported; full Wasm GC (`0xFB` prefix & `rec`/`sub` type groups) is future work.
+3. **`--gc-data-profile` is not fail-stop**: it zeroes `.data` blocks the trace never touched. A kept function that reads one on an unseen input gets `0` and silently computes a different answer, in trap and split mode alike (the fuzzer reproduces this). Function and branch pruning are fail-stop; data pruning is only as good as the trace's coverage. `verify-shake` rejects it.
 
 ---
 

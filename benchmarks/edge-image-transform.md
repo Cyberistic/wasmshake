@@ -1,6 +1,6 @@
 # WasmShake Edge Image Transform — Reproducible Speed, Memory & CDN Batch Benchmarks
 
-All local compute measurements use **fresh Node/V8 processes per scenario** (`3` rounds/scenario, gated on free RAM and load average, with an interleaved A/B noise floor) to avoid JIT warm-up artifacts and GC skew. Live batch measurements run over public HTTPS against our deployed Cloudflare Workers Free-Tier edge worker (`https://wasmshake-edge-image-transform.cyb3ristic.workers.dev`).
+All local compute measurements use **fresh Node/V8 processes per scenario** (`3` rounds/scenario, gated on free RAM and load average, with an interleaved A/B noise floor) to avoid JIT warm-up artifacts and GC skew. Live batch measurements run over public HTTPS against our deployed Cloudflare Workers Free-Tier edge worker (`https://wasmshake-img.sudokw.com`).
 
 ---
 
@@ -62,7 +62,7 @@ All local compute measurements use **fresh Node/V8 processes per scenario** (`3`
 
 ## 4. What Happens at Batches? (Live 12-Image Concurrent Masonry Test)
 
-Tested live over public HTTPS against `https://wasmshake-edge-image-transform.cyb3ristic.workers.dev` with **12 concurrent 1200px+ progressive JPEGs (`480w` WebP + ThumbHash)**:
+Tested live over public HTTPS against `https://wasmshake-img.sudokw.com` with **12 concurrent 1200px+ progressive JPEGs (`480w` WebP + ThumbHash)**:
 
 | Run | Wall Time (All 12 Concurrent) | Success | `cf-cache-status: HIT` | `x-cache: HIT` | Per-Image p50 / p95 | Total Payload |
 |---|---:|---:|---:|---:|---:|---:|
@@ -87,5 +87,5 @@ node examples/edge-image-transform/verify_edge_worker.mjs
 node benchmarks/bench_edge_images.mjs
 
 # 3. Run live 12-image concurrent masonry CDN batch benchmark against Cloudflare Edge:
-node benchmarks/bench_live_batch.mjs https://wasmshake-edge-image-transform.cyb3ristic.workers.dev
+node benchmarks/bench_live_batch.mjs https://wasmshake-img.sudokw.com
 ```

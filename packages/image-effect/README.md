@@ -2,8 +2,8 @@
 
 Effect v4 & `effect/ui` (`Html.component`) Elm-Architecture responsive Image service, Schema, Layer, **ThumbHash** blur-up, and optional React adapter — built for Cloudflare Workers Free-Tier Edge Image Optimization.
 
-- **Zero-React Live Demo:** [wasmshake-effect-ui-demo.cyb3ristic.workers.dev](https://wasmshake-effect-ui-demo.cyb3ristic.workers.dev)
-- **Site & Docs:** [wasmshake.sudokw.com](https://wasmshake.sudokw.com) · [GitHub](https://github.com/Cyberistic/wasmshake)
+- **Zero-React Live Demo:** [wasmshake-effect.sudokw.com](https://wasmshake-effect.sudokw.com)
+- **Site & Docs:** [wasmshake.sudokw.com](https://wasmshake.sudokw.com) · [GitHub](https://github.com/sudo-kw/wasmshake)
 
 ## Install
 

@@ -144,7 +144,7 @@ Every single scenario stays safely under Cloudflare's `128 MiB` isolate ceiling 
 
 ### Live 12-Image Concurrent Masonry Batch on Cloudflare Edge
 
-Measured over public HTTPS against the deployed Worker (`https://wasmshake-edge-image-transform.cyb3ristic.workers.dev`) requesting 12 concurrent 1200px+ progressive JPEGs (`480w` WebP + ThumbHash):
+Measured over public HTTPS against the deployed Worker (`https://wasmshake-img.sudokw.com`) requesting 12 concurrent 1200px+ progressive JPEGs (`480w` WebP + ThumbHash):
 
 | Run | Wall Time (12 Concurrent) | Success | `cf-cache-status: HIT` | Per-Image p50 / p95 | Total Payload |
 |---|---:|---:|---:|---:|---:|

@@ -83,7 +83,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Cyberistic/wasmshake.git",
+    "url": "git+https://github.com/sudo-kw/wasmshake.git",
     "directory": "packages/wasmshake-plugin"
   },
   "dependencies": {

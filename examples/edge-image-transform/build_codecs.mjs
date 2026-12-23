@@ -6,8 +6,10 @@
 //        - `webp_enc.wasm`     (LibWebP encoder with quality control)
 //        - `libheif.wasm`      (Apple `.heic` / H.265 HEVC decoder incl. tiled 2048x1536 HEIC!)
 //        - `avif_enc.wasm`     (libaom AV1 / AVIF encoder)
-//   2. Shakes all 5 codecs with WasmShake v0.10.0 (`--profile --on-cold=trap --gc-data-profile
-//      --prune-indirect-by-sig --trim-data-zeros --icf=safe --opt --superopt --reorder-funcs --strip-custom`)
+//   2. Shakes the codecs fail-stop only (`--profile --on-cold=trap --prune-indirect-by-sig
+//      --trim-data-zeros --reorder-funcs --strip-custom`) and refuses to ship any build that
+//      `wasmshake verify-shake` does not prove fail-stop. Profile-shaken codecs also get a
+//      statically shaken `*_full.wasm` that the worker switches to after a trap.
 //   3. Emits workerd-native ESM glue in `vendor/` (ZERO Node built-ins, ZERO WebAssembly.compile, ZERO WebAssembly.Module)
 
 import { execFileSync } from 'node:child_process';
@@ -23,6 +25,21 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
 const BIN = path.join(ROOT, 'wasmshake');
+
+// Correctness over size. No --gc-data-profile: it zeroes .data the trace never touched, so an
+// unseen image can silently decode wrong. No --opt/--superopt/--icf: rewrites verify-shake
+// cannot prove. Every build must pass verify-shake or the build fails. --host-table-calls:
+// the JS glue only ever calls entries of the exported function table.
+const SAFE_SHAKE = ['--prune-indirect-by-sig', '--trim-data-zeros', '--reorder-funcs', '--strip-custom', '--quiet'];
+function shakeVerified(origPath, outPath, extra = []) {
+  execFileSync(BIN, ['shake', origPath, '-o', outPath, ...extra, ...SAFE_SHAKE]);
+  try {
+    execFileSync(BIN, ['verify-shake', origPath, outPath, '--host-table-calls'], { stdio: 'pipe' });
+  } catch (e) {
+    throw new Error(`refusing to ship ${path.basename(outPath)}: ${String(e.stdout || e.message).trim()}`);
+  }
+}
+const fullPath = (p) => p.replace(/\.wasm$/, '_full.wasm');
 const WASM_OUT = path.join(__dirname, 'wasm');
 const VENDOR_OUT = path.join(__dirname, 'vendor');
 const TMP = path.join(ROOT, 'out/edge-image-build');
@@ -382,13 +399,8 @@ const PHOTON_EXPORTS = [
   'photonimage_get_width', 'photonimage_get_height',
   'photonimage_get_raw_pixels', 'photonimage_get_bytes', 'photonimage_get_bytes_jpeg',
 ].join(',');
-execFileSync(BIN, [
-  'shake', photonOrigPath, '-o', photonOutPath,
-  `--exports=${PHOTON_EXPORTS}`, `--profile=${photonTracePath}`,
-  '--on-cold=trap', '--gc-data-profile',
-  '--prune-indirect-by-sig', '--closed-tables', '--trim-data-zeros',
-  '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-]);
+shakeVerified(photonOrigPath, photonOutPath, [`--exports=${PHOTON_EXPORTS}`, `--profile=${photonTracePath}`, '--on-cold=trap', '--closed-tables']);
+shakeVerified(photonOrigPath, fullPath(photonOutPath), [`--exports=${PHOTON_EXPORTS}`, '--closed-tables', '--static-only']);
 
 // --- 2. Static-shake mozjpeg_dec.wasm (162.6 KiB -> 62.5 KiB gz, ZERO PGO traps on any internet JPEG!) ---
 // Untrusted internet JPEGs span 50+ modes (progressive SOF2, restart markers, 4:2:2/4:4:0/4:1:1,
@@ -398,11 +410,7 @@ const EDGE_DEPS = path.join(ROOT, 'out/edge-image-deps/node_modules');
 const jpegDecOrigPath = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm');
 const jpegDecJsOrig = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.js');
 const jpegOutPath = path.join(WASM_OUT, 'mozjpeg_dec.wasm');
-execFileSync(BIN, [
-  'shake', jpegDecOrigPath, '-o', jpegOutPath,
-  '--prune-indirect-by-sig', '--trim-data-zeros',
-  '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-]);
+shakeVerified(jpegDecOrigPath, jpegOutPath, ['--static-only']);
 
 // --- 2b. Build & shake pure-Odin freestanding Wasm SIMD128 DCT shrink-on-load JPEG decoder (4.7 KiB gz!) ---
 const jpegFastRawPath = path.join(TMP, 'jpeg_fast.raw.wasm');
@@ -423,11 +431,7 @@ const jpegFastOutPath = path.join(WASM_OUT, 'jpeg_fast.wasm');
     '-o:speed', '-disable-assert', '-no-bounds-check', '-no-type-assert', '-vet',
     `-out:${jpegFastRawPath}`,
   ], { env: { ...process.env, PATH: lldBin + (process.env.PATH || '') }, stdio: 'pipe' });
-  execFileSync(BIN, [
-    'shake', jpegFastRawPath, '-o', jpegFastOutPath,
-    '--prune-indirect-by-sig', '--trim-data-zeros',
-    '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-  ]);
+  shakeVerified(jpegFastRawPath, jpegFastOutPath, ['--static-only']);
 }
 
 // --- 3. Shake webp_enc.wasm (Real LibWebP encoder with quality control) ---
@@ -466,51 +470,17 @@ execFileSync(BIN, ['instrument', webpEncOrigPath, '-o', webpInstPath, '--trace-d
   }
   fs.writeFileSync(webpTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }
-execFileSync(BIN, [
-  'shake', webpEncOrigPath, '-o', webpOutPath,
-  `--profile=${webpTracePath}`,
-  '--on-cold=trap', '--gc-data-profile',
-  '--prune-indirect-by-sig', '--trim-data-zeros',
-  '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-]);
+shakeVerified(webpEncOrigPath, webpOutPath, [`--profile=${webpTracePath}`, '--on-cold=trap']);
+shakeVerified(webpEncOrigPath, fullPath(webpOutPath), ['--static-only']);
 
-// --- 4. Shake libheif.wasm (Real Apple .heic / H.265 HEVC decoder incl. tiled 2048x1536 HEIC!) ---
+// --- 4. Static-shake libheif.wasm (Apple .heic / H.265 HEVC decoder) ---
+// Statically shaken, like MozJPEG: HEIC photos come from many encoders and sizes, and a profiled
+// build trapped on 40 of 53 unseen HEIC files (scripts/heic_unseen.mjs), so every request fell
+// back to the full codec anyway. Static keeps every reachable path and never traps.
 const heifOrigPath = path.join(ROOT, 'corpus/heic/node_modules/libheif-js/libheif-wasm/libheif.wasm');
 const heifJsOrig = path.join(ROOT, 'corpus/heic/node_modules/libheif-js/libheif-wasm/libheif.js');
-const heifInstPath = path.join(TMP, 'libheif.inst.wasm');
-const heifTracePath = path.join(TMP, 'libheif.trace.json');
 const heifOutPath = path.join(WASM_OUT, 'libheif.wasm');
-execFileSync(BIN, ['instrument', heifOrigPath, '-o', heifInstPath, '--trace-data', '--data-block=64', '--trace-blocks', '--trace-mem-hwm', '--quiet']);
-{
-  let capturedInst = null;
-  const heifFactory = require(heifJsOrig);
-  const instMod = new WebAssembly.Module(fs.readFileSync(heifInstPath));
-  const libheif = heifFactory({
-    instantiateWasm(imports, cb) {
-      const inst = new WebAssembly.Instance(instMod, imports);
-      capturedInst = inst;
-      cb(inst, instMod);
-      return inst.exports;
-    },
-  });
-  for (const buf of [heicBytes, heic2kBytes, heic2kRichBytes]) {
-    const dec = new libheif.HeifDecoder();
-    const imgs = dec.decode(buf);
-    const img = imgs[0];
-    const w = img.get_width();
-    const h = img.get_height();
-    const rgba = new Uint8ClampedArray(w * h * 4);
-    await new Promise((res, rej) => img.display({ data: rgba, width: w, height: h }, (d) => (d ? res() : rej(new Error('heic display failed')))));
-  }
-  fs.writeFileSync(heifTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
-}
-execFileSync(BIN, [
-  'shake', heifOrigPath, '-o', heifOutPath,
-  `--profile=${heifTracePath}`,
-  '--on-cold=trap', '--gc-data-profile',
-  '--prune-indirect-by-sig', '--trim-data-zeros',
-  '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-]);
+shakeVerified(heifOrigPath, heifOutPath, ['--static-only']);
 
 // --- 5. Shake avif_enc.wasm (Real libaom AVIF encoder!) ---
 const avifOrigPath = path.join(EDGE_DEPS, '@jsquash/avif/codec/enc/avif_enc.wasm');
@@ -553,13 +523,8 @@ execFileSync(BIN, ['instrument', avifOrigPath, '-o', avifInstPath, '--trace-data
   }
   fs.writeFileSync(avifTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }
-execFileSync(BIN, [
-  'shake', avifOrigPath, '-o', avifOutPath,
-  `--profile=${avifTracePath}`,
-  '--on-cold=trap', '--gc-data-profile',
-  '--prune-indirect-by-sig', '--trim-data-zeros',
-  '--icf=safe', '--opt', '--superopt', '--reorder-funcs', '--strip-custom', '--quiet',
-]);
+shakeVerified(avifOrigPath, avifOutPath, [`--profile=${avifTracePath}`, '--on-cold=trap']);
+shakeVerified(avifOrigPath, fullPath(avifOutPath), ['--static-only']);
 
 // --- 6. Emit workerd-native ESM vendor glue (ZERO Node built-ins, ZERO WebAssembly.compile, ZERO WebAssembly.Module) ---
 fs.writeFileSync(path.join(VENDOR_OUT, 'webp_enc.mjs'), sanitizeWorkerdEsm(fs.readFileSync(webpEncJsOrig, 'utf8')), 'utf8');
@@ -583,6 +548,9 @@ for (const [name, origP, outP] of [
   ['webp_enc.wasm', webpEncOrigPath, webpOutPath],
   ['libheif.wasm', heifOrigPath, heifOutPath],
   ['avif_enc.wasm', avifOrigPath, avifOutPath],
+  ['photon_full.wasm', photonOrigPath, fullPath(photonOutPath)],
+  ['webp_enc_full.wasm', webpEncOrigPath, fullPath(webpOutPath)],
+  ['avif_enc_full.wasm', avifOrigPath, fullPath(avifOutPath)],
 ]) {
   const ob = fs.readFileSync(origP);
   const sb = fs.readFileSync(outP);
@@ -594,7 +562,7 @@ for (const [name, origP, outP] of [
   sumBr += br;
   report.push({ name, origBytes: ob.length, shakenBytes: sb.length, gzBytes: gz, brBytes: br });
 }
-console.log('Built & shaken 5 Cloudflare Workers edge codecs:');
+console.log('Built, shaken & verify-shake-proven fail-stop edge codecs (+ static *_full fallbacks):');
 for (const r of report) {
   console.log(`  ${r.name.padEnd(18)} ${(r.origBytes / 1024).toFixed(1).padStart(7)} -> ${(r.shakenBytes / 1024).toFixed(1).padStart(6)} KiB raw | ${(r.gzBytes / 1024).toFixed(1).padStart(6)} KiB gz | ${(r.brBytes / 1024).toFixed(1).padStart(6)} KiB br`);
 }

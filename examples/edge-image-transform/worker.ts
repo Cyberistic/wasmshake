@@ -17,8 +17,13 @@
 
 import {
   decodeAndTransformImage,
+  detectInputFormat,
+  isColdTrap,
   PayloadTooLargeError,
+  switchToFullCodecs,
+  usingFullCodecs,
   type FitMode,
+  type InputFormat,
   type OutputFormat,
 } from './codecs';
 import { bytesToBase64, rgbaToThumbHash } from './thumbhash';
@@ -26,6 +31,10 @@ import { bytesToBase64, rgbaToThumbHash } from './thumbhash';
 export interface Env {
   readonly ALLOWED_REMOTE_DOMAINS?: string | undefined;
   readonly SIGNING_SECRET?: string | undefined;
+  // What to do when a profile-shaken codec traps on an input outside its profile:
+  //   "recover" (default): switch to the static *_full codecs and retry, then pass the original through
+  //   "error": fail hard with 500 and nothing else (no fallback codec, no passthrough, never cached)
+  readonly WASMSHAKE_ON_TRAP?: string | undefined;
 }
 
 export interface ExecutionContext {
@@ -109,6 +118,37 @@ async function withTransformSlot<T>(fn: () => Promise<T>): Promise<T> {
     activeTransforms--;
     transformWaiters.shift()?.();
   }
+}
+
+const INPUT_MIME: Record<InputFormat, string> = {
+  png: 'image/png',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  heic: 'image/heic',
+};
+
+// Last resort when even the full codecs fail on an input: serve the original image as-is and
+// never cache it. Only bytes that are recognisably an image are passed through, with our own
+// content-type, so an upstream HTML page can never be served from this origin.
+function passthroughOriginal(bytes: Uint8Array, metaOnly: boolean): Response {
+  const fmt = detectInputFormat(bytes);
+  if (metaOnly || fmt === null) {
+    return new Response(JSON.stringify({ error: 'Transform Failed', reason: 'codec trapped on this input' }), {
+      status: 502,
+      headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })),
+    });
+  }
+  const body = new Uint8Array(bytes.byteLength);
+  body.set(bytes);
+  return new Response(body, {
+    status: 200,
+    headers: withCorsHeaders(new Headers({
+      'content-type': INPUT_MIME[fmt],
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'x-wasmshake-fallback': 'original',
+    })),
+  });
 }
 
 export function isAllowedRemoteUrl(
@@ -448,19 +488,23 @@ export default {
       );
     }
 
+    if (env.WASMSHAKE_ON_TRAP !== undefined && env.WASMSHAKE_ON_TRAP !== 'recover' && env.WASMSHAKE_ON_TRAP !== 'error') {
+      throw new Error(`WASMSHAKE_ON_TRAP must be "recover" or "error", got ${JSON.stringify(env.WASMSHAKE_ON_TRAP)}`);
+    }
+    const transform = () => withTransformSlot(() =>
+      decodeAndTransformImage({
+        bytes: upstreamBytes,
+        targetWidth,
+        targetHeight,
+        fit,
+        quality,
+        outputFormat: neg.format,
+        needRgbaForThumbhash: wantThumbhash,
+      }),
+    );
     let result;
     try {
-      result = await withTransformSlot(() =>
-        decodeAndTransformImage({
-          bytes: upstreamBytes,
-          targetWidth,
-          targetHeight,
-          fit,
-          quality,
-          outputFormat: neg.format,
-          needRgbaForThumbhash: wantThumbhash,
-        }),
-      );
+      result = await transform();
     } catch (err: unknown) {
       if (err instanceof PayloadTooLargeError) {
         return new Response(JSON.stringify({ error: 'Payload Too Large', reason: err.message }), {
@@ -468,7 +512,31 @@ export default {
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
       }
-      throw err;
+      if (!isColdTrap(err)) throw err;
+      // A profile-shaken codec reached code the training images never ran. Log it (the stack
+      // names the wasm function, which feeds the next profile), switch to the full codecs and
+      // retry once. The recovered result is correct, so it is cached like any other.
+      console.error(JSON.stringify({
+        event: 'wasmshake.cold_trap',
+        fullCodecs: usingFullCodecs(),
+        source: String(check.url),
+        format: neg.format,
+        stack: String((err as Error).stack ?? err),
+      }));
+      if (env.WASMSHAKE_ON_TRAP === 'error') {
+        return new Response(JSON.stringify({ error: 'Cold Trap', reason: 'codec reached code outside its profile (WASMSHAKE_ON_TRAP=error)' }), {
+          status: 500,
+          headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })),
+        });
+      }
+      if (usingFullCodecs()) return passthroughOriginal(upstreamBytes, metaOnly);
+      switchToFullCodecs();
+      try {
+        result = await transform();
+      } catch (retryErr: unknown) {
+        console.error(JSON.stringify({ event: 'wasmshake.full_codec_failed', source: String(check.url), error: String(retryErr) }));
+        return passthroughOriginal(upstreamBytes, metaOnly);
+      }
     }
 
     let thumbhashB64 = '';
@@ -528,6 +596,7 @@ export default {
       response = new Response(bodySlice, { status: 200, headers });
     }
 
+    response.headers.set('x-wasmshake-codecs', usingFullCodecs() ? 'full' : 'shaken');
     if (cache !== null) {
       ctx.waitUntil(cache.put(cacheKey, response.clone()));
     }

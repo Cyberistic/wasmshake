@@ -1,8 +1,9 @@
-# Drop-In Cloudflare Workers Free-Tier `next-image-transformation` (v0.10.0)
+# Drop-In Cloudflare Workers `next-image-transformation` (v0.10.0)
 
-Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a **production-hardened, zero-Docker Cloudflare Workers Free-Tier** Edge Image Transformer powered by **WasmShake v0.10.0**.
+Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a zero-Docker Cloudflare Workers image transformer powered by **WasmShake v0.10.0**. Needs the Workers Paid plan: the Free plan caps CPU at 10 ms per request.
 
-- **Deployable 6-module bundle**: **`770.6 KiB` gzipped** (`616.7 KiB` brotli) — **75.3%** of the **1,024 KiB** Cloudflare Workers Free-Tier limit (**253.4 KiB headroom**, including a full shaken libaom AVIF encoder + **`4.7 KiB` pure-Odin Wasm SIMD128 DCT shrink-on-load JPEG decoder** + zero-trap MozJPEG + Wasm SIMD128 LibWebP + Apple HEIC/H.265 + Photon!)
+- **Correct images or no image, never a wrong one.** Every codec build must pass `wasmshake verify-shake` (proven fail-stop) or the build fails. No `--gc-data-profile`, no optimizer rewrites. On an input the training profile never covered, a shaken codec hits `unreachable`; the Worker logs it (`wasmshake.cold_trap`), switches that isolate to the statically shaken `*_full.wasm` codecs and retries. If even those fail, it serves the original image with `cache-control: no-store`. Responses carry `x-wasmshake-codecs: shaken|full`. To opt out of recovery, set `WASMSHAKE_ON_TRAP=error` in the Worker's env: a trap then returns `500 {"error":"Cold Trap"}` (never cached) and nothing else; any value other than `recover`/`error` is rejected.
+- **Bundle**: 9.3 MiB raw / 3.3 MiB gzipped including the fallbacks, well inside the 64 MiB Workers limit.
 - **Peak Wasm linear RAM**: **`76.75 MiB` / `128 MiB`** across **ALL codecs simultaneously**, even after live-transforming a real **4000×3000 (12 MP) JPEG** (`43.3 ms`!) + **2048×1536 tiled Apple `.heic`** (`94.7 ms`!)!
 - **Inputs**: PNG, **12 MP JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `82 ms` / `47.4 MiB` RAM), WebP, and **tiled Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
 - **Outputs**: **AVIF** (real libaom AV1 via shaken `@jsquash/avif`!), **WebP**, **PNG**, and **JPEG** (`quality=1..100`)
@@ -17,18 +18,19 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
   - **Dimensions & ThumbHash**: `X-Image-Width`, `X-Image-Height`, `X-Original-Width`, `X-Original-Height`, optional `X-ThumbHash` (`?thumbhash=1`) & `?meta=1` JSON
   - **ZERO runtime `WebAssembly.compile`**, **ZERO `WebAssembly.Module()`**, **ZERO Node.js polyfills** — static `CompiledWasm` module imports ONLY (`[[rules]] type = "CompiledWasm"`)
 
-## Shaken 5-Codec Bundle Size Breakdown (WasmShake v0.10.0)
+## Bundle Size Breakdown (WasmShake v0.10.0)
 
-| Asset | Original Raw | Shaken Raw | Shaken Gzip | Shaken Brotli | Role |
+| Asset | Original Raw | Shaken Raw | Gzip | Brotli | Role |
 |---|---:|---:|---:|---:|---|
-| `worker.mjs` (bundled + minified) | — | 169.3 KiB | 57.1 KiB | 44.7 KiB | Worker + EXIF + SWAR resize + fit + HMAC + ThumbHash + vendor glue |
-| `wasm/photon.wasm` | 1,837.5 KiB | 267.9 KiB | 109.6 KiB | 89.0 KiB | PNG (RGB/RGBA/Gray/Palette, all 5 filters) + WebP decode, PNG + JPEG encode |
-| `wasm/jpeg_fast.wasm` | 12.0 KiB | 11.4 KiB | 4.7 KiB | 4.2 KiB | Pure-Odin Wasm SIMD128 Baseline JPEG DCT shrink-on-load (`1/2`, `1/4`, `1/8` IDCT, 0 imports!) |
-| `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 162.6 KiB | 62.5 KiB | 51.4 KiB | Static-shaken zero-trap MozJPEG fallback (progressive SOF2, 1/1 scale, all subsamplings) |
-| `wasm/webp_enc.wasm` | 337.5 KiB | 216.8 KiB | 88.2 KiB | 73.2 KiB | Wasm SIMD128 Lossy LibWebP encoder (`method=1`, 4× faster than scalar `method=4`) |
-| `wasm/libheif.wasm` | 1,422.7 KiB | 426.3 KiB | 157.2 KiB | 124.1 KiB | Apple `.heic` / H.265 HEVC decoder (incl. tiled 2048×1536 & 12 MP) |
-| `wasm/avif_enc.wasm` | 3,404.2 KiB | 822.7 KiB | 291.4 KiB | 230.0 KiB | Real libaom AV1 / AVIF encoder (`speed=9`, `1,099.1 KiB` gz unshaken!) |
-| **TOTAL DEPLOYABLE WORKER** | **7,176.5 KiB** (Wasm) | **2,077.1 KiB** | **770.6 KiB** | **616.7 KiB** | **75.3% of 1,024 KiB CF Free-Tier cap (253.4 KiB headroom!)** |
+| `worker.mjs` (bundled + minified) | — | 171.8 KiB | 57.8 KiB | 45.6 KiB | Worker + EXIF + resize + fit + HMAC + ThumbHash + vendor glue |
+| `wasm/photon.wasm` | 1,837.5 KiB | 579.9 KiB | 259.3 KiB | 206.7 KiB | PNG + WebP decode, PNG + JPEG encode (profile-shaken, verified) |
+| `wasm/jpeg_fast.wasm` | 12.0 KiB | 11.5 KiB | 4.7 KiB | 4.2 KiB | Pure-Odin Wasm SIMD128 baseline JPEG shrink-on-load (static, verified) |
+| `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 162.6 KiB | 62.5 KiB | 51.4 KiB | MozJPEG decoder, every mode (static, verified) |
+| `wasm/webp_enc.wasm` | 337.5 KiB | 226.3 KiB | 92.5 KiB | 76.6 KiB | Wasm SIMD128 LibWebP encoder (profile-shaken, verified) |
+| `wasm/libheif.wasm` | 1,422.7 KiB | 512.3 KiB | 182.6 KiB | 145.2 KiB | Apple `.heic` / H.265 decoder (profile-shaken, verified) |
+| `wasm/avif_enc.wasm` | 3,404.2 KiB | 1,317.8 KiB | 552.4 KiB | 463.1 KiB | libaom AVIF encoder (profile-shaken, verified) |
+| `wasm/*_full.wasm` (4) | 7,001.9 KiB | 6,520.0 KiB | 2,173.6 KiB | 1,667.1 KiB | Static fallbacks for the 4 profile-shaken codecs, used after a trap |
+| **Total** | | **9,502.1 KiB** | **3,385.4 KiB** | **2,659.9 KiB** | 64 MiB Workers limit |
 
 ## Live Multi-Size Benchmarks (Strict `workerd` Lockdown Sandbox, Warm Medians)
 
@@ -48,10 +50,10 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
 ```bash
 # 1. Run full strict TypeScript, esbuild workerd bundle, 12 MP JPEG + 2K HEIC stress test,
 #    AVIF/WebP/PNG/JPEG, EXIF auto-rotate, fit=cover/contain, redirect SSRF 403/502,
-#    HMAC-SHA256 signing, 413 DoS guards, caches.default, & < 1,024 KiB gz / < 128 MiB RAM checks:
+#    HMAC-SHA256 signing, 413 DoS guards, caches.default, cold-trap recovery, size & < 128 MiB RAM checks:
 node examples/edge-image-transform/verify_edge_worker.mjs
 
-# 2. Deploy directly to Cloudflare Workers Free Tier (Alchemy v2 or Wrangler):
+# 2. Deploy to Cloudflare Workers (Alchemy v2):
 cd examples/edge-image-transform
 npm run deploy   # Alchemy v2 (alchemy.run.ts)
 # or: npx wrangler deploy

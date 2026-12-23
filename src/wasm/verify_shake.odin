@@ -1,0 +1,597 @@
+package wasm
+
+import "core:fmt"
+import "core:mem/virtual"
+import "base:runtime"
+import "core:strings"
+
+// Translation validation for tree-shaking.
+//
+// verify_shake checks ONE shaken binary against its original. If it returns ok, the shaken
+// module is fail-stop with respect to the original: on every input it produces exactly the
+// original's observable behaviour, or it traps.
+//
+// It builds a renaming R from original to shaken indices, seeded from everything the host or
+// the runtime can reach (exports, start, initial table slots) and closed under every index in
+// kept code. Every function pair (f, f') in R must be one of:
+//   KEPT  f' is f's body byte-for-byte after renaming every index through R
+//   STUB  f' is the 3-byte `unreachable` body with f's signature
+// Imports match by name and signature, globals by type and initialiser, and the initial
+// memory and table images are identical, except that a table slot may become empty (a call
+// through it traps). Shaken code outside R can never run, so it is irrelevant.
+//
+// Rejected by design, because the bodies or the memory image change: --opt, --superopt,
+// --icf, --devirt, --prune-cold-blocks, preinit snapshots, and --gc-data-profile. The last
+// one is not fail-stop: a kept function can read a zeroed .data block and silently compute a
+// different answer (scripts/fuzz_wasmshake.mjs reproduces this).
+
+VERIFY_UNSET :: max(u32)
+
+Verify_Report :: struct {
+	kept_funcs:     int,
+	stub_funcs:     int,
+	imported_funcs: int,
+	globals:        int,
+	table_slots:    int,
+	emptied_slots:  int,
+	memory_bytes:   int,
+}
+
+@(private = "file")
+Verifier :: struct {
+	a, b:     ^Module,
+	remap:    Index_Remap, // original -> shaken, VERIFY_UNSET where not yet known
+	func_rev: []u32,       // shaken -> original, for KEPT and imported functions
+	glob_rev: []u32,
+	work:     [dynamic]u32, // original function indices whose pair is not yet checked
+	emptied:  []bool,       // per table: some slot became empty or a stub
+	escaped:  []bool,       // per table: kept code reads or writes it beyond call_indirect
+	host_table_calls: bool, // assume the host only calls exported/imported table entries
+	report:   Verify_Report,
+}
+
+// host_table_calls: assume the host only ever calls entries of exported or imported tables
+// (Emscripten's `wasmTable.get(ptr)(...)`), so an emptied entry fails loudly there too.
+verify_shake :: proc(a, b: ^Module, host_table_calls := false, allocator := context.allocator) -> (rep: Verify_Report, reason: string) {
+	// Long-lived state (maps, worklist, images) lives in an arena; per-function scratch lives in
+	// the temp allocator and is freed after each function, so memory stays flat on huge binaries.
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil { return {}, fmt.aprint("out of memory", allocator = allocator) }
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	defer free_all(context.temp_allocator)
+
+	v := Verifier{a = a, b = b, host_table_calls = host_table_calls}
+	unset :: proc(n: int) -> []u32 {
+		m := make([]u32, n)
+		for &x in m { x = VERIFY_UNSET }
+		return m
+	}
+	v.remap.func_map = unset(int(total_func_count(a)))
+	v.remap.type_map = unset(len(a.types))
+	v.remap.global_map = unset(int(a.n_global_imports) + len(a.globals))
+	v.remap.tag_map = unset(int(a.n_tag_imports) + len(a.tags))
+	v.remap.data_map = unset(len(a.datas))
+	v.remap.elem_map = unset(len(a.elems))
+	v.func_rev = unset(int(total_func_count(b)))
+	v.glob_rev = unset(int(b.n_global_imports) + len(b.globals))
+	v.emptied = make([]bool, int(a.n_table_imports) + len(a.tables))
+	v.escaped = make([]bool, len(v.emptied))
+
+	r := verify_all(&v)
+	if r != "" { return v.report, fmt.aprint(r, allocator = allocator) }
+	return v.report, ""
+}
+
+@(private = "file")
+verify_all :: proc(v: ^Verifier) -> string {
+	a, b := v.a, v.b
+
+	// Tables and memories keep their index spaces (identity), so they must be identical.
+	if len(a.tables) != len(b.tables) { return "table count differs" }
+	for t, i in a.tables {
+		if string(t.raw) != string(b.tables[i].raw) { return fmt.tprintf("table %d definition differs", i) }
+		if t.has_init { return "table initialiser expressions are not supported" } // may hold ref.func
+	}
+	if a.has_memory != b.has_memory || string(a.memory_raw) != string(b.memory_raw) { return "memory definition differs" }
+	if r := verify_import_kind(v, .Table); r != "" { return r }
+	if r := verify_import_kind(v, .Memory); r != "" { return r }
+
+	// Seeds: everything the host can reach.
+	for e in b.exports {
+		found := false
+		for ea in a.exports {
+			if ea.name != e.name { continue }
+			if ea.kind != e.kind { return fmt.tprintf("export %q changed kind", e.name) }
+			found = true
+			r := ""
+			#partial switch e.kind {
+			case .Func:   r = pair_func(v, ea.index, e.index)
+			case .Global: r = pair_global(v, ea.index, e.index)
+			case .Tag:    r = pair_tag(v, ea.index, e.index)
+			case:         if ea.index != e.index { r = fmt.tprintf("export %q changed index", e.name) }
+			}
+			if r != "" { return r }
+			break
+		}
+		if !found { return fmt.tprintf("export %q is not in the original", e.name) }
+	}
+	if a.has_start != b.has_start { return "start function added or removed" }
+	if a.has_start {
+		if r := pair_func(v, a.start_func, b.start_func); r != "" { return r }
+	}
+	if r := verify_tables(v); r != "" { return r }
+	if r := verify_memory(v); r != "" { return r }
+
+	// Close R under every reference in kept code.
+	for len(v.work) > 0 {
+		fa := pop(&v.work)
+		if r := check_func_scoped(v, fa, v.remap.func_map[fa]); r != "" { return r }
+	}
+
+	// An emptied slot is only fail-stop if the table is never observed except by calling
+	// through it: table.get, an export or an import would see null or a stub instead.
+	for t in 0 ..< len(v.emptied) {
+		if !v.emptied[t] { continue }
+		observed := v.escaped[t] || (!v.host_table_calls && t < int(a.n_table_imports))
+		for e in b.exports { if e.kind == .Table && int(e.index) == t && !v.host_table_calls { observed = true } }
+		if observed {
+			return fmt.tprintf("table %d has emptied slots but its contents are observable%s", t,
+				"" if v.escaped[t] else " by the host (pass --host-table-calls if it only calls entries)")
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+verify_import_kind :: proc(v: ^Verifier, kind: Export_Kind) -> string {
+	ia, ib: [dynamic]Import
+	for imp in v.a.imports { if imp.kind == kind { append(&ia, imp) } }
+	for imp in v.b.imports { if imp.kind == kind { append(&ib, imp) } }
+	if len(ia) != len(ib) { return fmt.tprintf("%v import count differs", kind) }
+	for x, i in ia {
+		y := ib[i]
+		if x.module_name != y.module_name || x.field_name != y.field_name || string(x.raw_desc) != string(y.raw_desc) {
+			return fmt.tprintf("%v import %d differs", kind, i)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+nth_import :: proc(m: ^Module, kind: Export_Kind, idx: u32) -> ^Import {
+	n: u32 = 0
+	for &imp in m.imports {
+		if imp.kind != kind { continue }
+		if n == idx { return &imp }
+		n += 1
+	}
+	return nil
+}
+
+@(private = "file")
+same_type :: proc(v: ^Verifier, ta, tb: u32) -> string {
+	if int(ta) >= len(v.a.types) || int(tb) >= len(v.b.types) { return "type index out of range" }
+	if string(v.a.types[ta].raw) != string(v.b.types[tb].raw) {
+		return fmt.tprintf("type %d and %d are different signatures", ta, tb)
+	}
+	return ""
+}
+
+@(private = "file")
+set_map :: proc(m: []u32, x, y: u32, what: string) -> (fresh: bool, reason: string) {
+	if int(x) >= len(m) { return false, fmt.tprintf("%s index %d out of range", what, x) }
+	if m[x] == VERIFY_UNSET { m[x] = y; return true, "" }
+	if m[x] != y { return false, fmt.tprintf("%s %d maps to both %d and %d", what, x, m[x], y) }
+	return false, ""
+}
+
+@(private = "file")
+pair_type :: proc(v: ^Verifier, ta, tb: u32) -> string {
+	if _, r := set_map(v.remap.type_map, ta, tb, "type"); r != "" { return r }
+	return same_type(v, ta, tb)
+}
+
+@(private = "file")
+pair_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
+	if fb >= total_func_count(v.b) { return fmt.tprintf("shaken func %d out of range", fb) }
+	fresh, r := set_map(v.remap.func_map, fa, fb, "func")
+	if r != "" { return r }
+	if fresh { append(&v.work, fa) }
+	return ""
+}
+
+@(private = "file")
+is_stub :: proc(body: []u8) -> bool {
+	return len(body) == 3 && body[0] == 0x00 && body[1] == 0x00 && body[2] == 0x0B
+}
+
+@(private = "file")
+check_func_scoped :: proc(v: ^Verifier, fa, fb: u32) -> string {
+	persist := context.allocator
+	context.allocator = context.temp_allocator
+	r := check_func(v, fa, fb)
+	if r != "" { r = strings.clone(r, persist) }
+	free_all(context.temp_allocator)
+	return r
+}
+
+@(private = "file")
+check_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
+	a, b := v.a, v.b
+	ta, oka := func_type_index(a, fa)
+	tb, okb := func_type_index(b, fb)
+	if !oka || !okb { return fmt.tprintf("func %d/%d has no type", fa, fb) }
+	if r := same_type(v, ta, tb); r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
+
+	if fb >= b.n_func_imports && is_stub(b.codes[fb - b.n_func_imports]) {
+		v.report.stub_funcs += 1
+		return ""
+	}
+	// Not a stub: KEPT or imported, so the renaming must be injective here.
+	if v.func_rev[fb] != VERIFY_UNSET && v.func_rev[fb] != fa {
+		return fmt.tprintf("funcs %d and %d both became shaken func %d", v.func_rev[fb], fa, fb)
+	}
+	v.func_rev[fb] = fa
+
+	if fb < b.n_func_imports {
+		if fa >= a.n_func_imports { return fmt.tprintf("func %d became an import", fa) }
+		x, y := nth_import(a, .Func, fa), nth_import(b, .Func, fb)
+		if x == nil || y == nil || x.module_name != y.module_name || x.field_name != y.field_name {
+			return fmt.tprintf("imported func %d -> %d changed name", fa, fb)
+		}
+		v.report.imported_funcs += 1
+		return ""
+	}
+	if fa < a.n_func_imports { return fmt.tprintf("imported func %d became a body", fa) }
+	body_a := a.codes[fa - a.n_func_imports]
+	body_b := b.codes[fb - b.n_func_imports]
+
+	if r := check_body(v, a.types[ta].params, body_a, body_b); r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
+	v.report.kept_funcs += 1
+	return ""
+}
+
+// Compare two bodies instruction by instruction, up to renaming. Where the shaken body has
+// `unreachable` it traps, so it may stand in for anything; after it, or after any instruction
+// that unconditionally leaves the block, the rest of that block arm is dead on both sides and
+// both are skipped to the arm's closing else/catch/delegate/end. `nop`s are ignored. Locals
+// may be renumbered (dead-local compaction): parameters keep their index, and other locals
+// (zero-initialised) map injectively to locals of the same type. This accepts cold-call
+// folding, cold-arm pruning, dead-tail truncation and local compaction, and nothing else.
+@(private = "file")
+check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
+	la, e1 := skip_locals(body_a)
+	lb, e2 := skip_locals(body_b)
+	if e1 != .None || e2 != .None { return "bad body" }
+	ta, np, e3 := expand_locals(params, body_a)
+	tb, _, e4 := expand_locals(params, body_b)
+	if e3 != .None || e4 != .None { return "bad locals" }
+	lmap, lrev := make([]u32, len(ta)), make([]u32, len(tb))
+	for &x in lmap { x = VERIFY_UNSET }
+	for &x in lrev { x = VERIFY_UNSET }
+
+	ra, rb := reader_init(body_a[la:]), reader_init(body_b[lb:])
+	depth := 1
+	for depth > 0 {
+		pa := ra.pos
+		ia, opa, ea := next_inst(&ra)
+		ib, opb, eb := next_inst(&rb)
+		if ea != .None || eb != .None { return "truncated body" }
+		if opa == opb && (opa == 0x20 || opa == 0x21 || opa == 0x22) { // local.get/set/tee
+			r1, r2 := reader_init(ia[1:]), reader_init(ib[1:])
+			x, x_err := read_uleb32(&r1)
+			y, y_err := read_uleb32(&r2)
+			if x_err != .None || y_err != .None || int(x) >= len(ta) || int(y) >= len(tb) { return "bad local index" }
+			if ta[x] != tb[y] || (int(x) < np) != (int(y) < np) || (int(x) < np && x != y) {
+				return fmt.tprintf("local %d -> %d changes type or parameter", x, y)
+			}
+			if lmap[x] == VERIFY_UNSET && lrev[y] == VERIFY_UNSET { lmap[x] = y; lrev[y] = x }
+			if lmap[x] != y || lrev[y] != x { return fmt.tprintf("local %d renamed inconsistently", x) }
+			continue
+		}
+		if same_inst(v, ia, opa, ib) {
+			if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { depth += 1 }
+			if opa == 0x0B || opa == 0x18 { depth -= 1 }
+			if !is_terminator(opa) { continue }
+		} else if opb == 0x00 {
+			ra.pos = pa // inserted trap: the original instruction is not executed
+		} else {
+			return fmt.tprintf("instruction changed beyond renaming (% x -> % x)", ia, ib)
+		}
+		if skip_arm(&ra) != .None || skip_arm(&rb) != .None { return "truncated body" }
+	}
+	if ra.pos != len(ra.data) || rb.pos != len(rb.data) { return "trailing bytes after end" }
+	return ""
+}
+
+// Parameter and local types in index order, plus the parameter count.
+@(private = "file")
+expand_locals :: proc(params, body: []u8) -> (types: [dynamic]string, n_params: int, err: Error) {
+	pr := reader_init(params)
+	for pr.pos < len(params) {
+		start := pr.pos
+		skip_valtype(&pr) or_return
+		append(&types, string(params[start:pr.pos]))
+	}
+	n_params = len(types)
+	r := reader_init(body)
+	groups := read_uleb32(&r) or_return
+	for _ in 0 ..< groups {
+		n := read_uleb32(&r) or_return
+		start := r.pos
+		skip_valtype(&r) or_return
+		t := body[start:r.pos]
+		if len(types) + int(n) > 1 << 20 { return types, 0, .Invalid_Type }
+		for _ in 0 ..< n { append(&types, string(t)) }
+	}
+	return types, n_params, .None
+}
+
+@(private = "file")
+next_inst :: proc(r: ^Reader) -> (inst: []u8, op: u8, err: Error) {
+	for {
+		start := r.pos
+		op, err = step_instruction(r)
+		if err != .None { return nil, 0, err }
+		if op != 0x01 { return r.data[start:r.pos], op, .None }
+	}
+}
+
+// unreachable, throw, rethrow, throw_ref, br, br_table, return, return_call(_indirect|_ref)
+@(private = "file")
+is_terminator :: proc(op: u8) -> bool {
+	switch op {
+	case 0x00, 0x08, 0x09, 0x0A, 0x0C, 0x0E, 0x0F, 0x12, 0x13, 0x15: return true
+	}
+	return false
+}
+
+// Advance to (not past) the else/catch/catch_all/delegate/end that closes the current arm.
+@(private = "file")
+skip_arm :: proc(r: ^Reader) -> Error {
+	depth := 0
+	for {
+		start := r.pos
+		op, err := step_instruction(r)
+		if err != .None { return err }
+		if depth == 0 && (op == 0x05 || op == 0x07 || op == 0x19 || op == 0x18 || op == 0x0B) {
+			r.pos = start
+			return .None
+		}
+		if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1F { depth += 1 }
+		if op == 0x0B || op == 0x18 { depth -= 1 }
+	}
+}
+
+// One instruction equal up to renaming: pair its index immediates, then rewrite the original
+// through R and require identical bytes. Closing ends are appended so walk_expr terminates.
+@(private = "file")
+same_inst :: proc(v: ^Verifier, ia: []u8, opa: u8, ib: []u8) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // per-instruction scratch is freed on return
+	ends := 1
+	if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { ends = 2 }
+	if opa == 0x0B || opa == 0x18 { ends = 0 }
+	xa := make([dynamic]u8, 0, len(ia) + 2)
+	xb := make([dynamic]u8, 0, len(ib) + 2)
+	append(&xa, ..ia)
+	append(&xb, ..ib)
+	for _ in 0 ..< ends { append(&xa, 0x0B); append(&xb, 0x0B) }
+	return pair_const_expr(v, xa[:], xb[:]) == ""
+}
+
+// Pair every index immediate positionally. If the bodies are equal up to renaming this
+// recovers the renaming; if not, the byte comparison after rewriting fails. Soundness rests
+// on that comparison, not on this inference.
+@(private = "file")
+pair_refs :: proc(v: ^Verifier, ra, rb: ^Expr_Refs) -> string {
+	if len(ra.calls) != len(rb.calls) || len(ra.ref_funcs) != len(rb.ref_funcs) ||
+	   len(ra.indirect_calls) != len(rb.indirect_calls) || len(ra.type_refs) != len(rb.type_refs) ||
+	   len(ra.globals) != len(rb.globals) || len(ra.tags) != len(rb.tags) ||
+	   len(ra.data_refs) != len(rb.data_refs) || len(ra.elem_refs) != len(rb.elem_refs) ||
+	   len(ra.table_escapes) != len(rb.table_escapes) {
+		return "different instruction shape"
+	}
+	for x, i in ra.calls { if r := pair_func(v, x, rb.calls[i]); r != "" { return r } }
+	for x, i in ra.ref_funcs { if r := pair_func(v, x, rb.ref_funcs[i]); r != "" { return r } }
+	for x, i in ra.indirect_calls {
+		y := rb.indirect_calls[i]
+		if x.table_idx != y.table_idx { return "call_indirect table changed" }
+		if r := pair_type(v, x.type_idx, y.type_idx); r != "" { return r }
+	}
+	for x, i in ra.type_refs { if r := pair_type(v, x, rb.type_refs[i]); r != "" { return r } }
+	for x, i in ra.globals { if r := pair_global(v, x, rb.globals[i]); r != "" { return r } }
+	for x, i in ra.tags { if r := pair_tag(v, x, rb.tags[i]); r != "" { return r } }
+	for x, i in ra.data_refs { if r := pair_data(v, x, rb.data_refs[i]); r != "" { return r } }
+	for x, i in ra.elem_refs { if r := pair_elem(v, x, rb.elem_refs[i]); r != "" { return r } }
+	for x, i in ra.table_escapes {
+		if x != rb.table_escapes[i] { return "table operand changed" }
+		if int(x) < len(v.escaped) { v.escaped[x] = true }
+	}
+	return ""
+}
+
+@(private = "file")
+pair_const_expr :: proc(v: ^Verifier, ea, eb: []u8) -> string {
+	ra, rb: Expr_Refs
+	r1, r2 := reader_init(ea), reader_init(eb)
+	if walk_expr(&r1, &ra) != .None || walk_expr(&r2, &rb) != .None { return "bad constant expression" }
+	if r := pair_refs(v, &ra, &rb); r != "" { return r }
+	renamed, err := rewrite_const_expr(ea, &v.remap)
+	if err != .None || string(renamed) != string(eb) { return "constant expression changed" }
+	return ""
+}
+
+@(private = "file")
+pair_global :: proc(v: ^Verifier, ga, gb: u32) -> string {
+	if int(gb) >= len(v.glob_rev) { return fmt.tprintf("shaken global %d out of range", gb) }
+	fresh, r := set_map(v.remap.global_map, ga, gb, "global")
+	if r != "" || !fresh { return r }
+	if v.glob_rev[gb] != VERIFY_UNSET { return fmt.tprintf("two globals became shaken global %d", gb) }
+	v.glob_rev[gb] = ga
+	v.report.globals += 1
+
+	a, b := v.a, v.b
+	imp_a, imp_b := ga < a.n_global_imports, gb < b.n_global_imports
+	if imp_a != imp_b { return fmt.tprintf("global %d -> %d changed between import and definition", ga, gb) }
+	if imp_a {
+		x, y := nth_import(a, .Global, ga), nth_import(b, .Global, gb)
+		if x == nil || y == nil || x.module_name != y.module_name || x.field_name != y.field_name ||
+		   string(x.raw_desc) != string(y.raw_desc) {
+			return fmt.tprintf("imported global %d -> %d differs", ga, gb)
+		}
+		return ""
+	}
+	x := a.globals[ga - a.n_global_imports]
+	y := b.globals[gb - b.n_global_imports]
+	if string(x.valtype) != string(y.valtype) || x.mutable != y.mutable {
+		return fmt.tprintf("global %d -> %d changed type", ga, gb)
+	}
+	if e := pair_const_expr(v, x.init_expr, y.init_expr); e != "" { return fmt.tprintf("global %d: %s", ga, e) }
+	return ""
+}
+
+@(private = "file")
+pair_tag :: proc(v: ^Verifier, xa, xb: u32) -> string {
+	fresh, r := set_map(v.remap.tag_map, xa, xb, "tag")
+	if r != "" || !fresh { return r }
+	tag_type :: proc(m: ^Module, i: u32) -> (u32, bool) {
+		if i < m.n_tag_imports {
+			imp := nth_import(m, .Tag, i)
+			return (imp.type_idx if imp != nil else 0), imp != nil
+		}
+		j := int(i - m.n_tag_imports)
+		if j >= len(m.tags) { return 0, false }
+		return m.tags[j].type_idx, true
+	}
+	ta, oka := tag_type(v.a, xa)
+	tb, okb := tag_type(v.b, xb)
+	if !oka || !okb { return "tag out of range" }
+	return same_type(v, ta, tb)
+}
+
+@(private = "file")
+pair_data :: proc(v: ^Verifier, da, db: u32) -> string {
+	fresh, r := set_map(v.remap.data_map, da, db, "data segment")
+	if r != "" || !fresh { return r }
+	if int(db) >= len(v.b.datas) { return "shaken data segment out of range" }
+	x, y := v.a.datas[da], v.b.datas[db]
+	if (x.flags == 1) != (y.flags == 1) { return fmt.tprintf("data segment %d changed mode", da) }
+	if x.flags == 1 && string(x.bytes) != string(y.bytes) { return fmt.tprintf("passive data segment %d changed", da) }
+	return "" // active segments are dropped after instantiation; their bytes are in the memory image
+}
+
+@(private = "file")
+elem_len :: proc(e: ^Elem_Segment) -> int {
+	return len(e.func_indices) if e.flags <= 3 else len(e.exprs)
+}
+
+@(private = "file")
+pair_elem :: proc(v: ^Verifier, ea, eb: u32) -> string {
+	fresh, r := set_map(v.remap.elem_map, ea, eb, "elem segment")
+	if r != "" || !fresh { return r }
+	if int(eb) >= len(v.b.elems) { return "shaken elem segment out of range" }
+	x, y := &v.a.elems[ea], &v.b.elems[eb]
+	if x.flags != y.flags || elem_len(x) != elem_len(y) { return fmt.tprintf("elem segment %d changed shape", ea) }
+	if x.flags & 1 == 0 { return "" } // active: dropped after instantiation, checked via the table image
+	for f, i in x.func_indices { if e := pair_func(v, f, y.func_indices[i]); e != "" { return e } }
+	for x_e, i in x.exprs { if e := pair_const_expr(v, x_e, y.exprs[i]); e != "" { return e } }
+	return ""
+}
+
+// Initial table images: slot -> function index, VERIFY_UNSET for empty.
+@(private = "file")
+table_image :: proc(m: ^Module, table: u32) -> (img: [dynamic]u32, reason: string) {
+	for &e in m.elems {
+		if e.flags & 1 != 0 || e.table_idx != table { continue } // passive or declarative
+		off, ok := eval_const_i32_expr(e.offset_expr)
+		if !ok || off < 0 { return img, "element segment offset is not a constant" }
+		n := elem_len(&e)
+		for len(img) < int(off) + n { append(&img, VERIFY_UNSET) }
+		for i in 0 ..< n {
+			f := VERIFY_UNSET
+			if e.flags <= 3 {
+				f = e.func_indices[i]
+			} else {
+				x := e.exprs[i]
+				if len(x) >= 2 && x[0] == 0xD2 { // ref.func idx end
+					r := reader_init(x[1:])
+					idx, err := read_uleb32(&r)
+					if err != .None { return img, "bad ref.func in element expression" }
+					f = idx
+				} else if len(x) == 0 || x[0] != 0xD0 { // anything but ref.null
+					return img, "unsupported element expression"
+				}
+			}
+			img[int(off) + i] = f
+		}
+	}
+	return img, ""
+}
+
+@(private = "file")
+verify_tables :: proc(v: ^Verifier) -> string {
+	n_tables := v.a.n_table_imports + u32(len(v.a.tables))
+	for t in 0 ..< n_tables {
+		ia, r1 := table_image(v.a, t)
+		if r1 != "" { return r1 }
+		ib, r2 := table_image(v.b, t)
+		if r2 != "" { return r2 }
+		for i in 0 ..< max(len(ia), len(ib)) {
+			fa := ia[i] if i < len(ia) else VERIFY_UNSET
+			fb := ib[i] if i < len(ib) else VERIFY_UNSET
+			// An empty slot or a stub of ANY signature traps on every call_indirect, so it
+			// stands in for any original slot.
+			if fb == VERIFY_UNSET || (fb >= v.b.n_func_imports && fb < total_func_count(v.b) && is_stub(v.b.codes[fb - v.b.n_func_imports])) {
+				if fa != VERIFY_UNSET { v.report.emptied_slots += 1; v.emptied[t] = true }
+				continue
+			}
+			if fa == VERIFY_UNSET { return fmt.tprintf("table %d slot %d was empty and now holds func %d", t, i, fb) }
+			if r := pair_func(v, fa, fb); r != "" { return fmt.tprintf("table %d slot %d: %s", t, i, r) }
+			v.report.table_slots += 1
+		}
+	}
+	return ""
+}
+
+// Initial memory image from active data segments with constant offsets.
+@(private = "file")
+memory_image :: proc(m: ^Module) -> (img: []u8, reason: string) {
+	size := 0 // size first: Go emits ~100k segments, growing per segment would copy quadratically
+	for d in m.datas {
+		if d.flags == 1 { continue }
+		if d.mem_idx != 0 { return nil, "multi-memory data is not supported" }
+		off, ok := eval_const_i32_expr(d.offset_expr)
+		if !ok || off < 0 { return nil, "data segment offset is not a constant" }
+		size = max(size, int(off) + len(d.bytes))
+	}
+	img = make([]u8, size)
+	for d in m.datas {
+		if d.flags == 1 { continue }
+		off, _ := eval_const_i32_expr(d.offset_expr)
+		copy(img[int(off):], d.bytes)
+	}
+	return img, ""
+}
+
+@(private = "file")
+verify_memory :: proc(v: ^Verifier) -> string {
+	ia, r1 := memory_image(v.a)
+	if r1 != "" { return r1 }
+	ib, r2 := memory_image(v.b)
+	if r2 != "" { return r2 }
+	diff, first := 0, -1
+	for i in 0 ..< max(len(ia), len(ib)) {
+		x := ia[i] if i < len(ia) else 0
+		y := ib[i] if i < len(ib) else 0
+		if x != y {
+			if first < 0 { first = i }
+			diff += 1
+		}
+	}
+	if diff > 0 {
+		return fmt.tprintf("initial memory differs in %d bytes from address %d (data pruning is not fail-stop)", diff, first)
+	}
+	v.report.memory_bytes = max(len(ia), len(ib))
+	return ""
+}

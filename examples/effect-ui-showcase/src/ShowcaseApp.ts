@@ -464,7 +464,7 @@ export const ShowcaseAppNoDeps = Html.component({
                 h.a
                   .class("nb-btn bg-ink")
                   .attrs({
-                    href: "https://github.com/Cyberistic/wasmshake",
+                    href: "https://github.com/sudo-kw/wasmshake",
                     target: "_blank",
                     rel: "noreferrer",
                   })
@@ -596,7 +596,7 @@ export const ShowcaseAppNoDeps = Html.component({
                         })
                       : undefined;
                   }),
-                h.span.class("fixed-num").style({ width: "4.6em" }).children(`IMG ${Math.round(model.imageOpacity * 100)}%`),
+                h.span.class("fixed-num").style({ width: "5.2em", whiteSpace: "nowrap" }).children(`IMG ${Math.round(model.imageOpacity * 100)}%`),
               ),
 
               // ThumbHash Kit Switch

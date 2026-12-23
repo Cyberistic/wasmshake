@@ -5,7 +5,8 @@ import * as Effect from "effect/Effect";
 export class EffectUiDemo extends Cloudflare.Website.Vite<EffectUiDemo>()("EffectUiDemo", {
   name: "wasmshake-effect-ui-demo",
   rootDir: ".",
-  workersDev: true,
+  domain: "wasmshake-effect.sudokw.com",
+  workersDev: { enabled: false, previewsEnabled: false },
 }) {}
 
 export default Alchemy.Stack(

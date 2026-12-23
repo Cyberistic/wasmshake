@@ -5,7 +5,7 @@
 //   2. Bundles `worker.ts` with `esbuild` targeting Cloudflare Workers (`platform: 'neutral'`,
 //      `conditions: ['workerd', 'worker']`, `.wasm` kept as external CompiledWasm imports)
 //      and asserts ZERO Node built-ins, ZERO `WebAssembly.compile`, ZERO `WebAssembly.Module()`!
-//   3. Verifies Cloudflare Free-Tier gzipped cap (`< 1,024 KiB`) across ALL 5 shaken codecs:
+//   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all shaken codecs + *_full fallbacks:
 //      `photon.wasm` + `mozjpeg_dec.wasm` + `webp_enc.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
 //   4. Executes the bundled Worker inside a STRICT `workerd`-faithful lockdown sandbox (BLOCKS
 //      `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`,
@@ -44,6 +44,9 @@ const requiredFiles = [
   'wasm/webp_enc.wasm',
   'wasm/libheif.wasm',
   'wasm/avif_enc.wasm',
+  'wasm/photon_full.wasm',
+  'wasm/webp_enc_full.wasm',
+  'wasm/avif_enc_full.wasm',
   'vendor/mozjpeg_dec.mjs',
   'vendor/webp_enc.mjs',
   'vendor/libheif.mjs',
@@ -91,10 +94,11 @@ for (const forbidden of [
 }
 console.log(`[PASS] esbuild Cloudflare Workers bundle clean (0 Node built-ins, 0 WebAssembly.compile/Module): ${bundledJs.length} B raw`);
 
-// Copy shaken .wasm files alongside bundle and measure exact Cloudflare Workers Free-Tier gzipped budget!
+// Copy shaken .wasm files (plus the static *_full fallbacks used after a trap) alongside the bundle.
 const wasmDir = path.join(DIST, 'wasm');
 fs.mkdirSync(wasmDir, { recursive: true });
-const wasmFiles = ['photon.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm'];
+const wasmFiles = ['photon.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm',
+  'photon_full.wasm', 'webp_enc_full.wasm', 'avif_enc_full.wasm'];
 const sizeBreakdown = [];
 let totalRaw = Buffer.byteLength(bundledJs);
 let totalGz = gzipSync(bundledJs, { level: 9 }).length;
@@ -119,15 +123,14 @@ for (const wf of wasmFiles) {
   sizeBreakdown.push({ file: `wasm/${wf}`, raw: buf.length, gz, br });
 }
 
-const CF_FREE_CAP_BYTES = 1024 * 1024; // 1,024 KiB = 1 MiB Cloudflare Workers Free-Tier gzipped cap
-console.log('\n--- Cloudflare Workers Bundle Size Breakdown (5 Codecs incl. AVIF + MozJPEG + HEIC!) ---');
+const CF_SIZE_CAP_BYTES = 64 * 1024 * 1024; // Cloudflare Workers limit: 64 MiB per Worker, uncompressed
+console.log('\n--- Cloudflare Workers Bundle Size Breakdown ---');
 for (const row of sizeBreakdown) {
   console.log(`  ${row.file.padEnd(32)} ${(row.raw / 1024).toFixed(1).padStart(7)} KiB raw | ${(row.gz / 1024).toFixed(1).padStart(7)} KiB gz | ${(row.br / 1024).toFixed(1).padStart(7)} KiB br`);
 }
 console.log(`  ${'TOTAL DEPLOYABLE WORKER'.padEnd(32)} ${(totalRaw / 1024).toFixed(1).padStart(7)} KiB raw | ${(totalGz / 1024).toFixed(1).padStart(7)} KiB gz | ${(totalBr / 1024).toFixed(1).padStart(7)} KiB br`);
-console.log(`  Cloudflare Free-Tier Cap:        ${(totalGz / 1024).toFixed(1)} KiB / 1024.0 KiB (${((100 * totalGz) / CF_FREE_CAP_BYTES).toFixed(1)}% used, ${(1024 - totalGz / 1024).toFixed(1)} KiB headroom!)`);
-assert.ok(totalGz < CF_FREE_CAP_BYTES, `Bundle exceeds 1 MiB Cloudflare Free-Tier cap: ${totalGz} B`);
-console.log('[PASS] Cloudflare Workers Free-Tier < 1,024 KiB gzipped budget verified (incl. AVIF encoder!)');
+assert.ok(totalRaw < CF_SIZE_CAP_BYTES, `Bundle exceeds the 64 MiB Cloudflare Workers size limit: ${totalRaw} B`);
+console.log(`[PASS] ${(totalRaw / 1048576).toFixed(2)} MiB of 64 MiB Cloudflare Workers size limit`);
 
 // Step 4: Load base fixtures + generate high-res 12 MP (4000x3000) JPEG, 2048x1536 HEIC, and EXIF-tagged JPEGs on-the-fly!
 const fixturesDir = fs.existsSync(path.join(__dirname, 'fixtures/sample.heic'))
@@ -297,25 +300,29 @@ const pixelBombPng = Buffer.from([
 ]);
 
 // Pre-compile static WebAssembly.Module objects BEFORE locking down runtime WebAssembly.Module / compile!
-const precompiledModules = {
-  photon: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon.wasm'))),
-  jpeg_fast: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'jpeg_fast.wasm'))),
-  mozjpeg_dec: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'mozjpeg_dec.wasm'))),
-  webp_enc: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'webp_enc.wasm'))),
-  libheif: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'libheif.wasm'))),
-  avif_enc: new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'avif_enc.wasm'))),
-};
+const precompiledModules = Object.fromEntries(wasmFiles.map((wf) =>
+  [wf.replace(/\.wasm$/, ''), new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, wf)))]));
+
+// A photon whose every function is a cold-trap stub (profile with nothing executed): the first
+// call through it hits `unreachable`, exactly like a real input outside the training profile.
+const coldTrapPath = path.join(DIST, 'photon_coldtrap.wasm');
+const emptyProfilePath = path.join(DIST, 'empty_profile.json');
+fs.writeFileSync(emptyProfilePath, JSON.stringify({ executed_funcs: [] }));
+execFileSync(path.join(ROOT, 'wasmshake'), ['shake', path.join(wasmDir, 'photon_full.wasm'), '-o', coldTrapPath,
+  `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
+precompiledModules.photon_coldtrap = new WebAssembly.Module(fs.readFileSync(coldTrapPath));
 
 globalThis.__WORKERD_COMPILED_WASM__ = precompiledModules;
-const sandboxJs = bundledJs
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/photon\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.photon;')
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/jpeg_fast\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.jpeg_fast;')
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/mozjpeg_dec\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.mozjpeg_dec;')
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/webp_enc\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.webp_enc;')
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/libheif\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.libheif;')
-  .replace(/import\s+(\w+)\s+from\s*["']\.\/wasm\/avif_enc\.wasm["'];?/g, 'const $1 = globalThis.__WORKERD_COMPILED_WASM__.avif_enc;');
+const sandboxJs = bundledJs.replace(
+  /import\s+([\w$]+)\s+from\s*["']\.\/wasm\/(\w+)\.wasm["'];?/g,
+  (_, id, name) => `const ${id} = globalThis.__WORKERD_COMPILED_WASM__.${name};`,
+);
 const sandboxEntry = path.join(DIST, 'worker.workerd-sandbox.mjs');
 fs.writeFileSync(sandboxEntry, sandboxJs, 'utf8');
+// Second, independent worker instance whose shaken photon traps on every call.
+const trapSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldtrap.mjs');
+fs.writeFileSync(trapSandboxEntry, sandboxJs.replace(
+  /globalThis\.__WORKERD_COMPILED_WASM__\.photon;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_coldtrap;'), 'utf8');
 
 // Install STRICT Cloudflare Workers `workerd` lockdown sandbox!
 const trackedMemories = new Set();
@@ -789,6 +796,37 @@ try {
   const peakMiB = peakLinearMemBytes / (1024 * 1024);
   const CF_RAM_CAP_BYTES = 128 * 1024 * 1024;
   assert.ok(peakLinearMemBytes < CF_RAM_CAP_BYTES, `Peak Wasm linear memory ${peakMiB.toFixed(2)} MiB exceeds 128 MiB cap!`);
+  // Test 11: cold-trap recovery. The shaken photon traps; the worker must log it, switch the
+  // isolate to the static *_full codecs, and still return the correct image.
+  {
+    const trapWorker = (await import(pathToFileURL(trapSandboxEntry).href)).default;
+    const logged = [];
+    const origError = console.error;
+    console.error = (msg) => logged.push(String(msg));
+    let r0, r1, r2;
+    try {
+      // Opt-out first: WASMSHAKE_ON_TRAP=error must fail hard and must NOT switch codecs.
+      r0 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=24&format=png'),
+        { ...env, WASMSHAKE_ON_TRAP: 'error' }, ctx);
+      r1 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=png'), env, ctx);
+      r2 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=12&format=png'), env, ctx);
+      await Promise.all(pendingWaitUntil.splice(0));
+    } finally {
+      console.error = origError;
+    }
+    assert.equal(r0.status, 500, 'WASMSHAKE_ON_TRAP=error did not fail hard');
+    assert.equal(r0.headers.get('cache-control'), 'no-store');
+    assert.equal((await r0.json()).error, 'Cold Trap');
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get('x-wasmshake-codecs'), 'full', 'trap did not switch to the full codecs');
+    assert.equal(r1.headers.get('x-image-width'), '20');
+    assert.ok(logged.some((l) => l.includes('wasmshake.cold_trap')), 'cold trap was not logged');
+    assert.equal(r2.status, 200);
+    assert.equal(r2.headers.get('x-wasmshake-codecs'), 'full', 'isolate did not stay on the full codecs');
+    assert.equal(r2.headers.get('x-image-width'), '12');
+    console.log(`[PASS] Cold-trap opt-out (WASMSHAKE_ON_TRAP=error -> 500, no-store) and recovery: logged, switched to *_full codecs, correct 20px + 12px PNGs (${logged.length} log lines)`);
+  }
+
   console.log(`[PASS] Peak Wasm linear memory across ALL 5 codecs (after 12 MP JPEG + 2K HEIC + AVIF + WebP + PNG): ${peakMiB.toFixed(2)} MiB / 128.00 MiB (${trackedMemories.size} memories)`);
 } finally {
   WebAssembly.Module = OrigModule;

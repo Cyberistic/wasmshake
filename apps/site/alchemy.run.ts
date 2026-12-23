@@ -18,7 +18,7 @@ export class WasmShakeSite extends Cloudflare.Website.Vite<WasmShakeSite>()("Was
   name: "wasmshake-site",
   rootDir: ".",
   domain: SITE_DOMAIN,
-  workersDev: true,
+  workersDev: { enabled: false, previewsEnabled: false },
   assets: { htmlHandling: "drop-trailing-slash", headers: siteAssetHeaders },
 }) {}
 

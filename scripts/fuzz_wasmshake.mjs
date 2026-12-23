@@ -1299,12 +1299,143 @@ function assertRunParity(label, rA, rB) {
       throw new Error(`${label}: return value mismatch (orig=${String(rA.val)} vs opt=${String(rB.val)})`);
     }
     if (rA.mem && rB.mem && !rA.mem.equals(rB.mem)) {
-      throw new Error(`${label}: linear memory mismatch`);
+      let at = 0;
+      while (rA.mem[at] === rB.mem[at]) at++;
+      throw new Error(`${label}: linear memory mismatch at byte ${at} (orig=${rA.mem[at]} vs opt=${rB.mem[at]})`);
     }
   }
 }
 
-async function runCase(idx, tmpDir) {
+// --- Profile-guided shaking: instrument → train → shake --profile → unseen inputs ---
+// --profile removes code the training runs never reached, so on unseen inputs the only
+// acceptable outcomes are the original result or a Wasm trap (fail-stop). A different
+// value, memory image, or a JS-level error is a soundness bug. Split mode must be identical.
+const PGO_VARIANTS = [
+  { name: 'trap', flags: ['--on-cold=trap'] },
+  { name: 'trap+blocks', flags: ['--on-cold=trap', '--prune-cold-blocks'] },
+  // Known unsound: a hot function can read a .data block the trace never touched and get 0
+  // instead of a trap. Counted, not fatal, so it stays visible without stopping the run.
+  { name: 'trap+data', flags: ['--on-cold=trap', '--gc-data-profile'], unsound: true },
+  { name: 'split', flags: ['--on-cold=split'], split: true },
+  // Same hole: split restores cold .data on the first cold *call*, not on a hot read of it.
+  { name: 'split+data', flags: ['--on-cold=split', '--gc-data-profile'], split: true, unsound: true },
+];
+
+function runPgoOnce(inst, spec, args) {
+  try {
+    const val = inst.exports[spec.exportName](...args);
+    let mem = null;
+    if (spec.hasMem && inst.exports.memory) {
+      const buf = new Uint8Array(inst.exports.memory.buffer);
+      mem = Buffer.alloc(spec.memCheckBytes);
+      mem.set(buf.subarray(0, Math.min(spec.memCheckBytes, buf.length)));
+    }
+    return { threw: false, val, mem };
+  } catch (e) {
+    if (e instanceof WebAssembly.RuntimeError) return { threw: true, err: String(e.message) };
+    throw e; // RangeError, TypeError, LinkError: never an acceptable outcome
+  }
+}
+
+async function runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime) {
+  const stats = { same: 0, coldTraps: 0, byVariant: {} };
+  const instPath = path.join(tmpDir, `c${idx}_inst.wasm`);
+  await execFileAsync(BIN, ['instrument', inPath, '-o', instPath, '--trace-data', '--data-block=16',
+    '--trace-blocks', '--min-block-func=1', '--min-block-arm=1', '--quiet']);
+  const instMod = new WebAssembly.Module(fs.readFileSync(instPath));
+  const origMod = new WebAssembly.Module(spec.wasm);
+
+  const train = makeInputs(rng, spec.paramTypes, 1 + (idx % 2));
+  const unseen = makeInputs(rng, spec.paramTypes, 6);
+
+  // Union of per-input traces, each from a fresh instance (matches how the parity runs are taken).
+  const union = (a, b) => [...new Set([...a, ...b])].sort((x, y) => x - y);
+  let trace = null;
+  for (const args of train) {
+    const inst = new WebAssembly.Instance(instMod);
+    runPgoOnce(inst, spec, args);
+    const t = splitRuntime.extractTraceFromInstance(inst);
+    if (!trace) { trace = t; continue; }
+    trace.executed_funcs = union(trace.executed_funcs, t.executed_funcs);
+    if (trace.data_trace) trace.data_trace.touched_blocks = union(trace.data_trace.touched_blocks, t.data_trace.touched_blocks);
+    if (trace.block_trace) trace.block_trace.executed_sites = union(trace.block_trace.executed_sites, t.block_trace.executed_sites);
+  }
+  const tracePath = path.join(tmpDir, `c${idx}_trace.json`);
+  fs.writeFileSync(tracePath, JSON.stringify(trace));
+
+  for (const v of PGO_VARIANTS) {
+    const outPath = path.join(tmpDir, `c${idx}_pgo_${v.name}.wasm`);
+    const secPath = path.join(tmpDir, `c${idx}_pgo_${v.name}_sec.wasm`);
+    const extra = v.split ? [`--split-out=${secPath}`] : [];
+    await execFileAsync(BIN, ['shake', inPath, '-o', outPath, `--profile=${tracePath}`, ...v.flags, ...extra, '--quiet']);
+    const outBytes = fs.readFileSync(outPath);
+    if (!WebAssembly.validate(outBytes)) throw new Error(`case ${idx} (${spec.family}) pgo:${v.name}: output failed WebAssembly.validate`);
+    const outMod = new WebAssembly.Module(outBytes);
+    const secBytes = v.split && fs.existsSync(secPath) ? fs.readFileSync(secPath) : null;
+    const instantiate = () => v.split
+      ? splitRuntime.instantiateSplitWasmSync(outMod, () => secBytes).instance
+      : new WebAssembly.Instance(outMod);
+
+    // --gc-data-profile zeroes .data blocks the trace never touched; those bytes are not
+    // observable by the program, so memory parity is checked on every other byte.
+    const dt = v.flags.includes('--gc-data-profile') ? trace.data_trace : null;
+    const touched = new Set(dt?.touched_blocks ?? []);
+    const maskMem = (r) => {
+      if (!dt || !r.mem) return r;
+      const mem = Buffer.from(r.mem);
+      for (let b = 0; b < dt.num_blocks; b++) {
+        if (touched.has(b)) continue;
+        const lo = dt.min + b * dt.block_size;
+        mem.fill(0, Math.min(lo, mem.length), Math.min(lo + dt.block_size, dt.max, mem.length));
+      }
+      return { ...r, mem };
+    };
+    // Translation validation: trap-mode outputs must be proven fail-stop by verify-shake
+    // (split outputs are two modules and out of its scope). The runs below cross-check it:
+    // a binary it accepts must never produce a wrong answer.
+    const vs = stats.byVariant[v.name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0 };
+    let verified = null;
+    if (!v.split) {
+      verified = await execFileAsync(BIN, ['verify-shake', inPath, outPath]).then(() => true, (e) => {
+        if (!v.unsound) throw new Error(`case ${idx} (${spec.family}) pgo:${v.name}: verify-shake rejected it: ${String(e.stdout || e.message).trim()}`);
+        return false;
+      });
+      if (verified) vs.verified++; else vs.rejected++;
+    }
+    const wrongBefore = vs.wrong;
+    const all = [...train.map((a) => [a, true]), ...unseen.map((a) => [a, false])];
+    for (let k = 0; k < all.length; k++) {
+      const [args, trained] = all[k];
+      const label = `case ${idx} (${spec.family}) pgo:${v.name} ${trained ? 'train' : 'unseen'}#${k}`;
+      const rO = runPgoOnce(new WebAssembly.Instance(origMod), spec, args);
+      const rS = runPgoOnce(instantiate(), spec, args);
+      if (rS.threw && !rO.threw) {
+        // Fail-stop: allowed only on inputs the profile never saw, and never in split mode.
+        if (trained || (v.split && !v.unsound)) throw new Error(`${label}: trapped [${rS.err}] where original returned ${String(rO.val)}`);
+        vs.coldTraps++; stats.coldTraps++;
+        continue;
+      }
+      try {
+        assertRunParity(label, maskMem(rO), maskMem(rS));
+      } catch (e) {
+        if (!v.unsound || trained) throw e;
+        vs.wrong++;
+        continue;
+      }
+      vs.same++; stats.same++;
+    }
+    if (verified && vs.wrong > wrongBefore) {
+      throw new Error(`case ${idx} (${spec.family}) pgo:${v.name}: verify-shake accepted a binary that gave a wrong answer`);
+    }
+    fs.rmSync(outPath, { force: true });
+    fs.rmSync(secPath, { force: true });
+  }
+  fs.rmSync(instPath, { force: true });
+  fs.rmSync(tracePath, { force: true });
+  return stats;
+}
+
+async function runCase(idx, tmpDir, splitRuntime) {
   const rng = makeRng((SEED ^ Math.imul(idx + 1, 0x9e3779b1)) >>> 0);
   const generators = [
     genControlFlowModule,
@@ -1443,6 +1574,9 @@ async function runCase(idx, tmpDir) {
   }
   stats.toJs = 1;
 
+  // 5. Profile-guided shake (trap / trap+blocks / trap+data / split) on unseen inputs
+  stats.pgo = await runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime);
+
   // Clean up temp files for this case
   fs.rmSync(inPath, { force: true });
   fs.rmSync(shakePath, { force: true });
@@ -1455,7 +1589,8 @@ async function main() {
   const t0 = performance.now();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmshake-fuzz-'));
   let nextIdx = 0;
-  const totals = { cases: 0, shake: 0, spec: 0, fuse: 0, toJs: 0, trapsMatched: 0, byFamily: {} };
+  const splitRuntime = await import(pathToFileURL(path.join(ROOT, 'packages/wasmshake-plugin/split-runtime.mjs')).href);
+  const totals = { cases: 0, shake: 0, spec: 0, fuse: 0, toJs: 0, trapsMatched: 0, byFamily: {}, pgo: {} };
   const failures = [];
 
   async function worker() {
@@ -1463,7 +1598,7 @@ async function main() {
       const idx = nextIdx++;
       if (idx >= TOTAL_CASES) break;
       try {
-        const res = await runCase(idx, tmpDir);
+        const res = await runCase(idx, tmpDir, splitRuntime);
         totals.cases++;
         totals.shake += res.stats.shake;
         totals.spec += res.stats.spec;
@@ -1471,10 +1606,15 @@ async function main() {
         totals.toJs += res.stats.toJs;
         totals.trapsMatched += res.stats.trapsMatched;
         totals.byFamily[res.family] = (totals.byFamily[res.family] || 0) + 1;
+        for (const [name, v] of Object.entries(res.stats.pgo.byVariant)) {
+          const t = totals.pgo[name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0 };
+          for (const k of Object.keys(t)) t[k] += v[k];
+        }
       } catch (err) {
         failures.push({ idx, error: String(err?.stack || err) });
         fs.mkdirSync(KEEP_FAIL_DIR, { recursive: true });
-        for (const suffix of ['in.wasm', 'shake.wasm', 'spec.wasm', 'tojs.mjs']) {
+        for (const suffix of ['in.wasm', 'shake.wasm', 'spec.wasm', 'tojs.mjs', 'inst.wasm', 'trace.json',
+          ...PGO_VARIANTS.flatMap((v) => [`pgo_${v.name}.wasm`, `pgo_${v.name}_sec.wasm`])]) {
           const src = path.join(tmpDir, `c${idx}_${suffix}`);
           if (fs.existsSync(src)) fs.copyFileSync(src, path.join(KEEP_FAIL_DIR, `c${idx}_${suffix}`));
         }
@@ -1494,6 +1634,11 @@ async function main() {
   console.log(`  Modules tested:  ${totals.cases}/${TOTAL_CASES} in ${elapsedSec}s (${CONCURRENCY} workers)`);
   console.log(`  Passes verified: shake=${totals.shake} | specialize=${totals.spec} | fuse=${totals.fuse} | to-js=${totals.toJs}`);
   console.log(`  Traps matched:   ${totals.trapsMatched}`);
+  for (const [name, v] of Object.entries(totals.pgo)) {
+    const unsound = PGO_VARIANTS.find((x) => x.name === name)?.unsound;
+    const proof = v.verified + v.rejected > 0 ? ` | verify-shake ok=${v.verified} rejected=${v.rejected}` : '';
+    console.log(`  PGO ${name.padEnd(12)} identical=${v.same} | fail-stop traps on unseen inputs=${v.coldTraps}${unsound ? ` | WRONG answers on unseen inputs=${v.wrong} (known unsound)` : ''}${proof}`);
+  }
   console.log(`  Families:        ${JSON.stringify(totals.byFamily)}`);
   console.log(`  Failures:        ${failures.length}`);
 

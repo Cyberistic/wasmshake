@@ -11,7 +11,7 @@ export interface MasonryPhoto {
 }
 
 export const EDGE_CDN_URL =
-  "https://wasmshake-edge-image-transform.cyb3ristic.workers.dev";
+  "https://wasmshake-img.sudokw.com";
 
 
 export const MASONRY_PHOTOS: readonly MasonryPhoto[] = [

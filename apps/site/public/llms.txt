@@ -1,0 +1,33 @@
+# wasmshake
+
+> wasmshake is a tree-shaker for compiled WebAssembly. It removes the functions and data an app never uses from any .wasm file, with no source code and no recompiling, and the result produces the same outputs as the original. It is MIT licensed, self-hosted, and written in Odin with zero dependencies.
+
+## Results (unmodified npm packages, identical outputs)
+
+- @biomejs/wasm-web: 63.5 MB → 1.3 MB (−98%), V8 compile 31× faster
+- @duckdb/duckdb-wasm: 34.3 MB → 2.2 MB (−94%), V8 compile 20× faster
+- @ffmpeg/core: 30.6 MB → 997 KB (−97%)
+- onnxruntime-web: 14.2 MB → 166 KB (−99%), V8 compile 13× faster
+- @electric-sql/pglite: 9.0 MB → 1.8 MB (−80%)
+
+## Features
+
+- Exact TypeScript types generated from the shaken binary: calling a removed export is a compile error (TS2339).
+- Runs packages like PGlite on Cloudflare Workers and Rivet Actors, which forbid compiling WebAssembly at runtime, by precompiling them. No fork needed.
+- Self-hosted image optimization on a Cloudflare Worker: AVIF, WebP, JPEG, PNG, HEIC and ThumbHash. Cloudflare Images charges $0.50 per 1,000 transformations; at a million images a month the Worker costs about $5 on the Workers Paid plan.
+- ThumbHash blur-up: store a 25-byte hash with each image and the blur renders before the photo loads.
+- WebGPU lifting of hot SIMD loops, with Wasm and JS fallbacks.
+
+## Packages
+
+- `wasmshake`: the CLI and Vite, Rollup, Rolldown and esbuild plugins (`npm i -D wasmshake`)
+- `@wasmshake/image-transform-tanstack`: image component for TanStack Start
+- `@wasmshake/image-transform-effect`: image component for Effect UI
+
+## Links
+
+- Website: https://wasmshake.sudokw.com/
+- Source: https://github.com/sudo-kw/wasmshake
+- TanStack Start demo: https://wasmshake-tanstack.sudokw.com
+- Effect UI demo: https://wasmshake-effect.sudokw.com
+- Made by sudo_kw: https://www.sudokw.com

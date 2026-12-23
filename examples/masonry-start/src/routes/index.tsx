@@ -159,7 +159,7 @@ function MasonryGalleryPage() {
 
             <div className="flex flex-wrap gap-2">
               <a
-                href="https://github.com/Cyberistic/wasmshake"
+                href="https://github.com/sudo-kw/wasmshake"
                 target="_blank"
                 rel="noreferrer"
                 className="nb-btn font-mono-tech rounded-xl bg-[#121212] px-4 py-2 text-xs font-semibold text-[#FFF7EB]"
@@ -279,7 +279,7 @@ function MasonryGalleryPage() {
                 data-testid="opacity-slider"
                 className="w-24 cursor-pointer accent-[#121212]"
               />
-              <span className="w-14 text-right">IMG {Math.round(imageOpacity * 100)}%</span>
+              <span className="inline-block w-[5.2em] whitespace-nowrap text-right tabular-nums">IMG {Math.round(imageOpacity * 100)}%</span>
             </label>
           </div>
 

@@ -4,7 +4,7 @@
 
 import { performance } from "node:perf_hooks";
 
-const BASE = (process.argv[2] ?? "https://wasmshake-edge-image-transform.cyb3ristic.workers.dev").replace(/\/+$/, "");
+const BASE = (process.argv[2] ?? "https://wasmshake-img.sudokw.com").replace(/\/+$/, "");
 
 const PHOTOS = [
   [10, 1200, 1600], [11, 1280, 800],  [12, 1200, 1400], [13, 1200, 900],

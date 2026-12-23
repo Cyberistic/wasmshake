@@ -2,13 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { ALL_BENCHMARKS, type BenchmarkCategory, type BenchmarkRow } from "./data/benchmarks";
 import { thumbHashToDataURL } from "./lib/thumbhash";
 
-const GITHUB = "https://github.com/Cyberistic/wasmshake";
-const EDGE = "https://wasmshake-edge-image-transform.cyb3ristic.workers.dev";
-const GALLERY = "https://raw.githubusercontent.com/Cyberistic/wasmshake/main/examples/masonry-start/public/gallery";
+const GITHUB = "https://github.com/sudo-kw/wasmshake";
+const EDGE = "https://wasmshake-img.sudokw.com";
 const DEMOS = [
-  { name: "React", note: "Works on TanStack Start (& Query).", href: "https://wasmshake-masonry-demo.cyb3ristic.workers.dev", bg: "var(--yellow)" },
-  { name: "Effect UI", note: "Zero React. Native Effect components.", href: "https://wasmshake-effect-ui-demo.cyb3ristic.workers.dev", bg: "var(--taro)" },
-  { name: "Anywhere else", note: "It's a URL. Vue, Svelte, plain <img>.", href: `${EDGE}/healthz`, bg: "var(--mint)" },
+  { name: "TanStack Start", note: "React, with TanStack Query.", href: "https://wasmshake-tanstack.sudokw.com", bg: "var(--yellow)" },
+  { name: "Effect UI", note: "Zero React. Native Effect components.", href: "https://wasmshake-effect.sudokw.com", bg: "var(--taro)" },
+  { name: "Anything else", note: "It's a URL. Vue, Svelte, plain <img>.", href: `${GITHUB}#image-optimization-on-cloudflare-workers`, bg: "var(--mint)" },
 ];
 
 const fmtKb = (kb: number) => (kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`);
@@ -18,11 +17,14 @@ export function App() {
   return (
     <div className="dots min-h-screen">
       <Nav />
+      <main>
       <Hero />
       <Films />
       <Results />
       <Images />
       <Extras />
+      <Faq />
+      </main>
       <Footer />
     </div>
   );
@@ -30,9 +32,9 @@ export function App() {
 
 function Nav() {
   return (
-    <nav className="mx-auto flex max-w-[1180px] items-center justify-between px-5 py-5">
-      <a href="#" className="flex items-center gap-2 text-[26px] no-underline text-[var(--ink)] display">
-        <img src="/mascot.svg" alt="" className="h-11 w-11" />
+    <nav aria-label="Main" className="mx-auto flex max-w-[1180px] items-center justify-between px-5 py-5">
+      <a href="/" aria-label="wasmshake home" className="flex items-center gap-2 text-[26px] no-underline text-[var(--ink)] display">
+        <img src="/mascot.svg" alt="" width="44" height="52" className="h-11 w-11" />
         wasmshake
       </a>
       <div className="flex items-center gap-3">
@@ -47,7 +49,7 @@ function Nav() {
 function Hero() {
   const duck = ALL_BENCHMARKS.find((r) => r.id === "bn-duckdb")!;
   return (
-    <header className="mx-auto grid max-w-[1180px] items-center gap-10 px-5 pb-20 pt-10 md:grid-cols-[1.25fr_1fr]">
+    <section className="mx-auto grid max-w-[1180px] items-center gap-10 px-5 pb-20 pt-10 md:grid-cols-[1.25fr_1fr]">
       <div>
         <h1 className="display text-[44px] sm:text-[84px]">
           Shake the <span className="mark">dead code</span> out of any WebAssembly.
@@ -61,24 +63,36 @@ function Hero() {
         </div>
       </div>
       <div className="relative">
-        <img src="/mascot.svg" alt="WasmShake boba mascot" className="wobble mx-auto w-[300px]" />
+        <img src="/mascot.svg" alt="wasmshake boba mascot" width="300" height="357" fetchPriority="high" className="wobble mx-auto w-[300px]" />
         <div className="nb mx-auto -mt-4 max-w-[420px] p-5" style={{ transform: "rotate(1.5deg)" }}>
           <div className="mono text-sm font-bold">@duckdb/duckdb-wasm</div>
           <ShrinkRow label="before" kb={duck.origRawKb} pct={100} color="var(--red)" />
           <ShrinkRow label="after" kb={duck.shakenRawKb} pct={(duck.shakenRawKb / duck.origRawKb) * 100} color="var(--mint)" />
         </div>
       </div>
-    </header>
+    </section>
   );
 }
 
 function Films() {
   return (
-    <section className="mx-auto grid max-w-[1180px] items-start gap-8 px-5 pb-10 md:grid-cols-[2fr_1fr]">
-      <video className="nb aspect-video w-full !p-0" src="/media/wasmshake_hero.mp4" poster="/media/hero_poster.jpg" autoPlay muted loop playsInline />
-      <video className="nb aspect-[1244/1660] w-full max-w-[360px] !p-0 justify-self-center" src="/media/wasmshake_monologue.mp4" poster="/media/monologue_poster.jpg" controls playsInline preload="metadata" />
+    <section className="mx-auto max-w-[1180px] px-5 pb-10">
+      <LazyVideo className="nb aspect-video w-full !p-0" src="/media/wasmshake_hero.mp4" poster="/media/hero_poster.webp" label="wasmshake shrinking DuckDB from 34 MB to 2.2 MB" />
     </section>
   );
+}
+
+// autoplaying video, but only downloaded once it scrolls into view
+function LazyVideo({ src, poster, label, className }: { src: string; poster: string; label: string; className: string }) {
+  const [el, setEl] = useState<HTMLVideoElement | null>(null);
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => { if (e?.isIntersecting) { setOn(true); io.disconnect(); } }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [el]);
+  return <video ref={setEl} className={className} src={on ? src : undefined} poster={poster} autoPlay muted loop playsInline preload="none" aria-label={label} />;
 }
 
 function ShrinkRow({ label, kb, pct, color }: { label: string; kb: number; pct: number; color: string }) {
@@ -108,7 +122,7 @@ function Results() {
   return (
     <section id="results" className="mx-auto max-w-[1180px] px-5 py-20">
       <h2 className="display text-[38px] sm:text-[64px]">Don't believe us? Here are the results:</h2>
-      <p className="mt-4 text-xl font-medium">Unmodified npm packages. Same outputs, checked on inputs the profiler never saw.</p>
+      <p className="mt-4 text-xl font-medium">Unmodified npm packages, with identical outputs before and after.</p>
       <div className="mt-8 flex flex-wrap items-center gap-2">
         {CATS.map((c) => (
           <button key={c} className="chip" aria-pressed={cat === c} onClick={() => setCat(c)}>{c}</button>
@@ -162,7 +176,7 @@ function Images() {
           Cloudflare charges <span className="mark !bg-[var(--yellow)]">$0.50</span> per 1,000 image optimizations.
         </h2>
         <p className="mt-5 max-w-[720px] text-[22px] font-medium leading-snug">
-          Or run them yourself, on their Workers. We shook a whole image pipeline (AVIF, WebP, JPEG, PNG, HEIC, ThumbHash) into one Worker.
+          Or run them on your own Worker: AVIF, WebP, JPEG, PNG, HEIC and ThumbHash in one deploy.
         </p>
 
         <div className="mt-10 grid gap-6 lg:grid-cols-[1.1fr_1fr]">
@@ -173,9 +187,9 @@ function Images() {
             </div>
             <input className="nb-range mt-4" type="range" min={4} max={7} step={0.01} value={exp} onChange={(e) => setExp(Number(e.target.value))} aria-label="Images per month" />
             <PriceRow label="Cloudflare Images" usd={a} pct={100} color="var(--red)" />
-            <PriceRow label="WasmShake on Workers" usd={b} pct={a > 0 ? (b / a) * 100 : 100} color="var(--mint)" />
+            <PriceRow label="Your own Worker" usd={b} pct={a > 0 ? (b / a) * 100 : 100} color="var(--mint)" />
             <p className="mono mt-6 text-xs leading-relaxed">
-              Cloudflare's published prices. Workers Paid plan ($5/mo) with ~43 ms CPU per 12 MP photo, from our benchmark.
+              Cloudflare's published prices. Workers Paid plan ($5/mo), ~43 ms CPU per 12 MP photo.
             </p>
           </div>
           <EdgeImage />
@@ -207,46 +221,37 @@ function PriceRow({ label, usd, pct, color }: { label: string; usd: number; pct:
   );
 }
 
-const PHOTOS = ["04-shiba-vending", "10-cat-boba-bar", "07-taro-vinyl"];
+// Hashes are stored with the photo (like a DB column), so the blur is in the HTML before any request.
+const PHOTOS = [
+  { name: "Sunset", src: "https://images.unsplash.com/photo-1475924156734-496f6cac6ec1?w=1600&q=85&fm=jpg", hash: "5AYOHYRjeHefd4eHeIeHiISANwda" },
+  { name: "Lake", src: "https://images.unsplash.com/photo-1493246507139-91e8fad9978e?w=1600&q=85&fm=jpg", hash: "GAgKHYoTeHZvZ3dud3d6iJJ/JPhn" },
+  { name: "Tokyo", src: "https://images.unsplash.com/photo-1513407030348-c983a97b98d8?w=1600&q=85&fm=jpg", hash: "3aYNFYh3eHiPiIiGiDeIdnhwlQd3" },
+];
+const edgeUrl = (src: string) => `${EDGE}/image/${src.replace(/%/g, "%25").replace(/\?/g, "%3F")}?width=640&quality=80`;
 
 function EdgeImage() {
-  const [photo, setPhoto] = useState(PHOTOS[0]);
+  const [i, setI] = useState(0);
   const [opacity, setOpacity] = useState(100);
-  const [res, setRes] = useState<{ url: string; hash: string; kb: number } | null>(null);
-  const src = `${EDGE}/image/${GALLERY}/${photo}.jpg?width=640&format=webp&thumbhash=1`;
-
-  useEffect(() => {
-    let live = true;
-    let url = "";
-    setRes(null);
-    fetch(src).then(async (r) => {
-      const hash = r.headers.get("x-thumbhash") ?? "";
-      const blob = await r.blob();
-      url = URL.createObjectURL(blob);
-      if (live) setRes({ url, hash, kb: blob.size / 1024 });
-    }).catch(() => {});
-    return () => { live = false; if (url) URL.revokeObjectURL(url); };
-  }, [src]);
-
-  const placeholder = useMemo(() => (res?.hash ? thumbHashToDataURL(res.hash) : ""), [res?.hash]);
+  const [loaded, setLoaded] = useState(false);
+  const photo = PHOTOS[i] ?? PHOTOS[0]!;
+  const placeholder = useMemo(() => thumbHashToDataURL(photo.hash), [photo.hash]);
 
   return (
     <div className="nb overflow-hidden">
-      <div className="relative aspect-[4/3] border-b-[3px] border-[var(--ink)] bg-[var(--cream)]">
-        {placeholder && <img src={placeholder} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-        {res && <img src={res.url} alt="Optimized by the WasmShake Worker" className="absolute inset-0 h-full w-full object-cover" style={{ opacity: opacity / 100 }} />}
-        <span className="nb-sm mono absolute left-3 top-3 bg-[var(--paper)] px-2 py-1 text-xs font-bold">
-          {res ? `live from the Worker · ${res.kb.toFixed(0)} KB WebP` : "loading…"}
-        </span>
+      <div className="relative aspect-[3/2] border-b-[3px] border-[var(--ink)]">
+        <img src={placeholder} alt="" className="absolute inset-0 h-full w-full object-cover" />
+        <img key={photo.src} src={edgeUrl(photo.src)} alt={`${photo.name}, optimized by your Worker`} loading="lazy" decoding="async"
+          onLoad={() => setLoaded(true)} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? opacity / 100 : 0 }} />
+        <span className="nb-sm mono absolute left-3 top-3 bg-[var(--paper)] px-2 py-1 text-xs font-bold">blur from a 25-byte hash · photo from the Worker</span>
       </div>
       <div className="p-5">
         <div className="flex items-center justify-between text-sm font-bold">
-          <span>ThumbHash</span><span>Image</span>
+          <span>ThumbHash</span><span>Photo</span>
         </div>
-        <input className="nb-range mt-2" type="range" min={0} max={100} value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} aria-label="Blend ThumbHash and image" />
+        <input className="nb-range mt-2" type="range" min={0} max={100} value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} aria-label="Blend between ThumbHash and photo" />
         <div className="mt-4 flex gap-2">
-          {PHOTOS.map((p, i) => (
-            <button key={p} className="chip" aria-pressed={photo === p} onClick={() => setPhoto(p)}>Photo {i + 1}</button>
+          {PHOTOS.map((p, k) => (
+            <button key={p.name} className="chip" aria-pressed={i === k} onClick={() => { setI(k); setLoaded(false); }}>{p.name}</button>
           ))}
         </div>
       </div>
@@ -258,7 +263,7 @@ const EXTRAS = [
   { t: "Exact TypeScript types", d: "Shook out an export? Calling it is now a compile error, not a runtime crash.", bg: "var(--yellow)" },
   { t: "Runs on Workers & Rivet", d: "Packages like PGlite break on Cloudflare and Rivet because they compile Wasm at runtime. We precompile it, no fork needed.", bg: "var(--pink)" },
   { t: "WebGPU lifting", d: "Hot SIMD loops become WebGPU compute shaders, with Wasm and JS fallbacks.", bg: "var(--mint)" },
-  { t: "0 ms blur-up", d: "Every image ships a ThumbHash, so the page paints before the photo lands.", bg: "var(--paper)" },
+  { t: "ThumbHash blur-up", d: "Store a 25-byte hash with each image and the blur paints before the photo even loads.", bg: "var(--paper)" },
 ];
 
 function Extras() {
@@ -277,19 +282,48 @@ function Extras() {
   );
 }
 
+export const FAQ = [
+  { q: "What is wasmshake?", a: "A tree-shaker for compiled WebAssembly. It removes the functions and data your app never uses from any .wasm file, without the source code and without recompiling." },
+  { q: "How much smaller do binaries get?", a: "It depends on the package. DuckDB-wasm goes from 34.3 MB to 2.2 MB, @biomejs/wasm-web from 63.5 MB to 1.3 MB, and @ffmpeg/core from 30.6 MB to 997 KB." },
+  { q: "Will my app behave differently?", a: "No. Every result on this page is checked to produce the same outputs as the original package." },
+  { q: "Does it work on Cloudflare Workers and Rivet?", a: "Yes. Packages like PGlite normally fail there because they compile WebAssembly at runtime. wasmshake precompiles them, so they run without a fork." },
+  { q: "How is the image optimization cheaper than Cloudflare Images?", a: "Cloudflare Images charges $0.50 per 1,000 transformations. wasmshake runs the same pipeline (AVIF, WebP, JPEG, PNG, HEIC, ThumbHash) on your own Worker, which at a million images a month costs about $5 on the Workers Paid plan." },
+  { q: "Which frameworks are supported?", a: "TanStack Start via @wasmshake/image-transform-tanstack, Effect UI via @wasmshake/image-transform-effect, and anything else through a plain image URL." },
+  { q: "Is it open source?", a: "Yes. It's MIT licensed, self-hosted, and written in Odin with zero dependencies." },
+] as const;
+
+function Faq() {
+  return (
+    <section id="faq" className="mx-auto max-w-[1180px] px-5 pb-20">
+      <h2 className="display text-[44px] sm:text-[64px]">Questions.</h2>
+      <div className="mt-8">
+        {FAQ.map((f) => (
+          <details key={f.q} className="faq">
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function Footer() {
   return (
     <footer className="border-t-[3px] border-[var(--ink)] bg-[var(--yellow)]">
       <div className="mx-auto flex max-w-[1180px] flex-wrap items-center justify-between gap-6 px-5 py-12">
         <div className="flex items-center gap-4">
-          <img src="/mascot.svg" alt="" className="h-20 w-20" />
+          <img src="/mascot.svg" alt="" width="80" height="95" loading="lazy" className="h-20 w-20" />
           <div>
             <div className="display text-[40px]">wasmshake</div>
-            <div className="font-bold">MIT licensed. Pure Odin, zero dependencies.</div>
+            <div className="font-bold">Self-hosted · MIT · written in Odin</div>
           </div>
         </div>
         <a href={GITHUB} className="nb-btn" style={{ background: "var(--paper)" }}>Get started on GitHub ↗</a>
       </div>
+      <p className="border-t-[3px] border-[var(--ink)] px-5 py-5 text-center font-bold">
+        made with ☕ by <a href="https://www.sudokw.com" className="underline decoration-[3px] underline-offset-4">@sudo_kw</a>
+      </p>
     </footer>
   );
 }

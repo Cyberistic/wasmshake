@@ -5,7 +5,8 @@ import * as Effect from "effect/Effect";
 export class MasonryDemo extends Cloudflare.Website.Vite<MasonryDemo>()("MasonryDemo", {
   name: "wasmshake-masonry-demo",
   rootDir: ".",
-  workersDev: true,
+  domain: "wasmshake-tanstack.sudokw.com",
+  workersDev: { enabled: false, previewsEnabled: false },
 }) {}
 
 export default Alchemy.Stack(

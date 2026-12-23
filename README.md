@@ -10,7 +10,7 @@ A zero-dependency WebAssembly tree-shaker in pure [Odin](https://odin-lang.org/)
 
 > **Check [`guide.md`](guide.md) for usage.** · `npm i -D wasmshake`
 
-**Live:** [wasmshake.sudokw.com](https://wasmshake.sudokw.com) · [TanStack Start demo](https://wasmshake-masonry-demo.cyb3ristic.workers.dev) · [Effect UI demo](https://wasmshake-effect-ui-demo.cyb3ristic.workers.dev)
+**Live:** [wasmshake.sudokw.com](https://wasmshake.sudokw.com) · [TanStack Start demo](https://wasmshake-tanstack.sudokw.com) · [Effect UI demo](https://wasmshake-effect.sudokw.com)
 
 ## Results
 
@@ -27,7 +27,7 @@ Unmodified npm builds, measured in V8, with identical outputs on inputs the prof
 
 ## Image optimization on Cloudflare Workers
 
-Cloudflare Images charges $0.50 per 1,000 transformations. We shook AVIF, WebP, MozJPEG, PNG, HEIC and ThumbHash into one **770.8 KiB** (gz) Worker you host yourself. Drop-in for **TanStack Start** (`@wasmshake/image-transform-tanstack`) and **Effect UI** (`@wasmshake/image-transform-effect`), with 0 ms ThumbHash blur-up and CDN caching.
+Cloudflare Images charges $0.50 per 1,000 transformations. We shook AVIF, WebP, MozJPEG, PNG, HEIC and ThumbHash into one Worker you host yourself. Every codec is proven fail-stop with `wasmshake verify-shake`: an image the profile never covered makes it trap, and the Worker retries with a full codec instead of serving a wrong image. Drop-in for **TanStack Start** (`@wasmshake/image-transform-tanstack`) and **Effect UI** (`@wasmshake/image-transform-effect`), with 0 ms ThumbHash blur-up and CDN caching.
 
 ## Also in the cup
 

@@ -31,10 +31,13 @@ Usage:
   wasmshake fuse           <a.wasm> <b.wasm> [<c.wasm>...] [--prefixes=a_,b_,...] -o <fused.wasm> [--dts-out=<out.d.ts>] [--no-opt] [--strip-custom] [--quiet] [--report-json]
   wasmshake shake          <in.wasm> -o <out.wasm> [options]
   wasmshake check          <in.wasm>
+  wasmshake verify-shake   <orig.wasm> <shaken.wasm> [--host-table-calls]   (prove the shaken binary is fail-stop: same result or trap)
 
 Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
   --from-js=<entry.js>      Statically extract required Wasm exports from a JS/TS file
+  --static-only             Only remove code no input can reach: --profile, --gc-data-profile, --prune-cold-blocks,
+                            --split-* and --keep-funcs become hard errors
   --profile=<trace.json>    Profile-guided tree-shaking from an execution trace (from 'wasmshake instrument')
   --on-cold=trap|split      Cold-function policy for --profile (default: trap; split emits primary + secondary/chunks)
   --split-out=<sec.wasm>    Output path for 2-way lazy-loaded secondary module when --on-cold=split
@@ -209,6 +212,44 @@ cmd_check :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_verify_shake :: proc(args: []string) -> int {
+	paths: [dynamic]string
+	defer delete(paths)
+	host_table_calls := false
+	for arg in args {
+		if arg == "--host-table-calls" { host_table_calls = true } else { append(&paths, arg) }
+	}
+	if len(paths) != 2 {
+		fmt.eprintln("error: verify-shake requires <orig.wasm> <shaken.wasm> [--host-table-calls]")
+		return 2
+	}
+	mods: [2]wasm.Module
+	for path, i in paths {
+		data, rerr := os.read_entire_file(path, context.allocator)
+		if rerr != nil {
+			fmt.eprintf("error: failed to read %s: %v\n", path, rerr)
+			return 2
+		}
+		m, perr := wasm.parse_module(data)
+		if perr != .None {
+			fmt.eprintf("error: failed to parse %s: %v\n", path, perr)
+			return 2
+		}
+		mods[i] = m
+	}
+	defer for &m in mods { wasm.module_destroy(&m) }
+
+	rep, reason := wasm.verify_shake(&mods[0], &mods[1], host_table_calls)
+	if reason != "" {
+		fmt.printf("FAIL %s: %s\n", paths[1], reason)
+		delete(reason)
+		return 1
+	}
+	fmt.printf("OK %s is fail-stop w.r.t. %s: %d kept, %d trap stubs, %d imports, %d globals, %d table slots (%d emptied), %d B memory image identical\n",
+		paths[1], paths[0], rep.kept_funcs, rep.stub_funcs, rep.imported_funcs, rep.globals, rep.table_slots, rep.emptied_slots, rep.memory_bytes)
+	return 0
+}
+
 cmd_instrument :: proc(args: []string) -> int {
 	if len(args) < 1 {
 		fmt.eprintln("error: instrument requires <in.wasm> -o <inst.wasm>")
@@ -252,7 +293,7 @@ cmd_instrument :: proc(args: []string) -> int {
 		} else if arg == "--trace-blocks" {
 			inst_opts.trace_blocks = true
 		} else if strings.has_prefix(arg, "--min-block-func=") {
-			if n, ok := strconv.parse_int(arg[len("--min-block-func="):]); ok && n >= 0 {
+			if n, ok := strconv.parse_int(arg[len("--min-block-func="):]); ok && n > 0 {
 				inst_opts.min_block_func = n
 			} else {
 				fmt.eprintf("error: invalid --min-block-func value: %s\n", arg)
@@ -352,6 +393,7 @@ cmd_shake :: proc(args: []string) -> int {
 	profile_path := ""
 	split_out_path := ""
 	split_dir := ""
+	static_only := false
 	dts_out_path := ""
 	attest_out_path := ""
 	leadin_receipt_path := ""
@@ -420,6 +462,8 @@ cmd_shake :: proc(args: []string) -> int {
 			}
 		} else if strings.has_prefix(arg, "--dts-out=") {
 			dts_out_path = arg[len("--dts-out="):]
+		} else if arg == "--static-only" {
+			static_only = true
 		} else if arg == "--gc-data-profile" {
 			opts.gc_data_profile = true
 		} else if arg == "--prune-cold-blocks" {
@@ -504,6 +548,19 @@ cmd_shake :: proc(args: []string) -> int {
 	if in_path == "" || out_path == "" {
 		fmt.eprintln("error: shake requires <in.wasm> and -o <out.wasm>")
 		return 2
+	}
+	// --static-only: remove only code no input can reach. Anything profile-guided is a hard error.
+	if static_only {
+		bad := ""
+		if profile_path != "" { bad = "--profile" }
+		else if opts.gc_data_profile { bad = "--gc-data-profile" }
+		else if opts.prune_cold_blocks { bad = "--prune-cold-blocks" }
+		else if split_out_path != "" || split_dir != "" { bad = "--split-out/--split-dir" }
+		else if len(keep_funcs_list) > 0 { bad = "--keep-funcs" }
+		if bad != "" {
+			fmt.eprintf("error: --static-only forbids %s (profile-guided removal)\n", bad)
+			return 2
+		}
 	}
 
 	t0 := time.now()
@@ -2422,6 +2479,8 @@ main :: proc() {
 		code = cmd_shake(rest)
 	case "check":
 		code = cmd_check(rest)
+	case "verify-shake":
+		code = cmd_verify_shake(rest)
 	case "-h", "--help", "help":
 		print_usage()
 		code = 0

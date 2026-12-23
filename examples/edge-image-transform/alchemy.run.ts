@@ -7,11 +7,12 @@ export const EdgeImageWorker = Cloudflare.Worker("EdgeImageWorker", {
   main: "./dist/worker.mjs",
   bundle: false,
   rules: [{ type: "CompiledWasm", globs: ["**/*.wasm"] }],
-  workersDev: true,
+  domain: "wasmshake-img.sudokw.com",
+  workersDev: { enabled: false, previewsEnabled: false },
   compatibility: { date: "2026-01-01", flags: [] },
   env: {
     ALLOWED_REMOTE_DOMAINS:
-      "images.unsplash.com,upload.wikimedia.org,raw.githubusercontent.com,picsum.photos,fastly.picsum.photos,cdn.example.com,wasmshake-masonry-demo.cyb3ristic.workers.dev,wasmshake.sudokw.com,wasmshake-site.cyb3ristic.workers.dev",
+      "images.unsplash.com,upload.wikimedia.org,raw.githubusercontent.com,picsum.photos,fastly.picsum.photos,cdn.example.com,wasmshake-tanstack.sudokw.com,wasmshake-effect.sudokw.com,wasmshake.sudokw.com",
   },
 });
 

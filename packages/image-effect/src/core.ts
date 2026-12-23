@@ -5,7 +5,7 @@ export type ImageLayout = "constrained" | "fixed" | "fullWidth";
 export type ImageFit = "cover" | "contain" | "scale-down";
 export type ImageFormat = "auto" | "avif" | "webp" | "png" | "jpeg";
 
-export const DEFAULT_CDN_URL = "https://wasmshake-edge-image-transform.cyb3ristic.workers.dev";
+export const DEFAULT_CDN_URL = "https://wasmshake-img.sudokw.com";
 export const DEFAULT_BREAKPOINTS: readonly number[] = [320, 480, 640, 750, 828, 960, 1080, 1280, 1600, 1920];
 
 // --- Effect Schemas (compatible with @effect/ui / ui.effect.website Model & Schema contracts) ---
@@ -84,7 +84,7 @@ export function buildEdgeImageUrl(remoteSrc: string, opts: ImageUrlOptions = {})
   if (opts.format !== undefined && opts.format !== "auto") params.set("format", opts.format);
   if (opts.thumbhash) params.set("thumbhash", "1");
   if (opts.meta) params.set("meta", "1");
-  return `${base}/image/${remoteSrc}?${params.toString()}`;
+  return `${base}/image/${encodeRemoteSrc(remoteSrc)}?${params.toString()}`;
 }
 
 export function buildEdgeMetaUrl(
@@ -473,4 +473,9 @@ export function createEffectUiImageSpec(input: EffectImageInput) {
     viewDescriptor: (model: ImageModel, cdnUrl = DEFAULT_CDN_URL) =>
       buildImageViewDescriptor(input, model, cdnUrl),
   } as const;
+}
+
+/** The remote URL rides in the path, so its own `?`/`#`/`%` must be escaped (the worker decodeURIComponent()s it). */
+function encodeRemoteSrc(src: string): string {
+  return src.replace(/%/g, "%25").replace(/\?/g, "%3F").replace(/#/g, "%23");
 }
