@@ -440,7 +440,10 @@ pub extern "C" fn jpeg_encode(rgba_ptr: *const u8, width: u32, height: u32, qual
     let mut out = Vec::with_capacity(w * h / 4 + 4096);
     let mut enc = JpegEncoder::new(&mut out, q);
     enc.set_sampling_factor(SamplingFactor::R_4_2_0);
-    enc.set_optimized_huffman_tables(true);
+    // Keep standard single-scan interleaved baseline (`Ns=3`): `set_optimized_huffman_tables(true)`
+    // emits 3 non-interleaved planar SOS scans (`Ns=1`), which breaks streaming scanline decode
+    // and forces `jpeg_fast.wasm` to fall back to full-frame `mozjpeg_dec.wasm`.
+    enc.set_optimized_huffman_tables(false);
     if enc.encode(rgba, width as u16, height as u16, JpegColorType::Rgba).is_err() {
         return 0;
     }
