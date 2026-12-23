@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
 const [url, out, top = "300"] = process.argv.slice(2);
-const W = 1600, H = 1000, dir = `frames_${Date.now()}`;
+const W = 1600, H = Number(process.env.H ?? 1000), dir = `frames_${Date.now()}`;
 mkdirSync(dir);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,7 +31,7 @@ await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
 // frame: toolbar slider at the top, grid filling the rest (re-applied after hydration)
 const frame = (pad) => page.evaluate((pad) => { const s = document.querySelector('[data-testid="opacity-slider"]'); if (s) window.scrollTo(0, window.scrollY + s.getBoundingClientRect().top - pad); }, pad);
 await page.waitForSelector('[data-testid="opacity-slider"]', { timeout: 30000 });
-await frame(Number(top)); await sleep(500); await frame(Number(top));
+if (!process.env.NOSCROLL) { await frame(Number(top)); await sleep(500); await frame(Number(top)); }
 // let the images arrive over the blur
 await page.waitForFunction(() => [...document.images].filter((i) => i.complete && i.naturalWidth > 0).length >= 11, null, { timeout: 20000 }).catch(() => {});
 await sleep(1500);
@@ -50,8 +50,10 @@ if (box) {
 }
 await sleep(600);
 // slow scroll through the grid
+if (!process.env.NOSCROLL) {
 const from = await page.evaluate(() => window.scrollY);
 for (let k = 1; k <= 60; k++) { await page.evaluate((y) => window.scrollTo(0, y), from + k * 12); await sleep(33); }
+}
 await sleep(800);
 await cdp.send("Page.stopScreencast");
 await browser.close();

@@ -35,3 +35,5 @@ video-hook/out/
 **/.alchemy/
 *.tgz
 .DS_Store
+video-*/.hyperframes/
+video-*/.media/

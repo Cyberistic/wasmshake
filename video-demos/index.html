@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>wasmshake: image optimization demo</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #fff6e5; }
+      #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background-color: #fff6e5;
+        background-image: radial-gradient(rgba(17, 17, 17, 0.13) 2.4px, transparent 2.4px); background-size: 38px 38px; }
+      .scene { position: absolute; inset: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="25.4" data-width="1920" data-height="1080">
+      <div id="s1" class="scene" data-composition-id="s1" data-composition-src="compositions/s1_hook.html" data-start="0" data-duration="4.0" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s2" class="scene" data-composition-id="s2" data-composition-src="compositions/s2_tanstack.html" data-start="4.0" data-duration="9" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s3" class="scene" data-composition-id="s3" data-composition-src="compositions/s3_effect.html" data-start="13.0" data-duration="9" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+      <div id="s4" class="scene" data-composition-id="s4" data-composition-src="compositions/s4_end.html" data-start="22.0" data-duration="3.4" data-track-index="1" data-track-kind="graphics" data-width="1920" data-height="1080"></div>
+
+      <audio id="bgm" class="clip" src="assets/audio/demo_bgm_norm.wav" data-start="0" data-duration="25.4" data-volume="0.6" data-fade-out="1.5" data-track-index="4"></audio>
+      <audio id="sfx-a" class="clip" src="assets/audio/sfx_pop.mp3" data-start="0.15" data-duration="0.6" data-volume="0.5" data-track-index="5"></audio>
+      <audio id="sfx-b" class="clip" src="assets/audio/sfx_stamp.mp3" data-start="1.42" data-duration="0.8" data-volume="0.8" data-track-index="6"></audio>
+      <audio id="sfx-w1" class="clip" src="assets/audio/sfx_whoosh.mp3" data-start="4.00" data-duration="0.68" data-volume="0.55" data-track-index="5"></audio>
+      <audio id="sfx-t1" class="clip" src="assets/audio/sfx_stamp.mp3" data-start="4.58" data-duration="0.8" data-volume="0.7" data-track-index="6"></audio>
+      <audio id="sfx-w2" class="clip" src="assets/audio/sfx_whoosh.mp3" data-start="13.00" data-duration="0.68" data-volume="0.55" data-track-index="5"></audio>
+      <audio id="sfx-t2" class="clip" src="assets/audio/sfx_stamp.mp3" data-start="13.58" data-duration="0.8" data-volume="0.7" data-track-index="6"></audio>
+      <audio id="sfx-end" class="clip" src="assets/audio/sfx_boing.mp3" data-start="22.05" data-duration="0.8" data-volume="0.6" data-track-index="5"></audio>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

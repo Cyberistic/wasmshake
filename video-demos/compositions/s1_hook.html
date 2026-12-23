@@ -1,0 +1,21 @@
+<template>
+  <style>
+    @font-face { font-family: "Bricolage"; src: url("assets/fonts/BricolageGrotesque.ttf"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Bricolage", sans-serif; color: #111; }
+    .line { position: absolute; left: 0; right: 0; display: flex; justify-content: center; }
+    .stk { padding: 22px 44px 30px; border: 7px solid #111; border-radius: 32px; box-shadow: 14px 14px 0 #111; font-weight: 800; font-size: 96px; letter-spacing: -0.03em; line-height: 1; font-variation-settings: "opsz" 96, "wdth" 85; opacity: 0; text-align: center; }
+    .price { background: #ffd23f; padding: 0 14px; border-radius: 16px; }
+  </style>
+  <div id="root" data-composition-id="s1" data-width="1920" data-height="1080">
+    <div class="line" style="top: 250px"><div id="a" class="stk" style="background:#fffdf8">Cloudflare charges <span class="price">$0.50</span><br />per 1,000 image optimizations.</div></div>
+    <div class="line" style="top: 650px"><div id="b" class="stk" style="background:#b79cff; font-size: 80px">So we put the whole pipeline in a Worker.</div></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#a", { opacity: 0, y: 60, rotation: -6 }, { opacity: 1, y: 0, rotation: -1.5, duration: 0.35, ease: "back.out(1.8)" }, 0.1);
+    tl.fromTo("#b", { opacity: 0, scale: 2, rotation: 8 }, { opacity: 1, scale: 1, rotation: 1.5, duration: 0.22, ease: "power4.in" }, 1.25);
+    tl.to({}, { duration: 0.01 }, 3.99);
+    window.__timelines = window.__timelines || {};
+    window.__timelines["s1"] = tl;
+  </script>
+</template>

@@ -1,0 +1,10 @@
+import subsetFont from "subset-font";
+import { readFileSync, writeFileSync } from "node:fs";
+const [src, out, pin] = process.argv.slice(2);
+const ascii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join("");
+const text = ascii + "↗↓→←↔−×·…“”‘’—–☕✓✗€£¢°%";
+const opts = { targetFormat: "woff2" };
+if (pin) opts.variationAxes = JSON.parse(pin);
+const buf = await subsetFont(readFileSync(src), text, opts);
+writeFileSync(out, buf);
+console.log(out, (buf.length / 1024).toFixed(1), "KB");

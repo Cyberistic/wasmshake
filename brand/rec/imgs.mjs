@@ -1,0 +1,12 @@
+import { chromium } from "playwright-core";
+const b = await chromium.launch({ executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
+const p = await b.newPage({ viewport: { width: 1496, height: 900 } });
+const log = [];
+p.on("response", async (r) => { if (r.url().includes("/image/")) log.push(`${r.status()} ${r.headers()["x-cache"] ?? "-"} ${r.url().replace(/^.*photo-/, "").slice(0, 60)}`); });
+p.on("requestfailed", (r) => { if (r.url().includes("/image/")) log.push(`FAILED ${r.failure()?.errorText} ${r.url().replace(/^.*photo-/, "").slice(0, 60)}`); });
+const t0 = Date.now();
+await p.goto(process.argv[2], { waitUntil: "domcontentloaded" });
+await p.waitForTimeout(12000);
+const st = await p.evaluate(() => [...document.images].map((i) => `${i.complete && i.naturalWidth > 0 ? "OK " : "-- "}${i.loading || ""} ${(i.currentSrc || i.src).replace(/^.*photo-/, "").slice(0, 50)}`));
+console.log(st.join("\n")); console.log("--- responses after 12s:", log.length); console.log(log.join("\n"));
+await b.close();

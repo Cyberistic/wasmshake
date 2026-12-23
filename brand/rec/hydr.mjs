@@ -1,0 +1,12 @@
+import { chromium } from "playwright-core";
+const b = await chromium.launch({ executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", headless: true });
+const p = await b.newPage({ viewport: { width: 390, height: 844 } });
+const msgs = [];
+p.on("console", (m) => { if (["error", "warning"].includes(m.type())) msgs.push(`${m.type()}: ${m.text().slice(0, 200)}`); });
+p.on("pageerror", (e) => msgs.push("pageerror: " + e.message.slice(0, 200)));
+await p.goto(process.argv[2], { waitUntil: "networkidle" });
+await p.waitForTimeout(1500);
+const sw = await p.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+console.log("scrollWidth/innerWidth", sw.join("/"));
+console.log(msgs.length ? msgs.join("\n") : "no console errors/warnings");
+await b.close();
