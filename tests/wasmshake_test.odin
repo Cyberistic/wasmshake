@@ -3162,4 +3162,59 @@ test_guarded_data_pruning_all_opcodes_and_verify_guard :: proc(t: ^testing.T) {
 	_, bad_r3 := wasm.verify_shake(&m, &ms_badmem)
 	defer delete(bad_r3)
 	testing.expect(t, bad_r3 != "", "verify_guard must reject memory diff in unpruned block")
+
+	// 5. The scalar load uses the inline range filter; shrinking its span by one MUST be rejected
+	//    (it would skip the guard for the last overlapping address).
+	ms_badspan, _ := wasm.parse_module(shaken)
+	defer wasm.module_destroy(&ms_badspan)
+	c, span, fok := wasm.guard_filter_consts(wasm.Guard_Filter{enabled = true, dmin = spec.dmin, dmax = spec.dmax}, 4, 4)
+	testing.expect(t, fok, "filter constants for the scalar site")
+	body := ms_badspan.codes[0]
+	mut_body := make([]u8, len(body))
+	defer delete(mut_body)
+	copy(mut_body, body)
+	patched := false
+	for i in 0 ..< len(mut_body) - 3 {
+		// i32.sub; i32.const span (2-byte sleb for 256 <= span < 8192); i32.lt_u
+		if mut_body[i] == 0x6B && mut_body[i + 1] == 0x41 && mut_body[i + 4] == 0x49 && u32(mut_body[i + 2] & 0x7F) | u32(mut_body[i + 3]) << 7 == span {
+			mut_body[i + 2] -= 1
+			patched = true
+			break
+		}
+	}
+	testing.expect(t, patched, "found the scalar site's filter span")
+	ms_badspan.codes[0] = mut_body
+	_, bad_r4 := wasm.verify_shake(&m, &ms_badspan)
+	defer delete(bad_r4)
+	testing.expect(t, bad_r4 != "", "verify_guard must reject a filter span that skips overlapping reads")
+	_ = c
+}
+
+@(test)
+test_guard_filter_never_skips_an_overlapping_read :: proc(t: ^testing.T) {
+	// Exhaustive over small regions/bases: every read that overlaps [dmin, dmax) must reach the guard.
+	for dmin in ([]u64{0, 1, 3, 64, 256, 1000}) {
+		for size in ([]u64{1, 7, 256}) {
+			dmax := dmin + size
+			for off in ([]u32{0, 1, 4, 300, 0xFFFF_FFF0}) {
+				for width in ([]u32{1, 2, 4, 8, 16}) {
+					c, span, ok := wasm.guard_filter_consts(wasm.Guard_Filter{enabled = true, dmin = dmin, dmax = dmax}, off, width)
+					testing.expect(t, ok)
+					for base in u32(0) ..< 1400 {
+						ea := u64(base) + u64(off)
+						overlaps := ea < dmax && ea + u64(width) > dmin
+						reaches := (base - c) < span // i32 wrapping, exactly as emitted
+						if overlaps && !reaches {
+							testing.expectf(t, false, "skipped overlap: dmin=%d dmax=%d off=%d width=%d base=%d", dmin, dmax, off, width, base)
+							return
+						}
+					}
+				}
+			}
+		}
+	}
+	// Regions that don't fit 32 bits, and zero widths, get no filter (plain guard call instead).
+	_, _, ok1 := wasm.guard_filter_consts(wasm.Guard_Filter{enabled = true, dmin = 0, dmax = (1 << 32) + 1}, 0, 4)
+	_, _, ok2 := wasm.guard_filter_consts(wasm.Guard_Filter{enabled = true, dmin = 0, dmax = 64}, 0, 0)
+	testing.expect(t, !ok1 && !ok2)
 }

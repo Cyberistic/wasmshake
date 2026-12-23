@@ -444,6 +444,29 @@ consume_call_guard :: proc(rb: ^Reader, spec: ^Data_Guard_Spec, off, width: u32)
 	return true
 }
 
+// Expect the inline-filtered guard (see `Guard_Filter`): `local.tee $t; i32.const c; i32.sub;
+// i32.const span; i32.lt_u; if; local.get $t; <canonical call guard>; drop; end; local.get $t`,
+// with c and span recomputed here from the verified spec, and $t a fresh i32 scratch local.
+@(private = "file")
+consume_filtered_guard :: proc(rb: ^Reader, spec: ^Data_Guard_Spec, off, width: u32, np: int, tb: []string, lrev: []u32, scratch: []bool) -> bool {
+	c, span, ok := guard_filter_consts(Guard_Filter{enabled = true, dmin = spec.dmin, dmax = spec.dmax}, off, width)
+	if !ok { return false }
+	i0, o0, e0 := vg_next_inst(rb)
+	t, okt := read_local_op(i0, o0, 0x22)
+	if e0 != .None || !okt || !claim_scratch_local(t, "\x7F", np, tb, lrev, scratch) { return false }
+	i1, o1, e1 := vg_next_inst(rb); if e1 != .None || !match_i32_const(i1, o1, c) { return false }
+	i2, o2, e2 := vg_next_inst(rb); if e2 != .None || o2 != 0x6B || len(i2) != 1 { return false }
+	i3, o3, e3 := vg_next_inst(rb); if e3 != .None || !match_i32_const(i3, o3, span) { return false }
+	i4, o4, e4 := vg_next_inst(rb); if e4 != .None || o4 != 0x49 || len(i4) != 1 { return false }
+	i5, o5, e5 := vg_next_inst(rb); if e5 != .None || o5 != 0x04 || len(i5) != 2 || i5[1] != 0x40 { return false }
+	i6, o6, e6 := vg_next_inst(rb); t6, ok6 := read_local_op(i6, o6, 0x20); if e6 != .None || !ok6 || t6 != t { return false }
+	if !consume_call_guard(rb, spec, off, width) { return false }
+	i7, o7, e7 := vg_next_inst(rb); if e7 != .None || o7 != 0x1A || len(i7) != 1 { return false }
+	i8, o8, e8 := vg_next_inst(rb); if e8 != .None || o8 != 0x0B || len(i8) != 1 { return false }
+	i9, o9, e9 := vg_next_inst(rb); t9, ok9 := read_local_op(i9, o9, 0x20); if e9 != .None || !ok9 || t9 != t { return false }
+	return true
+}
+
 // Verify a single shaken body `body_b` against original `body_a` under data guard `spec`.
 // Every memory-0 load, SIMD load, atomic read/RMW/wait, and memory.copy(src_mem==0) in `body_a`
 // must be immediately preceded in `body_b` by the exact canonical guard sequence calling
@@ -503,7 +526,10 @@ verify_guarded_body :: proc(
 			case .None:
 			case .Simple:
 				if !consume_call_guard(&rb, spec, info.offset, info.width) {
-					return guard_sites, fmt.tprintf("unguarded or malformed load guard before opcode 0x%02x (off=%d w=%d)", opa, info.offset, info.width)
+					rb.pos = pb
+					if !consume_filtered_guard(&rb, spec, info.offset, info.width, np, tb[:], lrev, scratch) {
+						return guard_sites, fmt.tprintf("unguarded or malformed load guard before opcode 0x%02x (off=%d w=%d)", opa, info.offset, info.width)
+					}
 				}
 			case .V128_Lane, .Rmw_I32, .Rmw_I64:
 				vt := "\x7B" if info.kind == .V128_Lane else ("\x7F" if info.kind == .Rmw_I32 else "\x7E")

@@ -381,6 +381,24 @@ emit_guard_load_fn :: proc(
 	return b[:]
 }
 
+// Inline range filter for plain loads: call the exact guard only when the read can overlap the
+// guarded region. A read [ea, ea + width) overlaps [dmin, dmax) iff lo <= ea < dmax, with
+// lo = max(0, dmin - width + 1). Then ea < dmax <= 2^32, so `base - (lo - off)` (i32, wrapping)
+// equals ea - lo exactly and is < span = dmax - lo: every overlapping read reaches the guard.
+// Non-overlapping reads may also reach it (harmless: the guard is exact). Only for a static
+// region (no base global) that fits in 32 bits.
+Guard_Filter :: struct {
+	enabled: bool,
+	dmin:    u64,
+	dmax:    u64,
+}
+
+guard_filter_consts :: proc(f: Guard_Filter, off, width: u32) -> (c: u32, span: u32, ok: bool) {
+	if !f.enabled || width == 0 || f.dmax > 1 << 32 || f.dmin >= f.dmax { return 0, 0, false }
+	lo: u64 = f.dmin - u64(width) + 1 if f.dmin >= u64(width) - 1 else 0
+	return u32((lo - u64(off)) & 0xFFFF_FFFF), u32(f.dmax - lo), true
+}
+
 // Rewrite a single function body to insert `call $fn_guard_load` immediately before every
 // memory-0 load, SIMD load, atomic read/RMW/wait, and memory.copy (src_mem == 0).
 // Returns (new_body, sites_guarded, err). If sites_guarded == 0, returns a cloned copy (or nil if unchanged).
@@ -388,6 +406,7 @@ insert_data_guards_body :: proc(
 	body:          []u8,
 	n_params:      u32,
 	fn_guard_load: u32,
+	filter:        Guard_Filter = {},
 	allocator := context.allocator,
 ) -> (
 	out:   []u8,
@@ -424,7 +443,8 @@ insert_data_guards_body :: proc(
 		if info.kind == .None { continue }
 		sites += 1
 		switch info.kind {
-		case .None, .Simple:
+		case .None:
+		case .Simple:      if _, _, fok := guard_filter_consts(filter, info.offset, info.width); fok { need_i32 = max(need_i32, 1) }
 		case .V128_Lane:   need_v128 = max(need_v128, 1)
 		case .Rmw_I32:     need_i32 = max(need_i32, 1)
 		case .Rmw_I64:     need_i64 = max(need_i64, 1)
@@ -492,7 +512,23 @@ insert_data_guards_body :: proc(
 			// unchanged
 		case .Simple:
 			// [addr] -> [addr]
-			emit_call_guard(&buf, info.offset, info.width, fn_guard_load)
+			if c, span, fok := guard_filter_consts(filter, info.offset, info.width); fok {
+				// local.tee $t; i32.const c; i32.sub; i32.const span; i32.lt_u;
+				// if; local.get $t; <call guard>; drop; end; local.get $t
+				write_byte(&buf, 0x22); write_uleb32(&buf, l_i32_0)
+				write_byte(&buf, 0x41); write_sleb32(&buf, i32(c))
+				write_byte(&buf, 0x6B)
+				write_byte(&buf, 0x41); write_sleb32(&buf, i32(span))
+				write_byte(&buf, 0x49)
+				write_byte(&buf, 0x04); write_byte(&buf, 0x40)
+				write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_0)
+				emit_call_guard(&buf, info.offset, info.width, fn_guard_load)
+				write_byte(&buf, 0x1A)
+				write_byte(&buf, 0x0B)
+				write_byte(&buf, 0x20); write_uleb32(&buf, l_i32_0)
+			} else {
+				emit_call_guard(&buf, info.offset, info.width, fn_guard_load)
+			}
 		case .V128_Lane:
 			// [addr, vec] -> save vec, guard addr, restore vec
 			write_byte(&buf, 0x21); write_uleb32(&buf, l_v128)

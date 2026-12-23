@@ -1689,7 +1689,8 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 				for di, k in kept_def_indices {
 					n_params, perr := func_param_count(m.types[m.func_types[di]])
 					if perr != .None { return nil, report, perr }
-					guarded_body, sites, gerr := insert_data_guards_body(new_codes[k], n_params, fn_guard_load)
+					guarded_body, sites, gerr := insert_data_guards_body(new_codes[k], n_params, fn_guard_load,
+						Guard_Filter{enabled = !dl.has_base_global, dmin = guard_dmin, dmax = guard_dmax})
 					if gerr != .None { return nil, report, gerr }
 					if sites > 0 {
 						report.kept_code_bytes += len(guarded_body) - len(new_codes[k])
