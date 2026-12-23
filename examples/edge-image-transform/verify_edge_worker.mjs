@@ -317,8 +317,9 @@ const precompiledModules = Object.fromEntries(wasmFiles.map((wf) =>
 
 // A photon whose every function is a cold-trap stub (profile with nothing executed): the first
 // call through it hits `unreachable`, exactly like a real input outside the training profile.
-const PHOTON_ORIG = path.join(ROOT, 'corpus/real-world/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm');
-const PHOTON_EXPORTS = 'memory,__wbindgen_malloc,__wbindgen_realloc,__wbindgen_free,__wbindgen_add_to_stack_pointer,__wbg_photonimage_free,photonimage_new,photonimage_new_from_byteslice,photonimage_get_width,photonimage_get_height,photonimage_get_raw_pixels,photonimage_get_bytes,photonimage_get_bytes_jpeg';
+// The tracked full photon (the worker's fallback build), so this runs on a clean checkout.
+const PHOTON_ORIG = path.join(__dirname, 'wasm/photon_full.wasm');
+const PHOTON_EXPORTS = 'memory,__wbindgen_malloc,__wbindgen_realloc,__wbindgen_free,__wbg_photonimage_free,photonimage_new,photonimage_new_from_byteslice,photonimage_get_width,photonimage_get_height,photonimage_get_raw_pixels,photonimage_get_bytes,photonimage_get_bytes_jpeg';
 const emptyProfilePath = path.join(DIST, 'empty_profile.json');
 fs.writeFileSync(emptyProfilePath, JSON.stringify({ executed_funcs: [] }));
 const WS = path.join(ROOT, 'wasmshake');
