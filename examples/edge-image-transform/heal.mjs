@@ -46,17 +46,17 @@ async function cloudflareLogs(hours) {
       parameters: {
         filters: [
           { key: '$metadata.service', operation: 'eq', type: 'string', value: 'wasmshake-edge-image-transform' },
-          { key: '$metadata.message', operation: 'includes', type: 'string', value: 'wasmshake.cold_load' },
+          // The worker logs JSON, which Workers Logs parses into top-level fields.
+          { key: 'event', operation: 'eq', type: 'string', value: 'wasmshake.cold_load' },
         ],
       },
     }),
   });
   const body = await res.json();
   if (!res.ok || body.success === false) throw new Error(`Workers Logs query failed (${res.status}): ${JSON.stringify(body.errors ?? body).slice(0, 400)}`);
-  // Keep it simple and robust to the response shape: every string containing a wasm stack.
-  const lines = [];
-  JSON.stringify(body, (k, v) => { if (typeof v === 'string' && v.includes('wasm-function[')) lines.push(v.replace(/\n/g, ' ')); return v; });
-  return lines.join('\n');
+  const events = body.result?.events?.events ?? [];
+  console.log(`Workers Logs: ${events.length} cold load(s) in the last ${hours}h`);
+  return events.map((e) => `${e.source?.codec ?? ''} ${String(e.source?.stack ?? '').replace(/\n/g, ' ')}`).join('\n');
 }
 
 let logs;
@@ -64,11 +64,13 @@ if (opt('logs')) logs = fs.readFileSync(val('logs'), 'utf8');
 else if (opt('from-cloudflare')) logs = await cloudflareLogs(Number(val('from-cloudflare', '24')));
 else { console.error('usage: npm run heal -- --logs=<file> | --from-cloudflare[=hours] [--rebuild]'); process.exit(2); }
 
+// A logged event names its codec; give each codec only its own stacks (untagged lines go to all).
+const tagOf = (line) => /"codec"\s*:\s*"(\w+)"/.exec(line)?.[1] ?? CODECS.find(([n]) => line.startsWith(`${n} `))?.[0];
 const logFile = path.join(os.tmpdir(), `wasmshake-heal-${process.pid}.log`);
-fs.writeFileSync(logFile, logs);
 fs.mkdirSync(HEAL, { recursive: true });
 let changed = 0;
 for (const [name, orig] of CODECS) {
+  fs.writeFileSync(logFile, logs.split('\n').filter((l) => (tagOf(l) ?? name) === name).join('\n'));
   const healed = path.join(HEAL, `${name}.trace.json`);
   const trace = fs.existsSync(healed) ? healed : path.join(ROOT, 'out/edge-image-build', `${name}.trace.json`);
   const out = execFileSync(BIN, ['heal', path.join(ROOT, orig), path.join(HERE, 'wasm', `${name}.wasm`),
