@@ -9,7 +9,7 @@ package wasm
 //   - Dead branch & dead switch-arm elimination (collapsing constant if/br_if/br_table).
 //   - Bounded transitive specialization of internal direct callees.
 //   - Optional narrowed signature (drops bound params) or --keep-signature (drop-in ABI).
-//   - Followed by post-specialize reachability DCE + --opt + --icf=safe + --trim-data-zeros + --reorder-funcs.
+//   - Followed by post-specialize reachability DCE + --opt + --icf=safe + --trim-data-zeros.
 
 import "core:bytes"
 import "core:math"
@@ -29,7 +29,7 @@ Spec_Target :: struct {
 Specialize_Options :: struct {
 	targets:        []Spec_Target,
 	keep_signature: bool, // if false (default), removes bound params from exported signature
-	run_opt:        bool, // run post-specialize shake + opt + icf=safe + trim-data-zeros + reorder
+	run_opt:        bool, // run post-specialize shake + opt + icf=safe + trim-data-zeros
 	closed_tables:  bool, // treat imported/exported tables as closed during post-specialize shake
 	strip_custom:   bool,
 }
@@ -1814,7 +1814,7 @@ specialize_module :: proc(
 		rep.targets_specialized += 1
 	}
 
-	// Post-specialize shake + optimize + ICF + trim-data-zeros + reorder!
+	// Post-specialize shake + optimize + ICF + trim-data-zeros
 	if opts.run_opt {
 		raw_spec := encode_module(&wm)
 		defer delete(raw_spec)
@@ -1830,7 +1830,6 @@ specialize_module :: proc(
 			keep_memory_export    = true,
 			strip_custom          = opts.strip_custom,
 			opt                   = true,
-			reorder_funcs         = true,
 		}
 		out_bytes, srep, serr := shake_module(&pm, sopts, allocator)
 		if serr != .None { return nil, rep, serr }

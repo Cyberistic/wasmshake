@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.2)
+// `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.3)
 // Supports:
 //   wasmshake auto    --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
 //   wasmshake bisect  --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
@@ -34,7 +34,7 @@ function findNativeBinary() {
 }
 
 function printHelp() {
-  console.log(`wasmshake (v0.10.2) — Autonomous WebAssembly Tree-Shaker CLI
+  console.log(`wasmshake (v0.10.3) — Autonomous WebAssembly Tree-Shaker CLI
 
 Usage:
   wasmshake auto          --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]

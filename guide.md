@@ -92,25 +92,25 @@ make test    # odin test tests -vet
 ./wasmshake instrument ort.preinit.wasm -o ort.preinit.inst.wasm --trace-data --data-block=64 --trace-blocks
 # (run ONLY inference on 2-3 training inputs -> infer_trace.json)
 ./wasmshake shake ort.preinit.wasm -o ort.tiny.wasm \
-  --profile=infer_trace.json --on-cold=trap --gc-data-profile --prune-cold-blocks \
-  --opt --reorder-funcs --icf=safe --trim-data-zeros --strip-custom
+  --profile=infer_trace.json --on-cold=trap --gc-data-profile=guarded --prune-cold-blocks \
+  --opt --icf=safe --trim-data-zeros --strip-custom
 
-# Zero-source binary instrumentation + v0.5.0 Extreme shrinking (functions + 32B/64B .data + cold branches + --opt + --reorder-funcs!)
+# Zero-source binary instrumentation + extreme shrinking (functions + fail-stop 32B .data pruning + cold branches + --opt)
 ./wasmshake instrument magick.wasm -o magick.inst.wasm --trace-data --data-block=32 --trace-blocks
 # (run 2-3 diverse sample inputs against magick.inst.wasm and dump extractTraceFromInstance() -> trace.json)
 ./wasmshake shake magick.wasm -o magick.tiny.wasm \
-  --profile=trace.json --on-cold=trap --gc-data-profile --prune-cold-blocks \
-  --opt --reorder-funcs --icf=safe --trim-data-zeros --strip-custom
+  --profile=trace.json --on-cold=trap --gc-data-profile=guarded --prune-cold-blocks \
+  --opt --icf=safe --trim-data-zeros --strip-custom
 
-# Zero-risk on-demand lazy module splitting + cold .data restoration (primary loads instantly; secondary restores cold code AND cold .data on first cold call!)
+# On-demand lazy module splitting (primary loads instantly; the secondary loads cold code on first use; prove the pair with verify-shake --secondary)
 ./wasmshake shake magick.wasm -o magick.primary.wasm \
   --profile=trace.json --on-cold=split --split-out=magick.secondary.wasm \
-  --gc-data-profile --trim-data-zeros --strip-custom
+  --trim-data-zeros --strip-custom
 
 # Zero-risk multi-chunk lazy splitting (v0.6.0 — primary + feature chunks + manifest.json + strict split .d.ts!)
 ./wasmshake shake magick.wasm --profile=hot.json --on-cold=split \
   --cluster-traces=blur.json,rotate.json --split-dir=dist/magick -o dist/magick/primary.wasm \
-  --dts-out=dist/magick/primary.d.ts --gc-data-profile --trim-data-zeros --strip-custom
+  --dts-out=dist/magick/primary.d.ts --trim-data-zeros --strip-custom
 # Or automatic balanced call-graph community clustering into K chunks:
 ./wasmshake split app.wasm --profile=hot.json --clusters=4 --split-dir=dist/chunks --trim-data-zeros --strip-custom
 
@@ -188,7 +188,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 | `--cf-trampolines[=spec]` | **v0.10.0:** inject pre-compiled Cloudflare Workers callback trampoline pool (`__ws_cb.invoke_<sig>`) at the end of `table 0` (0 slot shift, 0 runtime `WebAssembly.Module()`; **DEFAULT ON** in `wasmshake edge`, opt-out via `--no-cf-trampolines`) |
 | `--keep-funcs=i1,i2,...` | **v0.9.0:** force specific defined function indices hot under `--profile` (emitted by `wasmshake bisect`) |
 | `--attest=<out.json>` | **v0.9.0:** emit deterministic SHA-256 provenance & subset proof manifest (`wasmshake/attest/v1`) verifiable via `wasmshake verify-attest` |
-| `--reorder-funcs` | **v0.5.0:** compression-aware DFS call-graph + 1-byte LEB128 hot-callee function reordering (remaps all code/exports/elems/start/name indices) |
+| `--reorder-funcs` | DFS call-graph + 1-byte LEB128 hot-callee function reordering (remaps all code/exports/elems/start/name indices). Shrinks the raw file, but can **grow** gzip (measured: +0.6% to +11% on some modules, −3.6% on others) because it moves similar functions out of gzip's 32 KB window. Off by default everywhere; `wasmshake auto` builds both and keeps it only if neither gzip nor brotli grows |
 | `--prune-indirect-by-sig` | Signature-filtered `call_indirect` table pruning on closed tables |
 | `--closed-tables` | Treat imported/exported tables as closed (opt-in for Emscripten/`wasm-bindgen`) |
 | `--closed-table=<idx>` | Treat a specific table index as closed (repeatable) |
@@ -229,7 +229,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
    - **Verified Deployable Bundle & Codec Comparison**:
      - **Deployed Modular Edge Stack (`photon` + `webp_enc` + `libheif` + `worker.mjs`)**: `3,654.9 KiB → 838.9 KiB` raw | **`336.6 KiB` gzipped** (**32.9%** of 1,024 KiB Cloudflare Free-Tier cap, **687.4 KiB headroom!**) | **`275.8 KiB` brotli** | Peak Wasm RAM: **`33.75 MiB / 128 MiB`** (3 memories).
      - **Shaken FFmpeg (`@ffmpeg/core` 30.64 MiB → "only the good parts")**: `30.64 MiB → 996.5 KiB` raw (`-96.82%`) | **`9.75 MiB → 443.5 KiB` gzipped** (`-95.56%`, fits under 1 MiB CF Free-Tier cap!) | **`7.94 MiB → 369.6 KiB` brotli** (`-95.46%`) | `22,108 → 1,028` funcs in 273 ms with **100% byte-identical WebP parity**!
-   - **`wasmshake edge <in.wasm> -o <out_dir>`**: chains `preinit` → aggressive `shake` (`--opt --superopt --icf=safe --trim-data-zeros --reorder-funcs`) → `defrag` memory tightening → strict `dts`, statically enforces Cloudflare Workers `< --budget-kb` gzipped & `< 128 MiB` initial RAM caps, and emits `wrangler.toml`, `worker.ts`, `shaken.wasm`, `shaken.d.ts`, `env.d.ts`, and `edge-manifest.json`.
+   - **`wasmshake edge <in.wasm> -o <out_dir>`**: chains `preinit` → aggressive `shake` (`--opt --superopt --icf=safe --trim-data-zeros`) → `defrag` memory tightening → strict `dts`, statically enforces Cloudflare Workers `< --budget-kb` gzipped & `< 128 MiB` initial RAM caps, and emits `wrangler.toml`, `worker.ts`, `shaken.wasm`, `shaken.d.ts`, `env.d.ts`, and `edge-manifest.json`.
 
 2. **Automatic `O(log N)` Binary Bisector (`npx wasmshake bisect`, `packages/wasmshake-plugin/bisect.mjs`)**:
    - Delta-debugging / binary search over pruned cold sets (`--mode=funcs|blocks|data`) against any check script (exit 0 = pass, non-0 = divergence/trap), pinpointing exact minimal culprit IDs in `~ceil(log2 N)` steps (`10` steps on 127 cold funcs; `9` steps on 64 cold `.data` blocks!) and emitting ready-to-use `--keep-funcs=...` + patched `trace.json`.
@@ -251,7 +251,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 **v0.8.0** makes `wasmshake` **zero-config, multi-target adaptive, CI-native, and fuzz-hardened** — all zero-dependency in pure Odin + Node ESM, with 100% live differential parity and strict `tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes`:
 
 1. **Multi-Target Adaptive Tiering (`wasmshake tier`)**:
-   - From a single `.wasm`, emits a complete adaptive bundle directory (`app.wasm` shaken with `--opt --icf=safe --trim-data-zeros --reorder-funcs` + automatic `--defrag-relocs` when relocs are present, `app.csp.mjs` zero-Wasm synchronous pure-JS fallback when MVP-compatible, `app.<gpu_func>.wgsl` WebGPU compute shader when `--gpu-func` is liftable, `manifest.json`, and a tiny `< 2 KB` zero-dep `loader.mjs` + strict `loader.d.ts`).
+   - From a single `.wasm`, emits a complete adaptive bundle directory (`app.wasm` shaken with `--opt --icf=safe --trim-data-zeros` + automatic `--defrag-relocs` when relocs are present, `app.csp.mjs` zero-Wasm synchronous pure-JS fallback when MVP-compatible, `app.<gpu_func>.wgsl` WebGPU compute shader when `--gpu-func` is liftable, `manifest.json`, and a tiny `< 2 KB` zero-dep `loader.mjs` + strict `loader.d.ts`).
    - `load()` automatically detects `navigator.gpu` (`"webgpu"`), `WebAssembly` (`"wasm"`), or strict-CSP / `WebAssembly = undefined` (`"js-csp"`), returning a strictly typed unified handle `{ tier, exports, instance?, gpu? }`.
    - Live-verified across all 3 tiers (`wasm` === `js-csp` === `webgpu`), including real `--emit-relocs` 120-lang highlighter (`971,015 B → 11,754 B` `app.wasm` + `42,658 B` `app.csp.mjs`, 100% identical HTML with `globalThis.WebAssembly = undefined`) and SIMD binaries (clean `cspJs` skip in `manifest.json`).
 
@@ -336,7 +336,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 1. **Wizer-Style Build-Time Pre-Initialization (`expose-globals` + `preinit` + `wasmshake-plugin/preinit`)**: Exports internal mutable scalar globals (`__ws_g_<idx>`) + memory (`__ws_mem`), snapshots post-init globals & sparse non-zero linear memory into compact `WSS1` binary format, raises `memory[0]` min pages if needed, patches mutable global initializers to exact constants, neutralizes `--drop-start` and `--noop=fn[=ret]` one-shot init functions, and reconstructs zero-trimmed active `.data` segments. Following up with inference-only trace + shake eliminates ~17,400 unused ONNX Runtime functions (kernel registration + ONNX protobuf parser + graph optimizer) AND shrinks startup latency by **13–26×**!
 2. **Finer-Grained `.data` Tracing (`--data-block=32` / `64`)**: Upgraded 2-level `64×64` `br_table` bitmask dispatch supports up to `4,096` packed `i64` globals (`262,144` blocks = **16 MiB @ 64 B** or **8 MiB @ 32 B**), shaving an extra `10–55 KB` off multi-MB C++/Rust `.data` sections.
 3. **Pure-Odin Post-Shake Bytecode Optimizer (`--opt`)**: Iterative peephole & CFG cleanup (`nop`, `const/local.get/global.get + drop`, `local.tee + drop`, empty `else`, empty `if`, untargeted void `block`, `if unreachable else B end`), size-guarded Dead-Argument Elimination (DAE) on internal non-address-taken functions, and size-guarded tiny leaf function inlining (`<= 16 B`, 0 locals, no control flow).
-4. **Compression-Aware Function Reordering (`--reorder-funcs`)**: Packs frequently-called functions into 1-byte LEB128 slots (`< 128`) and orders remaining functions by DFS call-graph locality + `(type, size)` clustering, improving both raw and Brotli-11 / Gzip-9 sizes.
+4. **Function Reordering (`--reorder-funcs`, opt-in)**: Packs frequently-called functions into 1-byte LEB128 slots (`< 128`) and orders remaining functions by DFS call-graph locality + `(type, size)` clustering. This shrinks the raw file; the compressed effect depends on the module and can be negative, so measure (or let `auto` decide).
 
 Every row below is verified by `examples/real-world-ts/run_all.mjs` (plus `scripts/verify_v05_preinit_opt.mjs`): `tsc --noEmit` (`0` errors across all 8 `.ts` scripts), `wasmshake check`, `WebAssembly.validate(buf) === true`, AND **100% live output parity on unseen inputs**:
 
@@ -354,6 +354,8 @@ Every row below is verified by `examples/real-world-ts/run_all.mjs` (plus `scrip
 *\*`libheif-js` with Wizer-style C-API preinit (`--noop=R,aa`, verified in `scripts/verify_v05_preinit_opt.mjs`) shrinks even further to **`244.4 KiB` (`-82.82%`) / `77.1 KiB` Brotli-11** with **`13.48 ms → 6.51 ms`** startup and 100% exact RGBA pixel parity!*
 
 **Lazy Split (`--on-cold=split --gc-data-profile`) Cold `.data` Restoration (100% live hot + lazy cold parity):**
+> Not fail-stop: these numbers held on their workloads, but the fuzzer found wrong answers for split + data pruning on inputs the profile missed (see `verify-shake` below), and `verify-shake --secondary` rejects it. Use plain `--on-cold=split` where results must be correct.
+
 - **`@imagemagick/magick-wasm`**: `14.92 MiB → 704.8 KiB` primary (**`-95.39%`** initial payload!), moving **`2.42 MiB`** of cold `.data` to `secondary.wasm` (restored automatically on first lazy `blur` + `rotate` call!)
 - **`onnxruntime-web`**: `14.16 MiB → 4.20 MiB` primary (**`-70.35%`** initial payload!), moving **`663.0 KiB`** of passive `.data` to `secondary.wasm` active segments (restored automatically on first lazy Transformer Block inference!)
 

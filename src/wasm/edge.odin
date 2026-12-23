@@ -5,8 +5,8 @@ package wasm
 // Chains the full aggressive WasmShake pipeline:
 //   1. Optional `preinit` (when `--preinit-snap` is supplied)
 //   2. Aggressive `shake` (`--prune-indirect-by-sig --trim-data-zeros --icf=safe
-//      --opt --superopt --reorder-funcs --strip-custom`, plus `--gc-data-profile`
-//      and `--prune-cold-blocks` when a profile trace is provided)
+//      --opt --superopt --strip-custom`, plus fail-stop `--prune-cold-blocks`
+//      when a profile trace is provided; data is never pruned here)
 //   3. `defrag` memory min-page tightening (`--shrink-memory-min=auto`)
 //   4. Strict `.d.ts` generation (`shaken.d.ts`)
 //   5. Static Cloudflare Workers compatibility contract verification:
@@ -552,7 +552,7 @@ edge_bundle_module :: proc(
 		out.report.preinit_applied = true
 	}
 
-	// Step 2: Aggressive shake + --opt + --superopt + --icf=safe + --trim-data-zeros + --reorder-funcs.
+	// Step 2: Aggressive shake + --opt + --superopt + --icf=safe + --trim-data-zeros.
 	sopts := Shake_Options{
 		exports               = opts.exports,
 		prune_indirect_by_sig = true,
@@ -562,12 +562,10 @@ edge_bundle_module :: proc(
 		opt                   = true,
 		superopt              = true,
 		inline_imports        = opts.inline_imports,
-		reorder_funcs         = true,
 		strip_custom          = true,
 		keep_memory_export    = true,
 		has_profile           = opts.has_profile,
 		profile_hot_defs      = opts.profile_hot_defs,
-		gc_data_profile       = opts.has_profile && len(opts.profile_hot_data) > 0,
 		profile_data_min      = opts.profile_data_min,
 		profile_data_block    = opts.profile_data_block,
 		profile_hot_data      = opts.profile_hot_data,

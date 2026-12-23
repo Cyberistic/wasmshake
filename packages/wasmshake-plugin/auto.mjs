@@ -23,7 +23,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { brotliCompressSync, constants as zconst } from 'node:zlib';
+import { brotliCompressSync, gzipSync, constants as zconst } from 'node:zlib';
 import {
   generateDtsInProcess,
   instrumentWasmInProcess,
@@ -223,6 +223,10 @@ export function formatAutoMarkdown(report) {
     `| **Training parity** | \`${report.origStdoutHash}\` | \`${report.shakenStdoutHash}\` | ${report.parityPassed ? '✅ identical' : '❌ MISMATCH'} |`,
     `| **verify-shake** | | | ✅ fail-stop: same result or a trap, never a different answer${report.hostTableCalls ? ' (assuming the host only calls table entries)' : ''} |`,
   ];
+  if (report.reorder) {
+    const { kept, gzip: [pg, rg], brotli: [pb, rb] } = report.reorder;
+    lines.push(`| **Function reordering** | ${pg} B gz / ${pb} B br | ${rg} B gz / ${rb} B br | ${kept ? 'kept' : 'skipped: it grew the compressed file'} |`);
+  }
   if (report.checks.length > 0) {
     const n = (k) => report.checks.filter((c) => c.outcome === k).length;
     lines.push(`| **Held-out workloads** | ${report.checks.length} | | ${n('identical')} identical, ${n('trap')} trap (coverage gap), ${n('wrong')} wrong${n('skipped') ? `, ${n('skipped')} skipped` : ''} |`);
@@ -299,27 +303,38 @@ export function runAuto(options) {
     const trace = JSON.parse(readFileSync(tracePath, 'utf8'));
 
     // Step 3: Shake `<in.wasm>` with captured trace (+ optional memory HWM tightening + split + strict `.d.ts`).
-    let shakeReport;
-    if (binPath) {
-      const rawRep = execFileSync(binPath, [
-        'shake', wasmPath, '-o', shakenPath,
-        `--profile=${tracePath}`, '--on-cold=trap', '--prune-cold-blocks',
-        '--trim-data-zeros', '--reorder-funcs', '--strip-custom', '--report-json',
-      ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-      shakeReport = JSON.parse(rawRep.trim());
-    } else {
-      const sh = shakeWasmInProcess(origBytes, {
+    // Function reordering shrinks the raw file but can grow the gzipped one (it moves similar code
+    // out of gzip's 32 KB window), so shake both ways and keep it only if neither gzip nor brotli grows.
+    const shakeOnce = (reorderFuncs) => {
+      if (binPath) {
+        const out = `${shakenPath}.${reorderFuncs ? 'r' : 'n'}`;
+        const rawRep = execFileSync(binPath, [
+          'shake', wasmPath, '-o', out,
+          `--profile=${tracePath}`, '--on-cold=trap', '--prune-cold-blocks',
+          '--trim-data-zeros', ...(reorderFuncs ? ['--reorder-funcs'] : []), '--strip-custom', '--report-json',
+        ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+        const bytes = readFileSync(out);
+        rmSync(out, { force: true });
+        return { bytes, report: JSON.parse(rawRep.trim()) };
+      }
+      return shakeWasmInProcess(origBytes, {
         profile: trace,
         pruneIndirectBySig: false,
         gcDataProfile: false,
         pruneColdBlocks: true,
         trimDataZeros: true,
-        reorderFuncs: true,
+        reorderFuncs,
         stripCustom: true,
       });
-      writeFileSync(shakenPath, sh.bytes);
-      shakeReport = sh.report;
-    }
+    };
+    const compressed = (b) => [gzipSync(b, { level: 9 }).length, brotliCompressSync(b, { params: { [zconst.BROTLI_PARAM_QUALITY]: 11 } }).length];
+    const plain = shakeOnce(false), reordered = shakeOnce(true);
+    const [pg, pb] = compressed(plain.bytes), [rg, rb] = compressed(reordered.bytes);
+    const reorderKept = rg <= pg && rb <= pb;
+    const chosen = reorderKept ? reordered : plain;
+    writeFileSync(shakenPath, chosen.bytes);
+    const shakeReport = chosen.report;
+    const reorder = { kept: reorderKept, gzip: [pg, rg], brotli: [pb, rb] };
 
     // Step 4: Live differential parity check (orig vs shaken), plus safe memory-HWM tightening check.
     const origRun = runWorkload(runPath, wasmPath);
@@ -442,6 +457,7 @@ export function runAuto(options) {
       profileDataZeroedBytes: shakeReport.profileDataZeroedBytes ?? 0,
       profilePrunedBlocks: shakeReport.profilePrunedBlocks ?? 0,
       icfFoldedFuncs: shakeReport.icfFoldedFuncs ?? 0,
+      reorder,
       dtsBytes: Buffer.byteLength(dtsContent, 'utf8'),
       split: splitInfo,
       parityPassed,

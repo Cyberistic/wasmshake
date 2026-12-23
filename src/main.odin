@@ -55,7 +55,7 @@ Shake options:
   --keep-funcs=i1,i2,...    Force defined function indices hot under --profile (emitted by 'wasmshake bisect')
   --attest=<out.json>       Emit deterministic SHA-256 provenance & subset attestation manifest (wasmshake/attest/v1)
   --leadin-receipt=<file>   Attach SHA-256 of a formal verification receipt to --attest
-  --reorder-funcs           Compression-aware DFS call-graph & hot-LEB function reordering
+  --reorder-funcs           Call-graph & hot-LEB function reordering (smaller raw; can grow gzip, measure)
   --prune-indirect-by-sig   Signature-filtered call_indirect table pruning on closed tables
   --closed-tables           Treat imported/exported tables as closed (Emscripten/wasm-bindgen)
   --closed-table=<idx>      Treat specific table index as closed (repeatable)
@@ -1266,7 +1266,7 @@ cmd_shake :: proc(args: []string) -> int {
 			fmt.printf("  MathInline: %d pure Math.* imports replaced with pure-Wasm bodies\n", rep.inlined_math_imports)
 		}
 		if rep.reordered_funcs {
-			fmt.println("  Reorder:    compression-aware DFS + hot-LEB function ordering applied")
+			fmt.println("  Reorder:    DFS call-graph + hot-LEB function ordering applied")
 		}
 		if rep.devirt_sigs > 0 {
 			fmt.printf("  Devirt:     %d single-target sigs (%d call_indirect sites rewritten)\n",
@@ -2544,7 +2544,6 @@ cmd_component :: proc(args: []string) -> int {
 		trim_data_zeros       = true,
 		icf_mode              = .Safe,
 		opt                   = true,
-		reorder_funcs         = true,
 	}
 	exports_list := make([dynamic]string)
 	defer delete(exports_list)

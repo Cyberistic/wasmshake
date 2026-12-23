@@ -3,7 +3,7 @@ package wasm
 // Frontier 1 (v0.8.0): Multi-Target Adaptive Tiering (`wasmshake tier`).
 //
 // From a single `.wasm` binary, emits a complete zero-dependency adaptive bundle:
-//   1. `app.wasm`             — shaken + --opt + --icf=safe + --trim-data-zeros + --reorder-funcs
+//   1. `app.wasm`             — shaken + --opt + --icf=safe + --trim-data-zeros
 //                               (+ --defrag-relocs when linking/reloc sections are present)
 //   2. `app.csp.mjs`          — zero-Wasm synchronous pure-JS fallback (when MVP-compatible; skipped
 //                               cleanly with reason in manifest if SIMD/EH/multi-memory-only)
@@ -286,12 +286,10 @@ tier_module :: proc(
 		trim_data_zeros       = true,
 		icf_mode              = .Safe,
 		opt                   = true,
-		reorder_funcs         = true,
 		strip_custom          = opts.strip_custom,
 		keep_memory_export    = true,
 		has_profile           = opts.has_profile,
 		profile_hot_defs      = opts.profile_hot_defs,
-		gc_data_profile       = opts.has_profile && len(opts.profile_hot_data) > 0,
 		profile_data_min      = opts.profile_data_min,
 		profile_data_block    = opts.profile_data_block,
 		profile_hot_data      = opts.profile_hot_data,
