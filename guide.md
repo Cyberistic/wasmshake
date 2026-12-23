@@ -1,5 +1,27 @@
 # `wasmshake`
 
+> [!IMPORTANT]
+> **Seeing little or no size reduction? You are running the static shake.**
+> `wasmshake shake in.wasm -o out.wasm` without `--profile` only removes code that no input can ever reach. Rust LTO, Go, NetWasm and `wasm-opt` builds usually have almost none of that left, so ~0% is expected. The large reductions come from **profile-guided** mode, which removes code your real inputs never run:
+>
+> ```bash
+> # 1. Add coverage counters
+> wasmshake instrument app.wasm -o app.inst.wasm
+> # 2. Run app.inst.wasm on representative inputs, then save its trace:
+> #      import { extractTraceFromInstance } from "wasmshake/split";
+> #      fs.writeFileSync("trace.json", JSON.stringify(extractTraceFromInstance(instance)));
+> # 3. Shake with the profile
+> wasmshake shake app.wasm -o app.small.wasm --profile=trace.json --on-cold=trap   # or --on-cold=split
+> # 4. Check the result: same output as the original, or a trap, never a different answer
+> wasmshake verify-shake app.wasm app.small.wasm
+> ```
+>
+> - `--on-cold=trap`: an input that needs removed code stops with an error, so keep the full build as a fallback.
+> - `--on-cold=split`: removed code moves to a second module that loads on first use.
+> - The more your training inputs look like real traffic, the fewer traps. Untrusted, open-ended inputs (user-uploaded images, arbitrary SQL) are better served by `split` or by staying static.
+> - `--static-only` makes the static guarantee explicit: any profile-guided flag becomes an error.
+> - Avoid `--gc-data-profile` where a wrong result is unacceptable: it is the one option that is not fail-stop, and `verify-shake` rejects it.
+
 **Zero-dependency WebAssembly tree-shaker in pure Odin + post-AST-DCE TypeScript bundler plugins (Vite / Rollup / Rolldown / esbuild).**
 
 `wasmshake` parses modern WebAssembly binaries (Wasm 1.0 + Bulk-Memory, Reference Types, Multi-Value, Multi-Memory, Memory64, Sign-Extension, Saturating Truncation, Tail Calls, SIMD + Relaxed SIMD, Atomics/Threads, Extended Const Expressions, and Legacy + Modern `try_table` Exception Handling / Tag Section `13`), computes an export-rooted reachability graph, and emits a compact, spec-valid `.wasm` module — without LLVM, Binaryen, or recompiling from source.
