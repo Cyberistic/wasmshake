@@ -128,7 +128,7 @@ export function buildEdgeImageSrcSet(
         fit,
         quality: opts.quality ?? 80,
         format: opts.format ?? "auto",
-        thumbhash: opts.thumbhash ?? true,
+        thumbhash: opts.thumbhash ?? false,
       });
       return `${url} ${bp}w`;
     })
@@ -245,7 +245,7 @@ export interface HostAgnosticImageView {
     readonly height: number | undefined;
     readonly alt: string;
     readonly loading: "eager" | "lazy";
-    readonly decoding: "sync" | "async";
+    readonly decoding: "sync" | "async" | "auto";
     readonly fetchPriority: "high" | "auto";
   };
   readonly imgStyle: Readonly<Record<string, string | number>>;
@@ -284,7 +284,6 @@ export function buildImageViewDescriptor(
     quality: input.quality ?? 80,
     format: input.format ?? "auto",
     breakpoints: input.breakpoints,
-    thumbhash: true,
   });
 
   const primaryW = w ?? bps[Math.min(3, bps.length - 1)] ?? 640;
@@ -296,7 +295,6 @@ export function buildImageViewDescriptor(
     fit,
     quality: input.quality ?? 80,
     format: input.format ?? "auto",
-    thumbhash: true,
   });
 
   const sizes =
@@ -324,17 +322,21 @@ export function buildImageViewDescriptor(
   }
 
   const clampedOpacity = Math.min(1, Math.max(0, input.imageOpacity ?? 1));
+  // Never hide `priority` (LCP hero) images at opacity: 0 waiting for hydration + fade-in.
+  const showImmediately = model.loaded || input.placeholder === "empty" || input.priority === true;
   const imgStyle: Record<string, string | number> = {
     display: "block",
     width: "100%",
     height: "100%",
     objectFit: fit === "scale-down" ? "cover" : fit,
-    opacity: model.loaded || input.placeholder === "empty" ? clampedOpacity : 0,
-    transition:
+    opacity: showImmediately ? clampedOpacity : 0,
+  };
+  if (!(input.priority === true && clampedOpacity >= 1)) {
+    imgStyle.transition =
       clampedOpacity < 1
         ? "opacity 60ms linear"
-        : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
-  };
+        : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+  }
 
   return {
     aspectRatio: ratio,
@@ -347,7 +349,7 @@ export function buildImageViewDescriptor(
       height: h,
       alt: input.alt,
       loading: input.priority ? "eager" : "lazy",
-      decoding: input.priority ? "sync" : "async",
+      decoding: input.priority ? "auto" : "async",
       fetchPriority: input.priority ? "high" : "auto",
     },
     imgStyle,
@@ -382,46 +384,87 @@ export interface ImageTransformerConfig {
   readonly fetchImpl?: typeof globalThis.fetch | undefined;
 }
 
+const MAX_MEMO_ENTRIES = 500;
+
+function withCallerSignal<T>(shared: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    shared.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export function makeImageTransformerLayer(config: ImageTransformerConfig = {}): Layer.Layer<ImageTransformer> {
   const cdnUrl = (config.cdnUrl ?? DEFAULT_CDN_URL).replace(/\/+$/, "");
   const defaultConcurrency = config.defaultConcurrency ?? 6;
   const fetchFn = config.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const memo = new Map<string, Promise<EdgeImageMeta>>();
 
+  const runFetch = async (
+    metaUrl: string,
+    fetchCache: RequestCache | undefined,
+    signal?: AbortSignal,
+  ): Promise<EdgeImageMeta> => {
+    const res = await fetchFn(metaUrl, {
+      ...(signal !== undefined ? { signal } : {}),
+      ...(fetchCache !== undefined ? { cache: fetchCache } : {}),
+      headers: { accept: "image/avif,image/webp,*/*" },
+    });
+    if (!res.ok) {
+      throw new ImageFetchError({ url: metaUrl, status: res.status });
+    }
+    const json: unknown = await res.json();
+    const decoded = Schema.decodeUnknownSync(EdgeImageMetaSchema)(json);
+    return {
+      ...decoded,
+      placeholderDataUrl: decoded.thumbhash ? thumbHashToDataURL(decoded.thumbhash) : "",
+      cacheStatus: res.headers.get("x-cache"),
+      cfCacheStatus: res.headers.get("cf-cache-status"),
+    };
+  };
+
   const fetchMeta: ImageTransformerShape["fetchMeta"] = (src, opts = {}) => {
     const metaUrl = buildEdgeMetaUrl(src, { ...opts, cdnUrl: opts.cdnUrl ?? cdnUrl });
+    const skipStore = opts.fetchCache === "no-store";
     const bypassMemo =
       opts.fetchCache === "no-cache" ||
-      opts.fetchCache === "no-store" ||
+      skipStore ||
       opts.fetchCache === "reload";
     return Effect.tryPromise({
       try: (signal) => {
+        if (skipStore) {
+          return runFetch(metaUrl, opts.fetchCache, signal);
+        }
         if (!bypassMemo) {
           const existing = memo.get(metaUrl);
-          if (existing !== undefined) return existing;
+          if (existing !== undefined) return withCallerSignal(existing, signal);
         }
-        const p = (async (): Promise<EdgeImageMeta> => {
-          const res = await fetchFn(metaUrl, {
-            signal,
-            ...(opts.fetchCache !== undefined ? { cache: opts.fetchCache } : {}),
-            headers: { accept: "image/avif,image/webp,*/*" },
-          });
-          if (!res.ok) {
-            memo.delete(metaUrl);
-            throw new ImageFetchError({ url: metaUrl, status: res.status });
-          }
-          const json: unknown = await res.json();
-          const decoded = Schema.decodeUnknownSync(EdgeImageMetaSchema)(json);
-          return {
-            ...decoded,
-            placeholderDataUrl: decoded.thumbhash ? thumbHashToDataURL(decoded.thumbhash) : "",
-            cacheStatus: res.headers.get("x-cache"),
-            cfCacheStatus: res.headers.get("cf-cache-status"),
-          };
-        })();
-        p.catch(() => memo.delete(metaUrl));
+        // Decouple the shared memoized fetch from any single caller's AbortSignal so
+        // unmounting/interrupting caller 1 never aborts caller 2.
+        const p = runFetch(metaUrl, opts.fetchCache);
+        p.catch(() => {
+          if (memo.get(metaUrl) === p) memo.delete(metaUrl);
+        });
+        if (!memo.has(metaUrl) && memo.size >= MAX_MEMO_ENTRIES) {
+          const oldestKey = memo.keys().next().value;
+          if (oldestKey !== undefined) memo.delete(oldestKey);
+        }
         memo.set(metaUrl, p);
-        return p;
+        return withCallerSignal(p, signal);
       },
       catch: (cause): ImageError =>
         cause instanceof ImageFetchError

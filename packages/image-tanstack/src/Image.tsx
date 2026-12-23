@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type ImgHTMLAttributes
 import { useImageMeta } from "./query";
 import { thumbHashToDataURL } from "./thumbhash";
 import {
+  DEFAULT_META_QUALITY,
+  DEFAULT_META_WIDTH,
   resolveResponsiveImage,
   type ImageFit,
   type ImageFormat,
@@ -66,20 +68,23 @@ export function Image({
 
   const shouldFetchMeta = placeholder === "thumbhash" && !precomputedThumbhash;
   const metaQuery = useImageMeta(
-    { src, cdnUrl, width: 120, quality: 70, format },
+    { src, cdnUrl, width: DEFAULT_META_WIDTH, quality: DEFAULT_META_QUALITY, format },
     shouldFetchMeta,
   );
 
   const resolvedThumbhash = precomputedThumbhash ?? metaQuery.data?.thumbhash;
 
-  // Handle images that finished loading during SSR before React hydration attached onLoad
+  // Handle images that finished loading during SSR before React hydration attached onLoad,
+  // and reset `loaded` when `src` changes.
   useEffect(() => {
     const el = imgRef.current;
     if (el && el.complete && el.naturalWidth > 0) {
       setLoaded(true);
       onMetrics?.({ loaded: true, src: el.currentSrc || src, thumbhash: resolvedThumbhash });
+    } else {
+      setLoaded(false);
     }
-  }, [src, resolvedThumbhash]);
+  }, [src]);
   const placeholderUrl = precomputedThumbhash
     ? thumbHashToDataURL(precomputedThumbhash)
     : metaQuery.data?.placeholderDataUrl;
@@ -124,16 +129,22 @@ export function Image({
   };
 
   const clampedOpacity = Math.min(1, Math.max(0, imageOpacity));
+  // Never hide `priority` (LCP hero) images at opacity: 0 waiting for hydration + fade-in.
+  const showImmediately = loaded || placeholder === "empty" || priority;
   const imgStyle: CSSProperties = {
     ...attrs.style,
     display: "block",
     width: "100%",
     height: "100%",
-    opacity: loaded || placeholder === "empty" ? clampedOpacity : 0,
-    transition:
-      clampedOpacity < 1
-        ? "opacity 60ms linear"
-        : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+    opacity: showImmediately ? clampedOpacity : 0,
+    ...(priority && clampedOpacity >= 1
+      ? {}
+      : {
+          transition:
+            clampedOpacity < 1
+              ? "opacity 60ms linear"
+              : "opacity 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }),
     ...style,
   };
 

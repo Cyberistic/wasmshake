@@ -138,126 +138,493 @@ rewrite_name_section_sorted :: proc(payload: []u8, func_map: []u32, allocator :=
 	return out[:]
 }
 
-reorder_module_funcs :: proc(m: ^Module, allocator := context.allocator) -> ([]u8, Error) {
+// Layout strategies for function reordering (`reorder_module_funcs`).
+Layout_Mode :: enum u8 {
+	Default_Locality = 0, // Legacy default (LEB1 hot-packing + DFS when unweighted; C³ density when weighted)
+	Compressed       = 1, // LZ77/Brotli-friendly: C³ clustering + name-prefix/type/size grouping, NO LEB1 scatter
+	Warmup           = 2, // Streaming-compile-first: hot C³ clusters first, pathological giant bodies pushed to tail
+}
+
+@(private="file")
+C3_MAX_CLUSTER_SIZE :: u64(64 * 1024)
+
+@(private="file")
+C3_MAX_DENSITY_DEGRADE :: u128(8)
+
+@(private="file")
+WARMUP_GIANT_BODY_THRESHOLD :: 32 * 1024
+
+// Extract a zero-allocation namespace/module prefix from a symbol or demangled function name.
+@(private="file")
+extract_name_prefix :: proc(name: string) -> string {
+	s := name
+	for len(s) > 0 && (s[0] == '_' || s[0] == '$') {
+		s = s[1:]
+	}
+	if len(s) == 0 { return "" }
+	// Rust / C++ namespace separator `::`
+	if idx := strings.last_index(s, "::"); idx > 0 {
+		return s[:idx]
+	}
+	// Odin / Go / JS module separator `.`
+	if idx := strings.last_index_byte(s, '.'); idx > 0 {
+		return s[:idx]
+	}
+	// C / Emscripten prefix up to first `_` (at least 2 chars)
+	if idx := strings.index_byte(s, '_'); idx >= 2 {
+		return s[:idx]
+	}
+	return ""
+}
+
+// Pure-Odin C³ (Call-Chain Clustering, Ottoni & Maher CGO '17 / lld CallGraphSort)
+// producing a defined-function permutation `perm` (new_di -> old_di).
+@(private="file")
+build_c3_permutation :: proc(
+	m: ^Module,
+	mode: Layout_Mode,
+	profile_hot_defs: []bool,
+	func_weights: []u64,
+	perm: ^[dynamic]int,
+) -> Error {
+	n_defs := len(m.codes)
+
+	is_hot := make([]bool, n_defs)
+	defer delete(is_hot)
+	self_weight := make([]u64, n_defs)
+	defer delete(self_weight)
+
+	has_weights := len(func_weights) > 0
+	has_profile := len(profile_hot_defs) > 0
+
+	for di in 0 ..< n_defs {
+		w: u64 = func_weights[di] if (has_weights && di < len(func_weights)) else 0
+		h := (has_profile && di < len(profile_hot_defs) && profile_hot_defs[di]) || w > 0
+		is_hot[di] = h
+		if w > 0 {
+			self_weight[di] = w
+		} else if h {
+			self_weight[di] = 100
+		}
+	}
+
+	// Mark export/start entrypoints for deterministic tie-breaking.
+	is_entry := make([]bool, n_defs)
+	defer delete(is_entry)
+	if m.has_start && m.start_func >= m.n_func_imports {
+		sdi := int(m.start_func - m.n_func_imports)
+		if sdi >= 0 && sdi < n_defs { is_entry[sdi] = true }
+	}
+	for ex in m.exports {
+		if ex.kind == .Func && ex.index >= m.n_func_imports {
+			edi := int(ex.index - m.n_func_imports)
+			if edi >= 0 && edi < n_defs { is_entry[edi] = true }
+		}
+	}
+
+	// Scan direct call graph and record best incoming caller (predecessor) per callee.
+	in_weight := make([]u64, n_defs)
+	defer delete(in_weight)
+	best_pred := make([]int, n_defs)
+	defer delete(best_pred)
+	best_pred_w := make([]u64, n_defs)
+	defer delete(best_pred_w)
+	for i in 0 ..< n_defs { best_pred[i] = -1 }
+
+	site_counts := make(map[int]u64)
+	defer delete(site_counts)
+
+	for di in 0 ..< n_defs {
+		refs: Expr_Refs
+		defer expr_refs_destroy(&refs)
+		err := scan_code_body(m.codes[di], &refs)
+		if err != .None { return err }
+		clear(&site_counts)
+		for callee in refs.calls {
+			if callee < m.n_func_imports { continue }
+			cdi := int(callee - m.n_func_imports)
+			if cdi < 0 || cdi >= n_defs || cdi == di { continue }
+			site_counts[cdi] = site_counts[cdi] + 1
+		}
+		for cdi, cnt in site_counts {
+			ew: u64
+			if has_weights {
+				wu := self_weight[di]
+				wv := self_weight[cdi]
+				if wu > 0 && wv > 0 {
+					ew = min(wu, wv) * cnt
+				} else {
+					mx := max(wu, wv)
+					ew = (max(u64(1), mx / 10) if mx > 0 else 1) * cnt
+				}
+			} else if has_profile {
+				if is_hot[di] && is_hot[cdi] {
+					ew = 100 * cnt
+				} else if !is_hot[di] && !is_hot[cdi] {
+					ew = 5 * cnt
+				} else {
+					ew = cnt
+				}
+			} else {
+				ew = cnt
+			}
+			in_weight[cdi] += ew
+			if ew > best_pred_w[cdi] || (ew == best_pred_w[cdi] && ew > 0 && (best_pred[cdi] < 0 || di < best_pred[cdi])) {
+				best_pred_w[cdi] = ew
+				best_pred[cdi] = di
+			}
+		}
+	}
+
+	Cluster :: struct {
+		members:  [dynamic]int,
+		weight:   u64,
+		size:     u64,
+		is_hot:   bool,
+		is_giant: bool,
+		is_entry: bool,
+		merged:   bool,
+		leader:   int,
+		prefix:   string,
+		dom_ty:   u32,
+		sz_bkt:   int,
+	}
+
+	clusters := make([]Cluster, n_defs)
+	defer {
+		for &c in clusters { delete(c.members) }
+		delete(clusters)
+	}
+	parent := make([]int, n_defs)
+	defer delete(parent)
+
+	for di in 0 ..< n_defs {
+		parent[di] = di
+		sz := u64(len(m.codes[di]))
+		eff_sz := max(sz, u64(16))
+		fidx := m.n_func_imports + u32(di)
+		fname := m.func_names[fidx]
+		c := Cluster{
+			weight   = self_weight[di] + in_weight[di],
+			size     = eff_sz,
+			is_hot   = is_hot[di],
+			is_giant = len(m.codes[di]) > WARMUP_GIANT_BODY_THRESHOLD,
+			is_entry = is_entry[di],
+			leader   = di,
+			prefix   = extract_name_prefix(fname),
+			dom_ty   = m.func_types[di],
+			sz_bkt   = len(m.codes[di]) / 64,
+		}
+		append(&c.members, di)
+		clusters[di] = c
+	}
+
+	find_cluster :: proc(parent: []int, x: int) -> int {
+		r := x
+		for parent[r] != r {
+			parent[r] = parent[parent[r]]
+			r = parent[r]
+		}
+		return r
+	}
+
+	// Order candidate functions by descending (is_hot, weight / size) density.
+	Cand :: struct {
+		di:     int,
+		is_hot: bool,
+		weight: u64,
+		size:   u64,
+	}
+	cands := make([]Cand, n_defs)
+	defer delete(cands)
+	for di in 0 ..< n_defs {
+		cands[di] = Cand{
+			di     = di,
+			is_hot = clusters[di].is_hot,
+			weight = clusters[di].weight,
+			size   = clusters[di].size,
+		}
+	}
+	sort_by_less(cands, proc(a, b: Cand) -> bool {
+		if a.is_hot != b.is_hot { return a.is_hot }
+		lhs := u128(a.weight) * u128(b.size)
+		rhs := u128(b.weight) * u128(a.size)
+		if lhs != rhs { return lhs > rhs }
+		return a.di < b.di
+	})
+
+	// Greedily merge each function's cluster onto its hottest caller's cluster (C³).
+	for cand in cands {
+		v := cand.di
+		u := best_pred[v]
+		if u < 0 || best_pred_w[v] == 0 { continue }
+
+		cu := find_cluster(parent, u)
+		cv := find_cluster(parent, v)
+		if cu == cv { continue }
+
+		// In Warmup mode, keep cold giant bodies isolated so they never pollute hot/normal chains.
+		if mode == .Warmup {
+			u_cold_giant := !clusters[cu].is_hot && clusters[cu].is_giant
+			v_cold_giant := !clusters[cv].is_hot && clusters[cv].is_giant
+			if u_cold_giant || v_cold_giant { continue }
+			// Also avoid merging a cold cluster into a hot cluster if it isn't hot.
+			if clusters[cu].is_hot != clusters[cv].is_hot { continue }
+		}
+
+		combined_sz := clusters[cu].size + clusters[cv].size
+		if combined_sz > C3_MAX_CLUSTER_SIZE { continue }
+
+		// Density degradation guard (8x max degradation vs the denser of cu, cv).
+		combined_w := clusters[cu].weight + clusters[cv].weight
+		if clusters[cu].weight > 0 || clusters[cv].weight > 0 {
+			hotter_w := clusters[cu].weight
+			hotter_s := clusters[cu].size
+			if u128(clusters[cv].weight) * u128(hotter_s) > u128(hotter_w) * u128(clusters[cv].size) {
+				hotter_w = clusters[cv].weight
+				hotter_s = clusters[cv].size
+			}
+			if u128(combined_w) * u128(hotter_s) * C3_MAX_DENSITY_DEGRADE < u128(hotter_w) * u128(combined_sz) {
+				continue
+			}
+		}
+
+		// Merge cv onto tail of cu (caller precedes callee).
+		append(&clusters[cu].members, ..clusters[cv].members[:])
+		clusters[cu].size = combined_sz
+		clusters[cu].weight = combined_w
+		clusters[cu].is_hot = clusters[cu].is_hot || clusters[cv].is_hot
+		clusters[cu].is_giant = clusters[cu].is_giant || clusters[cv].is_giant
+		clusters[cu].is_entry = clusters[cu].is_entry || clusters[cv].is_entry
+		clusters[cv].merged = true
+		parent[cv] = cu
+	}
+
+	// Collect surviving root clusters and sort according to layout mode.
+	Sort_Cluster :: struct {
+		cid:      int,
+		tier:     u8,
+		weight:   u64,
+		size:     u64,
+		is_entry: bool,
+		leader:   int,
+		prefix:   string,
+		dom_ty:   u32,
+		sz_bkt:   int,
+	}
+	roots := make([dynamic]Sort_Cluster, 0, n_defs)
+	defer delete(roots)
+	for cid in 0 ..< n_defs {
+		if clusters[cid].merged { continue }
+		c := &clusters[cid]
+		tier: u8 = 0
+		if mode == .Warmup {
+			if c.is_hot && !c.is_giant {
+				tier = 0
+			} else if c.is_hot && c.is_giant {
+				tier = 1
+			} else if !c.is_hot && !c.is_giant {
+				tier = 2
+			} else {
+				tier = 3 // cold pathological giant functions pushed to very tail
+			}
+		} else {
+			tier = 0 if c.is_hot else 1
+		}
+		append(&roots, Sort_Cluster{
+			cid      = cid,
+			tier     = tier,
+			weight   = c.weight,
+			size     = c.size,
+			is_entry = c.is_entry,
+			leader   = c.leader,
+			prefix   = c.prefix,
+			dom_ty   = c.dom_ty,
+			sz_bkt   = c.sz_bkt,
+		})
+	}
+
+	switch mode {
+	case .Warmup:
+		sort_by_less(roots[:], proc(a, b: Sort_Cluster) -> bool {
+			if a.tier != b.tier { return a.tier < b.tier }
+			if a.tier == 3 {
+				// Push biggest pathological cold giants to the very end.
+				if a.size != b.size { return a.size < b.size }
+				return a.leader < b.leader
+			}
+			lhs := u128(a.weight) * u128(b.size)
+			rhs := u128(b.weight) * u128(a.size)
+			if lhs != rhs { return lhs > rhs }
+			if a.is_entry != b.is_entry { return a.is_entry }
+			return a.leader < b.leader
+		})
+	case .Compressed:
+		// LZ77/Brotli-friendly: group C³ chains by name prefix, function type, and size bucket
+		// without destructive LEB1 hot-packing scatter.
+		sort_by_less(roots[:], proc(a, b: Sort_Cluster) -> bool {
+			a_has := len(a.prefix) > 0
+			b_has := len(b.prefix) > 0
+			if a_has != b_has { return a_has }
+			if a.prefix != b.prefix { return a.prefix < b.prefix }
+			if a.dom_ty != b.dom_ty { return a.dom_ty < b.dom_ty }
+			if a.sz_bkt != b.sz_bkt { return a.sz_bkt < b.sz_bkt }
+			lhs := u128(a.weight) * u128(b.size)
+			rhs := u128(b.weight) * u128(a.size)
+			if lhs != rhs { return lhs > rhs }
+			return a.leader < b.leader
+		})
+	case .Default_Locality:
+		sort_by_less(roots[:], proc(a, b: Sort_Cluster) -> bool {
+			if a.tier != b.tier { return a.tier < b.tier }
+			lhs := u128(a.weight) * u128(b.size)
+			rhs := u128(b.weight) * u128(a.size)
+			if lhs != rhs { return lhs > rhs }
+			if a.is_entry != b.is_entry { return a.is_entry }
+			return a.leader < b.leader
+		})
+	}
+
+	for rc in roots {
+		append(perm, ..clusters[rc.cid].members[:])
+	}
+	return .None
+}
+
+reorder_module_funcs :: proc(
+	m: ^Module,
+	allocator := context.allocator,
+	mode := Layout_Mode.Default_Locality,
+	profile_hot_defs: []bool = nil,
+	func_weights: []u64 = nil,
+) -> ([]u8, Error) {
 	context.allocator = allocator
 	n_defs := len(m.codes)
 	if n_defs <= 1 {
 		return encode_module(m, allocator), .None
 	}
 
-	// Step 1: Build direct call counts and call adjacency lists for defined functions.
-	call_count := make([]int, n_defs)
-	defer delete(call_count)
-	callees := make([][dynamic]int, n_defs)
-	defer {
-		for &c in callees { delete(c) }
-		delete(callees)
-	}
-
-	for di in 0 ..< n_defs {
-		refs: Expr_Refs
-		defer expr_refs_destroy(&refs)
-		err := scan_code_body(m.codes[di], &refs)
-		if err != .None { return nil, err }
-		seen_c := make(map[int]bool)
-		defer delete(seen_c)
-		for callee in refs.calls {
-			if callee < m.n_func_imports { continue }
-			cdi := int(callee - m.n_func_imports)
-			if cdi < 0 || cdi >= n_defs { continue }
-			call_count[cdi] += 1
-			if cdi != di && !seen_c[cdi] {
-				seen_c[cdi] = true
-				append(&callees[di], cdi)
-			}
-		}
-	}
-
-	// Step 2: Build permutation `perm` (new_di -> old_di).
-	visited := make([]bool, n_defs)
-	defer delete(visited)
+	// Build permutation `perm` (new_di -> old_di).
 	perm := make([dynamic]int, 0, n_defs)
 	defer delete(perm)
 
-	// Iterative DFS helper (avoids stack overflow on deep call graphs!).
-	dfs_from :: proc(root: int, callees: [][dynamic]int, visited: []bool, perm: ^[dynamic]int) {
-		if root < 0 || root >= len(visited) || visited[root] { return }
-		stk := make([dynamic]int, 0, 32)
-		defer delete(stk)
-		append(&stk, root)
-		for len(stk) > 0 {
-			u := pop(&stk)
-			if visited[u] { continue }
-			visited[u] = true
-			append(perm, u)
-			// Push children in reverse instruction order so first callee is visited first!
-			cs := callees[u]
-			for j := len(cs) - 1; j >= 0; j -= 1 {
-				v := cs[j]
-				if !visited[v] {
-					append(&stk, v)
+	use_c3 := mode != .Default_Locality || len(profile_hot_defs) > 0 || len(func_weights) > 0
+	if use_c3 {
+		if err := build_c3_permutation(m, mode, profile_hot_defs, func_weights, &perm); err != .None {
+			return nil, err
+		}
+	} else {
+		// Legacy Default_Locality (unweighted): LEB1 hot-packing + DFS call-graph locality.
+		call_count := make([]int, n_defs)
+		defer delete(call_count)
+		callees := make([][dynamic]int, n_defs)
+		defer {
+			for &c in callees { delete(c) }
+			delete(callees)
+		}
+
+		for di in 0 ..< n_defs {
+			refs: Expr_Refs
+			defer expr_refs_destroy(&refs)
+			err := scan_code_body(m.codes[di], &refs)
+			if err != .None { return nil, err }
+			seen_c := make(map[int]bool)
+			defer delete(seen_c)
+			for callee in refs.calls {
+				if callee < m.n_func_imports { continue }
+				cdi := int(callee - m.n_func_imports)
+				if cdi < 0 || cdi >= n_defs { continue }
+				call_count[cdi] += 1
+				if cdi != di && !seen_c[cdi] {
+					seen_c[cdi] = true
+					append(&callees[di], cdi)
 				}
 			}
 		}
-	}
 
-	// 2a. Pack top frequently-called functions into 1-byte LEB128 slots (< 128) when beneficial.
-	leb1_slots := 128 - int(m.n_func_imports)
-	if leb1_slots > 0 && n_defs > leb1_slots {
-		Hot_Item :: struct { di: int, cnt: int }
-		hot := make([dynamic]Hot_Item, 0, n_defs)
-		defer delete(hot)
-		for di in 0 ..< n_defs {
-			if call_count[di] >= 3 {
-				append(&hot, Hot_Item{di = di, cnt = call_count[di]})
+		visited := make([]bool, n_defs)
+		defer delete(visited)
+
+		// Iterative DFS helper (avoids stack overflow on deep call graphs!).
+		dfs_from :: proc(root: int, callees: [][dynamic]int, visited: []bool, perm: ^[dynamic]int) {
+			if root < 0 || root >= len(visited) || visited[root] { return }
+			stk := make([dynamic]int, 0, 32)
+			defer delete(stk)
+			append(&stk, root)
+			for len(stk) > 0 {
+				u := pop(&stk)
+				if visited[u] { continue }
+				visited[u] = true
+				append(perm, u)
+				// Push children in reverse instruction order so first callee is visited first!
+				cs := callees[u]
+				for j := len(cs) - 1; j >= 0; j -= 1 {
+					v := cs[j]
+					if !visited[v] {
+						append(&stk, v)
+					}
+				}
 			}
 		}
-		sort_by_less(hot[:], proc(a, b: Hot_Item) -> bool {
-			if a.cnt != b.cnt { return a.cnt > b.cnt }
+
+		// 2a. Pack top frequently-called functions into 1-byte LEB128 slots (< 128) when beneficial.
+		leb1_slots := 128 - int(m.n_func_imports)
+		if leb1_slots > 0 && n_defs > leb1_slots {
+			Hot_Item :: struct { di: int, cnt: int }
+			hot := make([dynamic]Hot_Item, 0, n_defs)
+			defer delete(hot)
+			for di in 0 ..< n_defs {
+				if call_count[di] >= 3 {
+					append(&hot, Hot_Item{di = di, cnt = call_count[di]})
+				}
+			}
+			sort_by_less(hot[:], proc(a, b: Hot_Item) -> bool {
+				if a.cnt != b.cnt { return a.cnt > b.cnt }
+				return a.di < b.di
+			})
+			take := min(len(hot), leb1_slots)
+			for i in 0 ..< take {
+				di := hot[i].di
+				visited[di] = true
+				append(&perm, di)
+			}
+		}
+
+		// 2b. DFS call-graph traversal from start_func and exports.
+		if m.has_start && m.start_func >= m.n_func_imports {
+			dfs_from(int(m.start_func - m.n_func_imports), callees, visited, &perm)
+		}
+		for ex in m.exports {
+			if ex.kind == .Func && ex.index >= m.n_func_imports {
+				dfs_from(int(ex.index - m.n_func_imports), callees, visited, &perm)
+			}
+		}
+
+		// 2c. Cluster remaining unvisited functions (e.g. indirect-table-only) by (type_idx, size_bucket) + DFS!
+		Rem_Item :: struct {
+			di:      int,
+			ty:      u32,
+			sz_bkt:  int,
+		}
+		rem := make([dynamic]Rem_Item, 0, n_defs - len(perm))
+		defer delete(rem)
+		for di in 0 ..< n_defs {
+			if !visited[di] {
+				append(&rem, Rem_Item{
+					di     = di,
+					ty     = m.func_types[di],
+					sz_bkt = len(m.codes[di]) / 64,
+				})
+			}
+		}
+		sort_by_less(rem[:], proc(a, b: Rem_Item) -> bool {
+			if a.ty != b.ty { return a.ty < b.ty }
+			if a.sz_bkt != b.sz_bkt { return a.sz_bkt < b.sz_bkt }
 			return a.di < b.di
 		})
-		take := min(len(hot), leb1_slots)
-		for i in 0 ..< take {
-			di := hot[i].di
-			visited[di] = true
-			append(&perm, di)
+		for item in rem {
+			dfs_from(item.di, callees, visited, &perm)
 		}
-	}
-
-	// 2b. DFS call-graph traversal from start_func and exports.
-	if m.has_start && m.start_func >= m.n_func_imports {
-		dfs_from(int(m.start_func - m.n_func_imports), callees, visited, &perm)
-	}
-	for ex in m.exports {
-		if ex.kind == .Func && ex.index >= m.n_func_imports {
-			dfs_from(int(ex.index - m.n_func_imports), callees, visited, &perm)
-		}
-	}
-
-	// 2c. Cluster remaining unvisited functions (e.g. indirect-table-only) by (type_idx, size_bucket) + DFS!
-	Rem_Item :: struct {
-		di:      int,
-		ty:      u32,
-		sz_bkt:  int,
-	}
-	rem := make([dynamic]Rem_Item, 0, n_defs - len(perm))
-	defer delete(rem)
-	for di in 0 ..< n_defs {
-		if !visited[di] {
-			append(&rem, Rem_Item{
-				di     = di,
-				ty     = m.func_types[di],
-				sz_bkt = len(m.codes[di]) / 64,
-			})
-		}
-	}
-	sort_by_less(rem[:], proc(a, b: Rem_Item) -> bool {
-		if a.ty != b.ty { return a.ty < b.ty }
-		if a.sz_bkt != b.sz_bkt { return a.sz_bkt < b.sz_bkt }
-		return a.di < b.di
-	})
-	for item in rem {
-		dfs_from(item.di, callees, visited, &perm)
 	}
 
 	// Check if permutation is identity (skip rewrite if unchanged).

@@ -814,15 +814,20 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 		}
 	}
 
-	// v0.9.0 `--keep-funcs` override under `--profile` (emitted by `wasmshake bisect`).
+	// v0.9.0 `--keep-funcs` / `--keep-pattern` / `--keep-runtime` override under `--profile`.
 	merged_hot_defs: []bool
 	defer delete(merged_hot_defs)
+	pinned_defs: []bool
+	defer delete(pinned_defs)
 	if opts.has_profile && len(opts.keep_funcs) > 0 && len(opts.profile_hot_defs) > 0 {
-		merged_hot_defs = make([]bool, len(opts.profile_hot_defs))
+		n_hot := max(len(opts.profile_hot_defs), len(m.codes))
+		merged_hot_defs = make([]bool, n_hot)
 		copy(merged_hot_defs, opts.profile_hot_defs)
+		pinned_defs = make([]bool, n_hot)
 		for kf in opts.keep_funcs {
-			if int(kf) < len(merged_hot_defs) {
+			if int(kf) < n_hot {
 				merged_hot_defs[kf] = true
+				pinned_defs[kf] = true
 			}
 		}
 		opts.profile_hot_defs = merged_hot_defs
@@ -906,9 +911,10 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 			if !is_hot { continue }
 			if di == dl.start_def_idx { continue } // keep start_func passive-init offsets intact
 
+			is_pinned := di < len(pinned_defs) && pinned_defs[di]
 			sites_slice: []Block_Site = nil
 			bsid := 0
-			if do_blocks && len(all_sites[di]) > 0 {
+			if do_blocks && !is_pinned && len(all_sites[di]) > 0 {
 				sites_slice = all_sites[di][:]
 				bsid = base_sites[di]
 			}
@@ -919,7 +925,7 @@ shake_module :: proc(m: ^Module, raw_opts: Shake_Options, allocator := context.a
 				true,
 				sites_slice,
 				bsid,
-				opts.profile_hot_blocks if do_blocks else nil,
+				opts.profile_hot_blocks if (do_blocks && !is_pinned) else nil,
 				&prune_stats,
 			)
 			if perr != .None { return nil, report, perr }

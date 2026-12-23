@@ -38,6 +38,151 @@ fnv1a_64 :: proc(seed: u64, data: []u8) -> u64 {
 	return h
 }
 
+// Canonicalize non-parameter local indices (idx >= n_params) by first-use order in `body`,
+// preserving parameter indices (0 ..< n_params) and exact canonical valtypes in the locals
+// declaration header. Unreferenced non-parameter locals are omitted from the canonical key.
+@(private="file")
+canonicalize_locals_first_use :: proc(
+	body: []u8,
+	n_params: u32,
+	canon_type: []u32,
+	allocator := context.allocator,
+) -> ([]u8, bool, Error) {
+	r := reader_init(body)
+	n_groups, gerr := read_uleb32(&r)
+	if gerr != .None { return nil, false, gerr }
+	if n_groups == 0 {
+		return nil, false, .None
+	}
+
+	Vt_Span :: struct { off, size: int }
+	vt_arena := make([dynamic]u8, 0, int(n_groups) * 2)
+	defer delete(vt_arena)
+	group_vts := make([dynamic]Vt_Span, 0, bounded_cap(n_groups, reader_remaining(&r), 2))
+	defer delete(group_vts)
+	local_group := make([dynamic]int)
+	defer delete(local_group)
+
+	for _ in 0 ..< n_groups {
+		cnt, cerr := read_uleb32(&r)
+		if cerr != .None { return nil, false, cerr }
+		if int(cnt) > 1_000_000 || len(local_group) + int(cnt) > 1_000_000 {
+			return nil, false, .LEB_Overflow
+		}
+		vt_start := r.pos
+		b, berr := read_byte(&r)
+		if berr != .None { return nil, false, berr }
+		span_off := len(vt_arena)
+		if b == 0x63 || b == 0x64 {
+			ht, herr := read_sleb33(&r)
+			if herr != .None { return nil, false, herr }
+			write_byte(&vt_arena, b)
+			if ht >= 0 && int(ht) < len(canon_type) {
+				write_sleb33(&vt_arena, i64(canon_type[ht]))
+			} else {
+				write_sleb33(&vt_arena, ht)
+			}
+		} else {
+			write_bytes(&vt_arena, body[vt_start:r.pos])
+		}
+		gidx := len(group_vts)
+		append(&group_vts, Vt_Span{off = span_off, size = len(vt_arena) - span_off})
+		for _ in 0 ..< cnt {
+			append(&local_group, gidx)
+		}
+	}
+
+	expr_off := r.pos
+	n_decl := len(local_group)
+	if n_decl == 0 {
+		return nil, false, .None
+	}
+
+	UNSEEN :: max(u32)
+	local_remap := make([]u32, n_decl)
+	defer delete(local_remap)
+	for i in 0 ..< n_decl {
+		local_remap[i] = UNSEEN
+	}
+
+	canon_groups := make([dynamic]int, 0, min(n_decl, 64))
+	defer delete(canon_groups)
+	next_rank: u32 = 0
+
+	sr := reader_init(body[expr_off:])
+	for reader_remaining(&sr) > 0 {
+		inst_pos := sr.pos
+		op, serr := step_instruction(&sr)
+		if serr != .None { return nil, false, serr }
+		if op == 0x20 || op == 0x21 || op == 0x22 {
+			lr := reader_init(sr.data[inst_pos + 1 : sr.pos])
+			lidx, lerr := read_uleb32(&lr)
+			if lerr != .None { return nil, false, lerr }
+			if lidx >= n_params {
+				decl_i := int(lidx - n_params)
+				if decl_i >= n_decl {
+					return nil, false, .None
+				}
+				if local_remap[decl_i] == UNSEEN {
+					local_remap[decl_i] = n_params + next_rank
+					next_rank += 1
+					append(&canon_groups, local_group[decl_i])
+				}
+			}
+		}
+	}
+
+	// Build canonical RLE locals header.
+	Rle_Group :: struct { cnt: u32, span: Vt_Span }
+	rle := make([dynamic]Rle_Group, 0, min(len(canon_groups), 32))
+	defer delete(rle)
+	for gidx in canon_groups {
+		sp := group_vts[gidx]
+		vt := vt_arena[sp.off : sp.off + sp.size]
+		if len(rle) > 0 {
+			prev_sp := rle[len(rle) - 1].span
+			prev_vt := vt_arena[prev_sp.off : prev_sp.off + prev_sp.size]
+			if bytes.equal(prev_vt, vt) {
+				rle[len(rle) - 1].cnt += 1
+				continue
+			}
+		}
+		append(&rle, Rle_Group{cnt = 1, span = sp})
+	}
+
+	out := make([dynamic]u8, 0, len(body), allocator)
+	write_uleb32(&out, u32(len(rle)))
+	for grp in rle {
+		write_uleb32(&out, grp.cnt)
+		write_bytes(&out, vt_arena[grp.span.off : grp.span.off + grp.span.size])
+	}
+
+	// Emit expression with canonicalized non-parameter local indices.
+	rr := reader_init(body[expr_off:])
+	for reader_remaining(&rr) > 0 {
+		inst_pos := rr.pos
+		op, serr := step_instruction(&rr)
+		if serr != .None {
+			delete(out)
+			return nil, false, serr
+		}
+		if op == 0x20 || op == 0x21 || op == 0x22 {
+			lr := reader_init(rr.data[inst_pos + 1 : rr.pos])
+			lidx, _ := read_uleb32(&lr)
+			write_byte(&out, op)
+			if lidx >= n_params {
+				write_uleb32(&out, local_remap[int(lidx - n_params)])
+			} else {
+				write_uleb32(&out, lidx)
+			}
+		} else {
+			write_bytes(&out, rr.data[inst_pos : rr.pos])
+		}
+	}
+
+	return out[:], true, .None
+}
+
 compute_icf :: proc(
 	m: ^Module,
 	rc: ^Reachability,
@@ -132,6 +277,23 @@ compute_icf :: proc(
 			if rerr != .None {
 				icf_result_destroy(&res)
 				return Icf_Result{}, rerr
+			}
+
+			// Canonicalize non-parameter local indices in first-use order so semantically
+			// identical clones differing only in local numbering hash and compare equal.
+			if di < len(m.func_types) && int(m.func_types[di]) < len(m.types) {
+				if np, nperr := func_param_count(m.types[m.func_types[di]]); nperr == .None {
+					cnorm, did_canon, cerr := canonicalize_locals_first_use(norm, np, rc.canon_type)
+					if cerr != .None {
+						delete(norm)
+						icf_result_destroy(&res)
+						return Icf_Result{}, cerr
+					}
+					if did_canon {
+						delete(norm)
+						norm = cnorm
+					}
+				}
 			}
 
 			cty := rc.canon_type[m.func_types[di]]

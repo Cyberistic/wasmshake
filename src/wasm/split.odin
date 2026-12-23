@@ -1,6 +1,7 @@
 package wasm
 
 import "core:bytes"
+import "core:strings"
 
 // True On-Demand Lazy WebAssembly Module Splitting (`--profile` + `--on-cold=split`).
 //
@@ -25,6 +26,8 @@ Split_Report :: struct {
 	dead_funcs:            int,
 	hot_exports_sec:       int,
 	cold_data_moved_bytes: int,
+	outlined_regions:      int, // cold arms of hot functions moved to the secondary
+	outlined_bytes:        int,
 }
 
 Split_Output :: struct {
@@ -194,17 +197,76 @@ append_active_nonzero_chunks :: proc(
 	return bytes_emitted
 }
 
+// Collect non-stale custom sections to preserve on primary.wasm during splitting.
+// Always preserves `dylink.0` (required by Emscripten dynamic-linking loaders at instantiation),
+// and drops sections invalidated by index compaction/splitting (`linking`, `reloc.*`, `name`).
+@(private = "file")
+collect_primary_customs :: proc(m: ^Module, strip_custom: bool) -> [dynamic]Custom_Section {
+	out := make([dynamic]Custom_Section)
+	for c in m.customs {
+		if c.name == "dylink.0" {
+			append(&out, c)
+			continue
+		}
+		if strip_custom { continue }
+		if c.name == "linking" || c.name == "name" || strings.has_prefix(c.name, "reloc.") {
+			continue
+		}
+		append(&out, c)
+	}
+	return out
+}
+
 split_module :: proc(
-	m: ^Module,
-	opts: Shake_Options,
+	m_in: ^Module,
+	opts_in: Shake_Options,
 	allocator := context.allocator,
 ) -> (Split_Output, Error) {
 	context.allocator = allocator
 	out := Split_Output{
 		report = Split_Report{
-			orig_bytes = m.total_bytes,
-			orig_funcs = len(m.codes),
+			orig_bytes = m_in.total_bytes,
+			orig_funcs = len(m_in.codes),
 		},
+	}
+	// --prune-cold-blocks: a split cannot trap in a cold arm, so cold arms of hot functions move
+	// into new functions (outline.odin), which the split below places in the secondary.
+	m, opts := m_in, opts_in
+
+	// Merge `--keep-funcs` / `--keep-pattern` / `--keep-runtime` into hot_defs BEFORE outlining,
+	// and record `pinned_defs` so pinned runtime/goroutine functions stay intact in primary.
+	merged_hot_defs: []bool
+	defer delete(merged_hot_defs)
+	pinned_defs: []bool
+	defer delete(pinned_defs)
+	if len(opts.keep_funcs) > 0 {
+		n_hot := max(len(opts.profile_hot_defs), len(m_in.codes))
+		merged_hot_defs = make([]bool, n_hot)
+		if len(opts.profile_hot_defs) > 0 {
+			copy(merged_hot_defs, opts.profile_hot_defs)
+		}
+		pinned_defs = make([]bool, n_hot)
+		for kf in opts.keep_funcs {
+			if int(kf) < n_hot {
+				merged_hot_defs[kf] = true
+				pinned_defs[kf] = true
+			}
+		}
+		opts.profile_hot_defs = merged_hot_defs
+	}
+
+	ol: Outline_Output
+	defer outline_output_destroy(&ol)
+	if opts.prune_cold_blocks && len(opts.profile_hot_blocks) > 0 {
+		min_bf := opts.profile_min_blk_func if opts.profile_min_blk_func > 0 else DEFAULT_MIN_BLOCK_FUNC
+		min_ba := opts.profile_min_blk_arm if opts.profile_min_blk_arm > 0 else DEFAULT_MIN_BLOCK_ARM
+		if o, ok := outline_cold_regions(m_in, opts.profile_hot_defs, opts.profile_hot_blocks, min_bf, min_ba, pinned_defs); ok {
+			ol = o
+			m = &ol.mod
+			opts.profile_hot_defs = ol.hot_defs
+			out.report.outlined_regions = ol.report.regions
+			out.report.outlined_bytes = ol.report.moved_bytes
+		}
 	}
 
 	// Step 1: Full static reachability (to prune truly dead functions from BOTH primary and secondary).
@@ -994,6 +1056,9 @@ split_module :: proc(
 			append(&prim_elems, nseg)
 		}
 
+		prim_customs := collect_primary_customs(m, opts.strip_custom)
+		defer delete(prim_customs)
+
 		prim_mod: Module
 		prim_mod.types = prim_types
 		prim_mod.imports = prim_imports
@@ -1018,6 +1083,7 @@ split_module :: proc(
 		prim_mod.data_count = u32(len(prim_datas))
 		prim_mod.codes = prim_codes
 		prim_mod.datas = prim_datas
+		prim_mod.customs = prim_customs
 		prim_mod.total_bytes = m.total_bytes / 2 + 4096
 
 		out.primary_bytes = encode_module(&prim_mod, allocator)
@@ -1743,13 +1809,49 @@ partition_cold_chunks :: proc(
 }
 
 split_module_multi :: proc(
-	m: ^Module,
-	opts: Multi_Split_Options,
+	m_in: ^Module,
+	opts_in: Multi_Split_Options,
 	allocator := context.allocator,
 ) -> (Multi_Split_Output, Error) {
 	context.allocator = allocator
 	out := Multi_Split_Output{
-		orig_bytes = m.total_bytes,
+		orig_bytes = m_in.total_bytes,
+	}
+
+	m, opts := m_in, opts_in
+
+	// Merge `--keep-funcs` / `--keep-pattern` / `--keep-runtime` into hot_defs BEFORE outlining,
+	// and record `pinned_defs` so pinned runtime/goroutine functions stay intact in primary.
+	merged_hot_defs: []bool
+	defer delete(merged_hot_defs)
+	pinned_defs: []bool
+	defer delete(pinned_defs)
+	if len(opts.shake.keep_funcs) > 0 {
+		n_hot := max(len(opts.shake.profile_hot_defs), len(m_in.codes))
+		merged_hot_defs = make([]bool, n_hot)
+		if len(opts.shake.profile_hot_defs) > 0 {
+			copy(merged_hot_defs, opts.shake.profile_hot_defs)
+		}
+		pinned_defs = make([]bool, n_hot)
+		for kf in opts.shake.keep_funcs {
+			if int(kf) < n_hot {
+				merged_hot_defs[kf] = true
+				pinned_defs[kf] = true
+			}
+		}
+		opts.shake.profile_hot_defs = merged_hot_defs
+	}
+
+	ol: Outline_Output
+	defer outline_output_destroy(&ol)
+	if opts.shake.prune_cold_blocks && len(opts.shake.profile_hot_blocks) > 0 {
+		min_bf := opts.shake.profile_min_blk_func if opts.shake.profile_min_blk_func > 0 else DEFAULT_MIN_BLOCK_FUNC
+		min_ba := opts.shake.profile_min_blk_arm if opts.shake.profile_min_blk_arm > 0 else DEFAULT_MIN_BLOCK_ARM
+		if o, ok := outline_cold_regions(m_in, opts.shake.profile_hot_defs, opts.shake.profile_hot_blocks, min_bf, min_ba, pinned_defs); ok {
+			ol = o
+			m = &ol.mod
+			opts.shake.profile_hot_defs = ol.hot_defs
+		}
 	}
 
 	// Step 1: Full static reachability.
@@ -2570,6 +2672,9 @@ split_module_multi :: proc(
 			append(&prim_elems, nseg)
 		}
 
+		prim_customs := collect_primary_customs(m, opts.shake.strip_custom)
+		defer delete(prim_customs)
+
 		prim_mod: Module
 		prim_mod.types = prim_types
 		prim_mod.imports = prim_imports
@@ -2594,6 +2699,7 @@ split_module_multi :: proc(
 		prim_mod.data_count = u32(len(prim_datas))
 		prim_mod.codes = prim_codes
 		prim_mod.datas = prim_datas
+		prim_mod.customs = prim_customs
 		prim_mod.total_bytes = m.total_bytes / 2 + 4096
 
 		out.primary_bytes = encode_module(&prim_mod, allocator)

@@ -303,11 +303,15 @@ async function instantiateArrayBuffer(binaryFile, imports) {
 export async function runPatchedEmscripten(Module) {
   var binary = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
   ${patchedGlue}
-  const inst = await instantiateArrayBuffer('ignored.wasm', Module.imports);
+  const result = await instantiateArrayBuffer('ignored.wasm', Module.imports);
+  if (!result || !result.instance || result.module !== Module.wasmModule) {
+    throw new Error('Expected WebAssembly.instantiate(BufferSource, imports) { instance, module } contract');
+  }
+  const inst = result.instance;
   const cb = addFunction((a, b) => a * 10 + b, 'iii');
   const res = inst.exports.invoke_rw_cb(cb, 4, 2);
   removeFunction(cb);
-  return { cb, res };
+  return { cb, res, hasModule: result.module === Module.wasmModule };
 }
 `);
     const { runPatchedEmscripten } = await import(`file://${emsTestPath}`);
@@ -317,6 +321,7 @@ export async function runPatchedEmscripten(Module) {
       __wsAddFunction: rt.addFunction,
       __wsRemoveFunction: rt.removeFunction,
     });
+    assert.equal(emsRes.hasModule, true, 'Patched Emscripten glue must resolve to { instance, module }');
     assert.equal(emsRes.res, 42, 'Patched Emscripten glue must execute live JS callback in locked-down workerd!');
     assert.deepEqual(rt.activeSlots(), []);
 

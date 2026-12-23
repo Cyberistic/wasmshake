@@ -25,13 +25,15 @@ import "core:fmt"
 // `memory.init` sources can never read pruned bytes.
 
 Data_Guard_Spec :: struct {
-	fn_guard_load: u32,   // full funcidx of (i32, i32, i32) -> i32 guard_load helper
-	fn_guard_word: u32,   // full funcidx of (i32) -> i64 guard_word helper
-	dmin:          u64,   // inclusive start of guarded byte region
-	dmax:          u64,   // exclusive end of guarded byte region (== dmin + n_blocks << shift)
-	shift:         u32,   // log2(block_size)
-	n_blocks:      u32,   // number of blocks covering [dmin, dmax)
-	pruned_words:  []u64, // bit (b & 63) of pruned_words[b >> 6] == 1 iff block b is pruned
+	fn_guard_load:   u32,   // full funcidx of (i32, i32, i32) -> i32 guard_load helper
+	fn_guard_word:   u32,   // full funcidx of (i32) -> i64 guard_word helper
+	dmin:            u64,   // inclusive start of guarded byte region (relative to base_gidx if has_base_global)
+	dmax:            u64,   // exclusive end of guarded byte region (== dmin + n_blocks << shift)
+	shift:           u32,   // log2(block_size)
+	n_blocks:        u32,   // number of blocks covering [dmin, dmax)
+	has_base_global: bool,  // true for PIC/dylink guards relative to global.get base_gidx
+	base_gidx:       u32,   // global index in shaken module b (when has_base_global)
+	pruned_words:    []u64, // bit (b & 63) of pruned_words[b >> 6] == 1 iff block b is pruned
 }
 
 Guard_Verify_Report :: struct {
@@ -46,8 +48,9 @@ Guard_Verify_Report :: struct {
 	guard_sites:    int,
 }
 
-// Callback type so `verify_shake.odin` can plug its `same_inst` closure directly into `verify_guarded_body`.
+// Callback types so `verify_shake.odin` can plug its `same_inst` and `probe_hit` closures directly into `verify_guarded_body`.
 Guard_Same_Inst_Proc :: #type proc(user_data: rawptr, ia: []u8, opa: u8, ib: []u8) -> bool
+Guard_Probe_Hit_Proc :: #type proc(user_data: rawptr, ia: []u8, opa: u8, ib: []u8, pa: int)
 
 data_guard_spec_destroy :: proc(spec: ^Data_Guard_Spec, allocator := context.allocator) {
 	delete(spec.pruned_words, allocator)
@@ -167,24 +170,72 @@ parse_guard_word_body :: proc(body: []u8, expected_words: int, allocator := cont
 	return words, true
 }
 
-// Try to parse a candidate `(i32, i32, i32) -> i32` body as `emit_guard_load_fn` (constant-offset mode).
+// Try to parse a candidate `(i32, i32, i32) -> i32` body as `emit_guard_load_fn`
+// (both constant-offset `n_grp == 2` and PIC/dylink `has_base_global` `n_grp == 3` modes).
 @(private = "file")
-try_parse_guard_load_body :: proc(body: []u8) -> (dmin, dmax: u64, shift, n_blocks, fn_word: u32, ok: bool) {
+try_parse_guard_load_body :: proc(body: []u8) -> (dmin, dmax: u64, shift, n_blocks, fn_word: u32, has_base_global: bool, base_gidx: u32, ok: bool) {
 	// Extract the key immediates from the canonical emit_guard_load_fn layout, then prove
-	// byte-for-byte equality against `emit_guard_load_fn(dmin, dmax, shift, n_blocks, fn_word)`.
+	// byte-for-byte equality against `emit_guard_load_fn(...)`.
 	r := reader_init(body)
 	n_grp, e0 := read_uleb32(&r)
-	if e0 != .None || n_grp != 2 { return }
+	if e0 != .None || (n_grp != 2 && n_grp != 3) { return }
 	c0, e1 := read_uleb32(&r); t0, e2 := read_byte(&r)
 	c1, e3 := read_uleb32(&r); t1, e4 := read_byte(&r)
 	if e1 != .None || e2 != .None || e3 != .None || e4 != .None { return }
 	if c0 != 2 || t0 != 0x7E || c1 != 2 || t1 != 0x7F { return }
+	if n_grp == 3 {
+		c2, e5 := read_uleb32(&r); t2, e6 := read_byte(&r)
+		if e5 != .None || e6 != .None || c2 != 2 || t2 != 0x7E { return }
+		has_base_global = true
 
-	// Walk instructions to collect:
-	//   - first `i64.const` -> dmax
-	//   - second `i64.const` -> dmin
+		// Parse prefix:
+		//   global.get base_gidx; i64.extend_i32_u; [i64.const dmin; i64.add;]
+		//   local.tee 7; i64.const (dmax - dmin); i64.add; local.set 8
+		op0, pe0 := read_byte(&r)
+		if pe0 != .None || op0 != 0x23 { return }
+		bg, pe1 := read_uleb32(&r)
+		if pe1 != .None { return }
+		base_gidx = bg
+		op1, pe2 := read_byte(&r)
+		if pe2 != .None || op1 != 0xAD { return }
+
+		op2, pe3 := read_byte(&r)
+		if pe3 != .None { return }
+		if op2 == 0x42 {
+			v_dmin, pe4 := read_sleb64(&r)
+			if pe4 != .None || v_dmin <= 0 { return }
+			dmin = u64(v_dmin)
+			op_add, pe5 := read_byte(&r)
+			if pe5 != .None || op_add != 0x7C { return }
+			op_tee, pe6 := read_byte(&r)
+			if pe6 != .None || op_tee != 0x22 { return }
+		} else if op2 == 0x22 {
+			dmin = 0
+		} else {
+			return
+		}
+		l7, pe7 := read_uleb32(&r)
+		if pe7 != .None || l7 != 7 { return }
+
+		op_span, pe8 := read_byte(&r)
+		if pe8 != .None || op_span != 0x42 { return }
+		v_span, pe9 := read_sleb64(&r)
+		if pe9 != .None || v_span <= 0 { return }
+		if u64(v_span) > max(u64) - dmin { return }
+		dmax = dmin + u64(v_span)
+
+		op_add2, pe10 := read_byte(&r)
+		if pe10 != .None || op_add2 != 0x7C { return }
+		op_set8, pe11 := read_byte(&r)
+		if pe11 != .None || op_set8 != 0x21 { return }
+		l8, pe12 := read_uleb32(&r)
+		if pe12 != .None || l8 != 8 { return }
+	}
+
+	// Walk remaining instructions to collect:
+	//   - (if !has_base_global) first `i64.const` -> dmax, second `i64.const` -> dmin
 	//   - first `i64.shr_u` preceded by `i64.const` -> shift
-	//   - first `i32.const` after `if (result i32)` (`0x04 0x7F`) in b_hi block -> n_blocks - 1
+	//   - first `i32.const` after 2nd `if (result i32)` (`0x04 0x7F`) in b_hi block -> n_blocks - 1
 	//   - first `call` -> fn_word
 	i64_consts := [8]i64{}
 	n_i64 := 0
@@ -233,18 +284,20 @@ try_parse_guard_load_body :: proc(body: []u8) -> (dmin, dmax: u64, shift, n_bloc
 		prev_op = op
 	}
 
-	if n_i64 < 2 || !found_shift || !found_nblk || !found_call { return }
-	if i64_consts[0] <= 0 || i64_consts[1] < 0 { return }
-	dmax = u64(i64_consts[0])
-	dmin = u64(i64_consts[1])
+	if !found_shift || !found_nblk || !found_call { return }
+	if !has_base_global {
+		if n_i64 < 2 || i64_consts[0] <= 0 || i64_consts[1] < 0 { return }
+		dmax = u64(i64_consts[0])
+		dmin = u64(i64_consts[1])
+	}
 	if dmin >= dmax || u64(n_blocks) == 0 { return }
 	expected_blocks := ((dmax - dmin) + (u64(1) << shift) - 1) >> shift
 	if expected_blocks != u64(n_blocks) { return }
 
 	// Re-synthesize canonical bytes and require EXACT byte-for-byte equality!
-	canon := emit_guard_load_fn(dmin, dmax, shift, n_blocks, fn_word, false, 0, context.temp_allocator)
+	canon := emit_guard_load_fn(dmin, dmax, shift, n_blocks, fn_word, has_base_global, base_gidx, context.temp_allocator)
 	if !bytes.equal(body, canon) { return }
-	return dmin, dmax, shift, n_blocks, fn_word, true
+	return dmin, dmax, shift, n_blocks, fn_word, has_base_global, base_gidx, true
 }
 
 // Discover and verify the canonical data-guard helper pair in shaken module `b`.
@@ -257,8 +310,18 @@ detect_data_guard :: proc(b: ^Module, allocator := context.allocator) -> (spec: 
 		if int(tidx) >= len(b.types) { continue }
 		if !bytes.equal(b.types[tidx].raw, GUARD_LOAD_TYPE_RAW[:]) { continue }
 
-		dmin, dmax, shift, n_blocks, fn_word, ok := try_parse_guard_load_body(b.codes[di])
+		dmin, dmax, shift, n_blocks, fn_word, has_bg, base_gidx, ok := try_parse_guard_load_body(b.codes[di])
 		if !ok { continue }
+
+		if has_bg {
+			if base_gidx >= b.n_global_imports {
+				return {}, false, "data guard base global must be an imported immutable i32 global"
+			}
+			imp := nth_import(b, .Global, base_gidx)
+			if imp == nil || len(imp.raw_desc) != 2 || imp.raw_desc[0] != 0x7F || imp.raw_desc[1] != 0 {
+				return {}, false, "data guard base global must be an imported immutable i32 global"
+			}
+		}
 
 		if fn_word < b.n_func_imports || fn_word >= total_func_count(b) {
 			return {}, false, "data guard word helper index out of range"
@@ -275,13 +338,15 @@ detect_data_guard :: proc(b: ^Module, allocator := context.allocator) -> (spec: 
 		}
 
 		spec = Data_Guard_Spec{
-			fn_guard_load = b.n_func_imports + u32(di),
-			fn_guard_word = fn_word,
-			dmin          = dmin,
-			dmax          = dmax,
-			shift         = shift,
-			n_blocks      = n_blocks,
-			pruned_words  = words,
+			fn_guard_load   = b.n_func_imports + u32(di),
+			fn_guard_word   = fn_word,
+			dmin            = dmin,
+			dmax            = dmax,
+			shift           = shift,
+			n_blocks        = n_blocks,
+			has_base_global = has_bg,
+			base_gidx       = base_gidx,
+			pruned_words    = words,
 		}
 		return spec, true, ""
 	}
@@ -291,22 +356,25 @@ detect_data_guard :: proc(b: ^Module, allocator := context.allocator) -> (spec: 
 // --- Step 2: Verify initial memory image differs ONLY inside pruned blocks ---
 
 @(private = "file")
-guard_memory_image :: proc(m: ^Module, allocator := context.allocator) -> (img: []u8, reason: string) {
+guard_memory_image :: proc(m: ^Module, allocator := context.allocator) -> (img: []u8, reason: string, base: i64) {
 	size := 0
+	base = -2
 	for d in m.datas {
 		if d.flags == 1 { continue }
-		if d.mem_idx != 0 { return nil, "multi-memory data is not supported" }
-		off, ok := eval_const_i32_expr(d.offset_expr)
-		if !ok || off < 0 { return nil, "data segment offset is not a constant" }
-		size = max(size, int(off) + len(d.bytes))
+		if d.mem_idx != 0 { return nil, "multi-memory data is not supported", -1 }
+		so, ok := seg_offset(m, d.offset_expr)
+		if !ok || so.off < 0 { return nil, "data segment offset is not a constant", -1 }
+		if base == -2 { base = so.base } else if base != so.base { return nil, "data segments use different bases", -1 }
+		size = max(size, int(so.off) + len(d.bytes))
 	}
+	if base == -2 { base = -1 }
 	img = make([]u8, size, allocator)
 	for d in m.datas {
 		if d.flags == 1 { continue }
-		off, _ := eval_const_i32_expr(d.offset_expr)
-		copy(img[int(off):], d.bytes)
+		so, _ := seg_offset(m, d.offset_expr)
+		copy(img[int(so.off):], d.bytes)
 	}
-	return img, ""
+	return img, "", base
 }
 
 // Check that `addr` falls inside a block whose bit is 1 in `spec.pruned_words`.
@@ -322,10 +390,30 @@ guard_spec_covers_addr :: proc(spec: ^Data_Guard_Spec, addr: u64) -> bool {
 // Prove that initial memory-0 images of `a` and `b` differ ONLY inside blocks marked pruned in `spec`.
 verify_guarded_memory :: proc(a, b: ^Module, spec: ^Data_Guard_Spec) -> (memory_bytes: int, pruned_bytes: int, reason: string) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	ia, r1 := guard_memory_image(a, context.temp_allocator)
+	ia, r1, base_a := guard_memory_image(a, context.temp_allocator)
 	if r1 != "" { return 0, 0, r1 }
-	ib, r2 := guard_memory_image(b, context.temp_allocator)
+	ib, r2, base_b := guard_memory_image(b, context.temp_allocator)
 	if r2 != "" { return 0, 0, r2 }
+
+	if spec.has_base_global {
+		if spec.base_gidx >= b.n_global_imports {
+			return 0, 0, "data guard base global must be an imported immutable i32 global"
+		}
+		imp := nth_import(b, .Global, spec.base_gidx)
+		if imp == nil || len(imp.raw_desc) != 2 || imp.raw_desc[0] != 0x7F || imp.raw_desc[1] != 0 {
+			return 0, 0, "data guard base global must be an imported immutable i32 global"
+		}
+		if len(ia) > 0 && (base_a < 0 || !same_base(a, b, base_a, i64(spec.base_gidx))) {
+			return 0, 0, "guarded data segments do not match guard base global"
+		}
+		if len(ib) > 0 && base_b != i64(spec.base_gidx) {
+			return 0, 0, "shaken data segments do not match guard base global"
+		}
+	} else {
+		if (len(ia) > 0 && base_a != -1) || (len(ib) > 0 && base_b != -1) {
+			return 0, 0, "data segments use a base global but data guard uses constant offsets"
+		}
+	}
 
 	n := max(len(ia), len(ib))
 	for addr in 0 ..< n {
@@ -449,6 +537,7 @@ consume_call_guard :: proc(rb: ^Reader, spec: ^Data_Guard_Spec, off, width: u32)
 // with c and span recomputed here from the verified spec, and $t a fresh i32 scratch local.
 @(private = "file")
 consume_filtered_guard :: proc(rb: ^Reader, spec: ^Data_Guard_Spec, off, width: u32, np: int, tb: []string, lrev: []u32, scratch: []bool) -> bool {
+	if spec.has_base_global { return false }
 	c, span, ok := guard_filter_consts(Guard_Filter{enabled = true, dmin = spec.dmin, dmax = spec.dmax}, off, width)
 	if !ok { return false }
 	i0, o0, e0 := vg_next_inst(rb)
@@ -473,12 +562,13 @@ consume_filtered_guard :: proc(rb: ^Reader, spec: ^Data_Guard_Spec, off, width: 
 // `spec.fn_guard_load` with matching (offset, width) and scratch locals strictly disjoint from
 // all original locals.
 verify_guarded_body :: proc(
-	spec:      ^Data_Guard_Spec,
-	params:    []u8,
-	body_a:    []u8,
-	body_b:    []u8,
-	user_data: rawptr,
-	same_inst: Guard_Same_Inst_Proc,
+	spec:         ^Data_Guard_Spec,
+	params:       []u8,
+	body_a:       []u8,
+	body_b:       []u8,
+	user_data:    rawptr,
+	same_inst:    Guard_Same_Inst_Proc,
+	probe_hit_cb: Guard_Probe_Hit_Proc = nil,
 ) -> (
 	guard_sites: int,
 	reason:      string,
@@ -509,6 +599,7 @@ verify_guarded_body :: proc(
 		ib, opb, eb := vg_next_inst(&rb)
 		if eb != .None { return guard_sites, "truncated shaken body" }
 		if opb == 0x00 && opa != 0x00 {
+			if probe_hit_cb != nil { probe_hit_cb(user_data, ia, opa, ib, pa) }
 			ra.pos = pa
 			if vg_skip_arm(&ra) != .None || vg_skip_arm(&rb) != .None {
 				return guard_sites, "truncated body after inserted trap"
@@ -600,6 +691,7 @@ verify_guarded_body :: proc(
 			if e_ld != .None || !same_inst(user_data, ia, opa, ib_load) {
 				return guard_sites, fmt.tprintf("guarded load instruction changed (% x -> % x)", ia, ib_load)
 			}
+			if probe_hit_cb != nil { probe_hit_cb(user_data, ia, opa, rb.data[pb:rb.pos], pa) }
 			guard_sites += 1
 			continue
 		}
@@ -625,6 +717,7 @@ verify_guarded_body :: proc(
 			continue
 		}
 
+		if probe_hit_cb != nil { probe_hit_cb(user_data, ia, opa, ib, pa) }
 		if same_inst(user_data, ia, opa, ib) {
 			if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { depth += 1 }
 			if opa == 0x0B || opa == 0x18 { depth -= 1 }

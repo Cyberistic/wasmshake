@@ -216,7 +216,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 1. **Pre-Compiled Cloudflare Workers Callback Trampoline Pool (`src/wasm/trampolines.odin`, `--cf-trampolines[=spec]`, DEFAULT ON in `wasmshake edge`)**:
    - Inspects `table 0` (`funcref`) and reserves a compact trampoline pool at the **end** of the table (growing `table.min` safely, **0 existing slot shifts**; creates exported `__indirect_function_table` only when explicitly forced on a table-less module).
    - Default 22-slot pool (`v:2,vi:4,vii:4,viii:2,ii:4,iii:4,iiii:2`) adds only **`+454 B` raw (`+227 B` gz)**: one `__ws_cb.invoke_<sig>(slot_idx, ...)` import per signature + tiny ~8-byte defined trampolines + one active `elem` segment, emitting a `trampolines` slot manifest in `edge-manifest.json` / `--report-json` and auto-wiring strict-TS trampoline runtime into generated `worker.ts`.
-   - **`wasmshake-plugin/cf-workers` (`packages/wasmshake-plugin/cf-workers.mjs`)**: exports `createCfTrampolineRuntime(manifest)` (`imports`, `addFunction`, `removeFunction`, `activeSlots`) and `patchEmscriptenForWorkers(jsSource)` (rewrites unmodified Emscripten `addFunction`/`removeFunction`/`convertJsFunctionToWasm`/`WebAssembly.instantiate`). Verified live in a strict `workerd` lockdown that **throws** on `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`, `WebAssembly.instantiateStreaming`, `WebAssembly.instantiate(ArrayBuffer)`, `eval`, and `new Function`!
+   - **`wasmshake/cf-workers` (`packages/wasmshake-plugin/cf-workers.mjs`)**: exports `createCfTrampolineRuntime(manifest)` (`imports`, `addFunction`, `removeFunction`, `activeSlots`) and `patchEmscriptenForWorkers(jsSource)` (rewrites unmodified Emscripten `addFunction`/`removeFunction`/`convertJsFunctionToWasm`/`WebAssembly.instantiate`). Verified live in a strict `workerd` lockdown that **throws** on `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`, `WebAssembly.instantiateStreaming`, `WebAssembly.instantiate(ArrayBuffer)`, `eval`, and `new Function`!
 
 2. **Production-Hardened 5-Codec Cloudflare Workers Free-Tier `next-image-transformation` ([`examples/edge-image-transform/`](examples/edge-image-transform/))**:
    - **All 5 shaken codecs in ONE Free-Tier Worker**: `photon` (`122.1 KiB` gz) + `mozjpeg_dec` (`24.1 KiB` gz) + `webp_enc` (`55.8 KiB` gz) + `libheif` (`157.2 KiB` gz) + **`avif_enc` (`327.0 KiB` gz, down from `1,099.1 KiB` gz!)** + `worker.mjs` (`56.7 KiB` gz) = **`742.8 KiB` gzipped** (`591.5 KiB` brotli) — **72.5%** of the 1,024 KiB Cloudflare Free-Tier cap (**281.2 KiB headroom!**).
@@ -315,7 +315,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 
 1. **Full Strict TypeScript Typesafety (`wasmshake dts` + `generateDtsInProcess` + `emitDts`)**:
    - Emits `WasmImports`, `WasmExports` (ONLY surviving exports — calling any pruned export is a **compile-time TypeScript error** proven with `@ts-expect-error`!), `Readonly<WebAssembly.Global<...>>` vs mutable `WebAssembly.Global<...>`, multi-value tuple returns (`readonly [number, bigint]`), `name`-section parameter names, `instantiate(...)`, and typed `SplitWasmInstance<HotExports, ColdChunkExports>` when `--split-manifest` is given.
-   - Bundled in self-hosted `wasmshake.wasm` (`generateDtsInProcess` byte-for-byte identical to native CLI), Vite/Rollup/esbuild `emitDts: true | string`, and `wasmshake-plugin/client` (`*.wasm?shake`).
+   - Bundled in self-hosted `wasmshake.wasm` (`generateDtsInProcess` byte-for-byte identical to native CLI), Vite/Rollup/esbuild `emitDts: true | string`, and `wasmshake/client` (`*.wasm?shake`).
 2. **Binary Supercompilation / Partial Evaluation (`wasmshake specialize`)**:
    - Futamura projection #1 directly on raw `.wasm` binaries (zero source code): propagates constant `i32`/`i64`/`f32`/`f64` arguments through locals, immutable globals, arithmetic/bitwise/comparison/conversion ops, **read-only linear memory `.data` loads**, `select`, `br_if`, `if`/`else`, `br_table` switch ladders, and bounded transitive internal callees, narrowing exported signatures & `.d.ts` automatically (or preserving ABI with `--keep-signature`).
 3. **Multi-Chunk Co-Execution Lazy Splitting (`wasmshake split --clusters=K` / `--cluster-traces=...`)**:
@@ -338,7 +338,7 @@ npx wasmshake bisect --wasm=app.wasm --profile=trace.json --test=check.mjs --mod
 
 **v0.5.0** breaks through the **startup initialization wall** (`__wasm_call_ctors`, `OrtInit`, ONNX protobuf parsing & graph optimization, `tfjs` init, `libheif` decoder registration) with **4 pure `.wasm → .wasm` zero-source levers**:
 
-1. **Wizer-Style Build-Time Pre-Initialization (`expose-globals` + `preinit` + `wasmshake-plugin/preinit`)**: Exports internal mutable scalar globals (`__ws_g_<idx>`) + memory (`__ws_mem`), snapshots post-init globals & sparse non-zero linear memory into compact `WSS1` binary format, raises `memory[0]` min pages if needed, patches mutable global initializers to exact constants, neutralizes `--drop-start` and `--noop=fn[=ret]` one-shot init functions, and reconstructs zero-trimmed active `.data` segments. Following up with inference-only trace + shake eliminates ~17,400 unused ONNX Runtime functions (kernel registration + ONNX protobuf parser + graph optimizer) AND shrinks startup latency by **13–26×**!
+1. **Wizer-Style Build-Time Pre-Initialization (`expose-globals` + `preinit` + `wasmshake/preinit`)**: Exports internal mutable scalar globals (`__ws_g_<idx>`) + memory (`__ws_mem`), snapshots post-init globals & sparse non-zero linear memory into compact `WSS1` binary format, raises `memory[0]` min pages if needed, patches mutable global initializers to exact constants, neutralizes `--drop-start` and `--noop=fn[=ret]` one-shot init functions, and reconstructs zero-trimmed active `.data` segments. Following up with inference-only trace + shake eliminates ~17,400 unused ONNX Runtime functions (kernel registration + ONNX protobuf parser + graph optimizer) AND shrinks startup latency by **13–26×**!
 2. **Finer-Grained `.data` Tracing (`--data-block=32` / `64`)**: Upgraded 2-level `64×64` `br_table` bitmask dispatch supports up to `4,096` packed `i64` globals (`262,144` blocks = **16 MiB @ 64 B** or **8 MiB @ 32 B**), shaving an extra `10–55 KB` off multi-MB C++/Rust `.data` sections.
 3. **Pure-Odin Post-Shake Bytecode Optimizer (`--opt`)**: Iterative peephole & CFG cleanup (`nop`, `const/local.get/global.get + drop`, `local.tee + drop`, empty `else`, empty `if`, untargeted void `block`, `if unreachable else B end`), size-guarded Dead-Argument Elimination (DAE) on internal non-address-taken functions, and size-guarded tiny leaf function inlining (`<= 16 B`, 0 locals, no control flow).
 4. **Function Reordering (`--reorder-funcs`, opt-in)**: Packs frequently-called functions into 1-byte LEB128 slots (`< 128`) and orders remaining functions by DFS call-graph locality + `(type, size)` clustering. This shrinks the raw file; the compressed effect depends on the module and can be negative, so measure (or let `auto` decide).
@@ -364,14 +364,14 @@ Every row below is verified by `examples/real-world-ts/run_all.mjs` (plus `scrip
 - **`@imagemagick/magick-wasm`**: `14.92 MiB → 704.8 KiB` primary (**`-95.39%`** initial payload!), moving **`2.42 MiB`** of cold `.data` to `secondary.wasm` (restored automatically on first lazy `blur` + `rotate` call!)
 - **`onnxruntime-web`**: `14.16 MiB → 4.20 MiB` primary (**`-70.35%`** initial payload!), moving **`663.0 KiB`** of passive `.data` to `secondary.wasm` active segments (restored automatically on first lazy Transformer Block inference!)
 
-### Bundler Plugin (`wasmshake-plugin`)
+### Bundler Plugin (`wasmshake`)
 
 Zero-config post-AST-DCE plugins for **Vite**, **Rollup**, **Rolldown**, and **esbuild** live in [`packages/wasmshake-plugin/`](packages/wasmshake-plugin/) (see [`packages/wasmshake-plugin/README.md`](packages/wasmshake-plugin/README.md)):
 
 ```ts
 // vite.config.ts (also works in rollup.config.mjs / rolldown.config.mjs)
 import { defineConfig } from 'vite';
-import { wasmshakeVitePlugin } from 'wasmshake-plugin/vite';
+import { wasmshakeVitePlugin } from 'wasmshake/vite';
 
 export default defineConfig({
   plugins: [
@@ -390,7 +390,7 @@ export default defineConfig({
 ```js
 // esbuild
 import * as esbuild from 'esbuild';
-import { wasmshakeEsbuildPlugin } from 'wasmshake-plugin/esbuild';
+import { wasmshakeEsbuildPlugin } from 'wasmshake/esbuild';
 
 await esbuild.build({
   entryPoints: ['src/index.ts'],
@@ -418,7 +418,7 @@ Stripped `.wasm` binaries merge all static constants into opaque active `.data` 
    - **Odin**: `odin build . -target:js_wasm32 -o:size -extra-linker-flags:"--emit-relocs --gc-sections"`
    - **C / Clang**: `clang --target=wasm32 -Os -Wl,--emit-relocs,--gc-sections,--no-entry ...`
    - **Rust**: `RUSTFLAGS="-C link-arg=--emit-relocs" cargo build --target wasm32-unknown-unknown --release`
-3. **Shake with `--gc-data-relocs --strip-custom`** (or `gcDataRelocs: true` in `wasmshake-plugin`). `wasmshake` traces transitive `DATA` symbol reachability from live functions, zeros dead symbols in place (zero address shifts), splits them out with `--trim-data-zeros`, and strips the relocation custom sections from the output binary.
+3. **Shake with `--gc-data-relocs --strip-custom`** (or `gcDataRelocs: true` in `wasmshake`). `wasmshake` traces transitive `DATA` symbol reachability from live functions, zeros dead symbols in place (zero address shifts), splits them out with `--trim-data-zeros`, and strips the relocation custom sections from the output binary.
 
 ---
 
@@ -443,10 +443,10 @@ Reproducible via `node scripts/verify_ml_gauntlet.mjs` (every row passes `wasmsh
 | **`@swc/wasm-web`** (Rust `wasm-bindgen`) | 17.73 MiB | -1.63% | **2.97 MiB (-83.26%)** / **748.3 KiB (-77.60%)** | **3.04 MiB (-82.88%)** / **763.3 KiB (-77.16%)** | 14.68 MiB | 850 / 17,611 | **6.23×** (21.5ms → 3.5ms) | 100% Exact JS (3 unseen TS→JS → lazy `minifySync`) |
 | **Static `--emit-relocs` ML Kernels** (`nn_kernels.wasm`) | 45.4 KiB | — | **1.5 KiB (-96.60%)** via static `--gc-relocs` *(zero tracing!)* | — | — | 6 / 22 (3/9 table slots, 40.3 KB → 155 B `.rodata`) | — | 100% Bit-Exact float32 (5 unseen inputs) |
 
-Drop-in lazy split instantiation via `wasmshake-plugin/split`:
+Drop-in lazy split instantiation via `wasmshake/split`:
 
 ```ts
-import { instantiateSplitWasm } from 'wasmshake-plugin/split';
+import { instantiateSplitWasm } from 'wasmshake/split';
 
 const { instance, getStats } = await instantiateSplitWasm(
   primaryBytes,

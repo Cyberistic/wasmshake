@@ -166,15 +166,30 @@ parse_canon_opts :: proc(r: ^Reader, origin: ^Comp_Func_Origin) -> Error {
 	return .None
 }
 
+MAX_COMPONENT_DEPTH :: 32
+
 shake_component :: proc(
 	data: []u8,
 	opts := Component_Shake_Options{},
+	allocator := context.allocator,
+) -> ([]u8, Component_Shake_Report, Error) {
+	return shake_component_depth(data, opts, 0, allocator)
+}
+
+@(private="file")
+shake_component_depth :: proc(
+	data: []u8,
+	opts: Component_Shake_Options,
+	depth: int,
 	allocator := context.allocator,
 ) -> ([]u8, Component_Shake_Report, Error) {
 	context.allocator = allocator
 	rep: Component_Shake_Report
 	rep.orig_bytes = len(data)
 
+	if depth > MAX_COMPONENT_DEPTH {
+		return nil, rep, .Unsupported_Section
+	}
 	if !is_component_binary(data) {
 		return nil, rep, .Invalid_Magic
 	}
@@ -376,7 +391,7 @@ shake_component :: proc(
 			sr := reader_init(sec.payload)
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { analysis_conservative = true; break }
-			entries := make([dynamic]Comp_Export_Entry, 0, int(cnt))
+			entries := make([dynamic]Comp_Export_Entry, 0, bounded_cap(cnt, reader_remaining(&sr), 4))
 			parse_ok := true
 			for _ in 0 ..< cnt {
 				estart := sr.pos
@@ -554,10 +569,20 @@ shake_component :: proc(
 				if ent.sort == 0x01 && int(ent.idx) < len(comp_funcs) {
 					live_comp_func[ent.idx] = true
 					cf := comp_funcs[ent.idx]
-					if int(cf.core_func_idx) < len(core_funcs) { live_core_func[cf.core_func_idx] = true }
-					if cf.has_mem && int(cf.core_mem_idx) < len(core_mems) { live_core_mem[cf.core_mem_idx] = true }
-					if cf.has_realloc && int(cf.realloc_func_idx) < len(core_funcs) { live_core_func[cf.realloc_func_idx] = true }
-					if cf.has_post_ret && int(cf.post_ret_func_idx) < len(core_funcs) { live_core_func[cf.post_ret_func_idx] = true }
+					if int(cf.core_func_idx) >= len(core_funcs) { can_prune_adapters = false; break }
+					live_core_func[cf.core_func_idx] = true
+					if cf.has_mem {
+						if int(cf.core_mem_idx) >= len(core_mems) { can_prune_adapters = false; break }
+						live_core_mem[cf.core_mem_idx] = true
+					}
+					if cf.has_realloc {
+						if int(cf.realloc_func_idx) >= len(core_funcs) { can_prune_adapters = false; break }
+						live_core_func[cf.realloc_func_idx] = true
+					}
+					if cf.has_post_ret {
+						if int(cf.post_ret_func_idx) >= len(core_funcs) { can_prune_adapters = false; break }
+						live_core_func[cf.post_ret_func_idx] = true
+					}
 				} else {
 					can_prune_adapters = false
 					break
@@ -655,7 +680,7 @@ shake_component :: proc(
 			delete(shaken)
 
 		case COMP_SEC_COMPONENT:
-			nested_out, nrep, nerr := shake_component(sec.payload, opts)
+			nested_out, nrep, nerr := shake_component_depth(sec.payload, opts, depth + 1)
 			if nerr != .None {
 				delete(out)
 				return nil, rep, nerr
@@ -751,6 +776,12 @@ shake_component :: proc(
 					keep := cur_comp_func < len(live_comp_func) && live_comp_func[cur_comp_func]
 					cur_comp_func += 1
 					if keep {
+						if int(cf) >= len(core_func_map) {
+							delete(opt_kinds)
+							delete(opt_vals)
+							delete(out)
+							return nil, rep, .Unsupported_Section
+						}
 						kept_cnt += 1
 						write_byte(&entries_buf, 0x00)
 						write_byte(&entries_buf, 0x00)
@@ -758,9 +789,25 @@ shake_component :: proc(
 						write_uleb32(&entries_buf, ocnt)
 						for okind, oi in opt_kinds {
 							write_byte(&entries_buf, okind)
-							if okind == 0x03 { write_uleb32(&entries_buf, core_mem_map[opt_vals[oi]]) }
-							else if okind == 0x04 || okind == 0x05 { write_uleb32(&entries_buf, core_func_map[opt_vals[oi]]) }
-							else if okind == 0x07 { write_uleb32(&entries_buf, opt_vals[oi]) }
+							if okind == 0x03 {
+								if int(opt_vals[oi]) >= len(core_mem_map) {
+									delete(opt_kinds)
+									delete(opt_vals)
+									delete(out)
+									return nil, rep, .Unsupported_Section
+								}
+								write_uleb32(&entries_buf, core_mem_map[opt_vals[oi]])
+							} else if okind == 0x04 || okind == 0x05 {
+								if int(opt_vals[oi]) >= len(core_func_map) {
+									delete(opt_kinds)
+									delete(opt_vals)
+									delete(out)
+									return nil, rep, .Unsupported_Section
+								}
+								write_uleb32(&entries_buf, core_func_map[opt_vals[oi]])
+							} else if okind == 0x07 {
+								write_uleb32(&entries_buf, opt_vals[oi])
+							}
 						}
 						write_uleb32(&entries_buf, tidx)
 					}
@@ -796,6 +843,10 @@ shake_component :: proc(
 			for ent in entries {
 				if !ent.keep { continue }
 				if can_prune_adapters && ent.sort == 0x01 {
+					if int(ent.idx) >= len(comp_func_map) {
+						delete(out)
+						return nil, rep, .Unsupported_Section
+					}
 					// Re-encode with remapped component func index!
 					er := reader_init(ent.raw)
 					disc, _ := read_byte(&er)

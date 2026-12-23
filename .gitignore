@@ -35,5 +35,6 @@ video-hook/out/
 **/.alchemy/
 *.tgz
 .DS_Store
+**/__pycache__/
 video-*/.hyperframes/
 video-*/.media/

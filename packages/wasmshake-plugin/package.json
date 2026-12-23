@@ -29,7 +29,17 @@
     "README.md",
     "LICENSE",
     "content-mapper.mjs",
-    "split-runtime.d.mts"
+    "split-runtime.d.mts",
+    "vite.d.mts",
+    "esbuild.d.mts",
+    "preinit.d.mts",
+    "auto.d.mts",
+    "bisect.d.mts",
+    "cf-workers.d.mts",
+    "parse-wasm.mjs",
+    "parse-wasm.d.mts",
+    "unwasm.mjs",
+    "unwasm.d.mts"
   ],
   "exports": {
     ".": {
@@ -44,28 +54,36 @@
       "import": "./split-runtime.mjs"
     },
     "./preinit": {
-      "types": "./index.d.ts",
+      "types": "./preinit.d.mts",
       "import": "./preinit.mjs"
     },
     "./auto": {
-      "types": "./index.d.ts",
+      "types": "./auto.d.mts",
       "import": "./auto.mjs"
     },
     "./bisect": {
-      "types": "./index.d.ts",
+      "types": "./bisect.d.mts",
       "import": "./bisect.mjs"
     },
     "./cf-workers": {
-      "types": "./index.d.ts",
+      "types": "./cf-workers.d.mts",
       "import": "./cf-workers.mjs"
     },
     "./vite": {
-      "types": "./index.d.ts",
+      "types": "./vite.d.mts",
       "import": "./vite.mjs"
     },
     "./esbuild": {
-      "types": "./index.d.ts",
+      "types": "./esbuild.d.mts",
       "import": "./esbuild.mjs"
+    },
+    "./parse-wasm": {
+      "types": "./parse-wasm.d.mts",
+      "import": "./parse-wasm.mjs"
+    },
+    "./unwasm": {
+      "types": "./unwasm.d.mts",
+      "import": "./unwasm.mjs"
     }
   },
   "keywords": [

@@ -29,6 +29,8 @@ function parseArg(name, fallback) {
 const TARGET_VALID = parseArg('mutants', 150);
 const SEED = (parseArg('seed', 0x20260901) >>> 0);
 const CONCURRENCY = Math.max(1, parseArg('concurrency', Math.min(8, os.cpus().length)));
+// --only=<substring>: mutate only targets whose name contains it (e.g. --only=split_blocks).
+const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice('--only='.length);
 
 function makeRng(seed) {
   let s = seed >>> 0;
@@ -107,7 +109,32 @@ function buildSeedModule(kind, rng) {
   ]);
 
   let entry;
-  if (kind % 3 === 0) {
+  if (kind % 4 === 3) {
+    // Cold regions the split outlines (outline.odin): a cold arm that writes locals and leaves both
+    // to a value-less block and, carrying a value, to the return block; and a cold early return.
+    entry = encodeBody([[0x02, 0x7f]], [
+      0x02, 0x7f,                                     // block (result i32)  $ret
+        0x02, 0x40,                                   //   block $A
+          0x20, 0x00, 0x41, 0x00, 0x48, 0x04, 0x40,   //     if x < 0 (cold)
+            0x20, 0x01, 0x41, ...sleb(3 + (kind % 5)), 0x6c, 0x21, 0x02,
+            0x20, 0x02, 0x41, ...sleb(100), 0x4a, 0x04, 0x40, // if x2 > 100
+              0x20, 0x02, 0x0c, 0x03,                 //         br $ret (carries x2)
+            0x0b,
+            0x20, 0x02, 0x20, 0x01, 0x6a, 0x21, 0x03,
+            0x0c, 0x01,                               //       br $A
+          0x0b,
+          0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x21, 0x03,
+        0x0b,
+        0x20, 0x03, 0x20, 0x02, 0x6a,
+        0x20, 0x00, 0x41, ...sleb(1000), 0x4a, 0x04, 0x7f, // if x > 1000 (cold): early return
+          0x20, 0x03, 0x41, ...sleb(7), 0x6c, 0x0f,
+        0x05,
+          0x20, 0x03,
+        0x0b,
+        0x6a,
+      0x0b,
+    ]);
+  } else if (kind % 3 === 0) {
     // Branch + hot/cold call + memory load/store + global
     entry = encodeBody([[0x01, 0x7f]], [
       0x20, 0x00, 0x41, 0x00, 0x48, // if x < 0 (cold on positive train inputs)
@@ -239,7 +266,8 @@ async function main() {
 
   // 1. Prepare verified shaken binaries (static + profile-guided trap + trap+blocks).
   const targets = [];
-  const NUM_SEEDS = 9;
+  let outlined = 0;
+  const NUM_SEEDS = 12;
   for (let i = 0; i < NUM_SEEDS; i++) {
     const origBytes = buildSeedModule(i, rng);
     if (!WebAssembly.validate(origBytes)) throw new Error(`seed ${i} invalid`);
@@ -260,18 +288,29 @@ async function main() {
       { tag: 'static', flags: ['--prune-indirect-by-sig', '--trim-data-zeros', '--quiet'] },
       { tag: 'pgo_trap', flags: [`--profile=${tracePath}`, '--on-cold=trap', '--prune-indirect-by-sig', '--quiet'] },
       { tag: 'pgo_blocks', flags: [`--profile=${tracePath}`, '--on-cold=trap', '--prune-cold-blocks', '--quiet'] },
+      // Split with cold arms outlined into the secondary: mutate either half, verify the pair.
+      { tag: 'pgo_split_blocks', split: true, flags: [`--profile=${tracePath}`, '--on-cold=split', '--prune-cold-blocks', '--report-json'] },
     ];
     for (const cfg of configs) {
       const shakenPath = path.join(tmpDir, `shaken_${i}_${cfg.tag}.wasm`);
-      await execFileAsync(BIN, ['shake', origPath, '-o', shakenPath, ...cfg.flags]);
-      const shakenBytes = fs.readFileSync(shakenPath);
-      if (!WebAssembly.validate(shakenBytes)) throw new Error(`shaken ${i}/${cfg.tag} invalid`);
-      // Baseline MUST pass verify-shake!
-      await execFileAsync(BIN, ['verify-shake', origPath, shakenPath]);
-      const codeSec = findCodeSectionPayload(shakenBytes);
-      if (!codeSec) continue;
-      const bodyRanges = findCodeBodyRanges(shakenBytes, codeSec);
-      targets.push({ name: `seed${i}_${cfg.tag}`, origPath, shakenBytes, codeSec, bodyRanges });
+      const secPath = path.join(tmpDir, `shaken_${i}_${cfg.tag}_sec.wasm`);
+      const shook = await execFileAsync(BIN, ['shake', origPath, '-o', shakenPath, ...cfg.flags, ...(cfg.split ? [`--split-out=${secPath}`] : [])]);
+      if (cfg.split) outlined += JSON.parse(String(shook.stdout).trim().split('\n').pop()).outlinedRegions ?? 0;
+      const halves = cfg.split ? [[shakenPath, 'primary'], [secPath, 'secondary']] : [[shakenPath, '']];
+      for (const [p, half] of halves) {
+        const shakenBytes = fs.readFileSync(p);
+        if (!WebAssembly.validate(shakenBytes)) throw new Error(`shaken ${i}/${cfg.tag} ${half} invalid`);
+        // verify-shake arguments with the mutant in place of this half.
+        const args = (mut) => (!cfg.split ? [origPath, mut]
+          : half === 'primary' ? [origPath, mut, `--secondary=${secPath}`] : [origPath, shakenPath, `--secondary=${mut}`]);
+        // Baseline MUST pass verify-shake!
+        await execFileAsync(BIN, ['verify-shake', ...args(p)]);
+        const codeSec = findCodeSectionPayload(shakenBytes);
+        if (!codeSec) continue;
+        const bodyRanges = findCodeBodyRanges(shakenBytes, codeSec);
+        const name = `seed${i}_${cfg.tag}${half ? '_' + half : ''}`;
+        if (!ONLY || name.includes(ONLY)) targets.push({ name, args, shakenBytes, codeSec, bodyRanges });
+      }
     }
   }
 
@@ -324,7 +363,7 @@ async function main() {
       const m = validMutants[idx];
       const mutPath = path.join(tmpDir, `mut_${idx}.wasm`);
       fs.writeFileSync(mutPath, m.mutant);
-      const accepted = await execFileAsync(BIN, ['verify-shake', m.tgt.origPath, mutPath]).then(
+      const accepted = await execFileAsync(BIN, ['verify-shake', ...m.tgt.args(mutPath)]).then(
         () => true,
         () => false,
       );
@@ -342,7 +381,7 @@ async function main() {
 
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(2);
   console.log(`=== WasmShake verify-shake Mutation Test (seed=0x${SEED.toString(16)}) ===`);
-  console.log(`  Verified seeds:  ${targets.length}`);
+  console.log(`  Verified seeds:  ${targets.length} (split pairs hold ${outlined} outlined regions)`);
   console.log(`  Attempts:        ${attempts} -> ${validMutants.length} spec-valid Code-section mutants`);
   console.log(`  Rejected:        ${rejected}/${validMutants.length} in ${elapsedSec}s`);
   console.log(`  Escaped:         ${escaped.length}`);

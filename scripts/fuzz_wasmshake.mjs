@@ -1320,6 +1320,8 @@ const PGO_VARIANTS = [
   // skipVerify until verify_guard.odin is wired into verify_shake.odin.
   { name: 'trap+data-guarded', flags: ['--on-cold=trap', '--gc-data-profile=guarded'] },
   { name: 'split', flags: ['--on-cold=split'], split: true },
+  // Cold arms of hot functions outlined into the secondary (outline.odin): identical results, verified.
+  { name: 'split+blocks', flags: ['--on-cold=split', '--prune-cold-blocks'], split: true },
   // Same hole: split restores cold .data on the first cold *call*, not on a hot read of it.
   { name: 'split+data', flags: ['--on-cold=split', '--gc-data-profile'], split: true, unsound: true },
 ];
@@ -1370,7 +1372,7 @@ async function runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime) {
     const outPath = path.join(tmpDir, `c${idx}_pgo_${v.name}.wasm`);
     const secPath = path.join(tmpDir, `c${idx}_pgo_${v.name}_sec.wasm`);
     const extra = v.split ? [`--split-out=${secPath}`] : [];
-    await execFileAsync(BIN, ['shake', inPath, '-o', outPath, `--profile=${tracePath}`, ...v.flags, ...extra, '--quiet']);
+    const shook = await execFileAsync(BIN, ['shake', inPath, '-o', outPath, `--profile=${tracePath}`, ...v.flags, ...extra, ...(v.split ? ['--report-json'] : ['--quiet'])]);
     const outBytes = fs.readFileSync(outPath);
     if (!WebAssembly.validate(outBytes)) throw new Error(`case ${idx} (${spec.family}) pgo:${v.name}: output failed WebAssembly.validate`);
     const outMod = new WebAssembly.Module(outBytes);
@@ -1396,7 +1398,8 @@ async function runPgoChecks(idx, spec, rng, tmpDir, inPath, splitRuntime) {
     // Translation validation: trap-mode outputs must be proven fail-stop by verify-shake
     // (split outputs are two modules and out of its scope). The runs below cross-check it:
     // a binary it accepts must never produce a wrong answer.
-    const vs = stats.byVariant[v.name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0 };
+    const vs = stats.byVariant[v.name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0, outlined: 0 };
+    if (v.split) vs.outlined += JSON.parse(String(shook.stdout).trim().split('\n').pop()).outlinedRegions ?? 0;
     let verified = null;
     if (!v.skipVerify) {
       // Split pairs are verified by linking primary + secondary first (--secondary).
@@ -1612,7 +1615,7 @@ async function main() {
         totals.trapsMatched += res.stats.trapsMatched;
         totals.byFamily[res.family] = (totals.byFamily[res.family] || 0) + 1;
         for (const [name, v] of Object.entries(res.stats.pgo.byVariant)) {
-          const t = totals.pgo[name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0 };
+          const t = totals.pgo[name] ??= { same: 0, coldTraps: 0, wrong: 0, verified: 0, rejected: 0, outlined: 0 };
           for (const k of Object.keys(t)) t[k] += v[k];
         }
       } catch (err) {
@@ -1642,7 +1645,8 @@ async function main() {
   for (const [name, v] of Object.entries(totals.pgo)) {
     const unsound = PGO_VARIANTS.find((x) => x.name === name)?.unsound;
     const proof = v.verified + v.rejected > 0 ? ` | verify-shake ok=${v.verified} rejected=${v.rejected}` : '';
-    console.log(`  PGO ${name.padEnd(18)} identical=${v.same} | fail-stop traps on unseen inputs=${v.coldTraps}${unsound ? ` | WRONG answers on unseen inputs=${v.wrong} (known unsound)` : ''}${proof}`);
+    const outl = v.outlined ? ` | outlined regions=${v.outlined}` : '';
+    console.log(`  PGO ${name.padEnd(18)} identical=${v.same} | fail-stop traps on unseen inputs=${v.coldTraps}${unsound ? ` | WRONG answers on unseen inputs=${v.wrong} (known unsound)` : ''}${proof}${outl}`);
   }
   console.log(`  Families:        ${JSON.stringify(totals.byFamily)}`);
   console.log(`  Failures:        ${failures.length}`);

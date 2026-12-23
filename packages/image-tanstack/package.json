@@ -25,6 +25,10 @@
     "README.md",
     "LICENSE"
   ],
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
   "peerDependencies": {
     "@tanstack/react-query": ">=5.0.0",
     "react": ">=18.0.0"

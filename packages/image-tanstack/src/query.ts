@@ -1,6 +1,12 @@
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { thumbHashToDataURL } from "./thumbhash";
-import { buildEdgeMetaUrl, DEFAULT_CDN_URL, type ImageFormat } from "./url";
+import {
+  buildEdgeMetaUrl,
+  DEFAULT_CDN_URL,
+  DEFAULT_META_QUALITY,
+  DEFAULT_META_WIDTH,
+  type ImageFormat,
+} from "./url";
 
 export interface EdgeImageMeta {
   readonly width: number;
@@ -32,15 +38,17 @@ export interface ImageMetaQueryParams {
  */
 export function imageMetaQueryOptions(params: ImageMetaQueryParams) {
   const cdnUrl = params.cdnUrl ?? DEFAULT_CDN_URL;
+  const metaWidth = params.width ?? DEFAULT_META_WIDTH;
+  const metaQuality = params.quality ?? DEFAULT_META_QUALITY;
   const metaUrl = buildEdgeMetaUrl(params.src, {
     cdnUrl,
-    width: params.width ?? 160,
-    quality: params.quality ?? 75,
+    width: metaWidth,
+    quality: metaQuality,
     format: params.format,
   });
 
   return queryOptions<EdgeImageMeta>({
-    queryKey: ["wasmshake-image-meta", cdnUrl, params.src, params.width ?? 160, params.format ?? "auto"],
+    queryKey: ["wasmshake-image-meta", cdnUrl, params.src, metaWidth, metaQuality, params.format ?? "auto"],
     staleTime: Number.POSITIVE_INFINITY,
     gcTime: 1000 * 60 * 60,
     retry: 1,

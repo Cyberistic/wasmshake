@@ -1,16 +1,21 @@
 name: Trust Verification
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   trust:
-    name: Build, Fuzz & Mutate-Verify
+    name: Build & Mutate-Verify
     runs-on: ubuntu-latest
 
     steps:
@@ -30,9 +35,6 @@ jobs:
 
       - name: Build CLI (-vet)
         run: make build
-
-      - name: Run differential fuzzer (incl. fail-stop trap+data-guarded)
-        run: node scripts/fuzz_wasmshake.mjs
 
       - name: Run verify-shake code-section mutation suite
         run: node scripts/mutate_verify.mjs

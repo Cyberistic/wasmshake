@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   useReducer,
+  useRef,
   type CSSProperties,
   type ImgHTMLAttributes,
   type ReactNode,
@@ -60,6 +61,15 @@ export function useImageTransformerContext() {
   return useContext(EffectImageContext);
 }
 
+type LocalImageAction =
+  | ImageMessage
+  | { readonly _tag: "__Reset"; readonly next: ImageModel };
+
+function localImageReducer(state: ImageModel, action: LocalImageAction): ImageModel {
+  if (action._tag === "__Reset") return action.next;
+  return updateImageModel(state, action);
+}
+
 /**
  * React hook driving the pure Effect + Elm-Architecture (`initImageModel` / `updateImageModel`)
  * state machine with automatic Effect fiber interruption on unmount.
@@ -69,12 +79,33 @@ export function useEffectImage(input: EffectImageInput): {
   readonly dispatch: (msg: ImageMessage) => void;
 } {
   const { layer } = useImageTransformerContext();
-  const [model, dispatch] = useReducer(updateImageModel, input, initImageModel);
+  const [model, rawDispatch] = useReducer(localImageReducer, input, initImageModel);
+  const prevKeyRef = useRef({
+    src: input.src,
+    thumbhash: input.thumbhash,
+    placeholder: input.placeholder,
+  });
+
+  useEffect(() => {
+    const prev = prevKeyRef.current;
+    if (
+      prev.src !== input.src ||
+      prev.thumbhash !== input.thumbhash ||
+      prev.placeholder !== input.placeholder
+    ) {
+      prevKeyRef.current = {
+        src: input.src,
+        thumbhash: input.thumbhash,
+        placeholder: input.placeholder,
+      };
+      rawDispatch({ _tag: "__Reset", next: initImageModel(input) });
+    }
+  }, [input.src, input.thumbhash, input.placeholder]);
 
   useEffect(() => {
     if (input.placeholder === "empty" || input.thumbhash) return;
     let active = true;
-    dispatch(ImageMessage.MetaRequested());
+    rawDispatch(ImageMessage.MetaRequested());
 
     const program = Effect.gen(function* () {
       const svc = yield* ImageTransformer;
@@ -90,9 +121,9 @@ export function useEffectImage(input: EffectImageInput): {
     Effect.runPromiseExit(program, { signal: ac.signal }).then((exit) => {
       if (!active) return;
       if (Exit.isSuccess(exit)) {
-        dispatch(ImageMessage.MetaSucceeded(exit.value));
+        rawDispatch(ImageMessage.MetaSucceeded(exit.value));
       } else {
-        dispatch(ImageMessage.MetaFailed(String(exit.cause)));
+        rawDispatch(ImageMessage.MetaFailed(String(exit.cause)));
       }
     });
 
@@ -102,7 +133,7 @@ export function useEffectImage(input: EffectImageInput): {
     };
   }, [input.src, input.cdnUrl, input.format, input.placeholder, input.thumbhash, layer]);
 
-  return { model, dispatch };
+  return { model, dispatch: rawDispatch };
 }
 
 export interface EffectImageProps
@@ -160,31 +191,51 @@ export function EffectImage({
   };
 
   const { model, dispatch } = useEffectImage(input);
+  const imgRef = useRef<HTMLImageElement>(null);
 
-  const descriptor = useMemo(() => {
+  // Resolve the ImageTransformer service once per layer rather than running an Effect fiber on every model state update.
+  const transformer = useMemo(() => {
     const program = Effect.gen(function* () {
-      const svc = yield* ImageTransformer;
-      return svc.buildView(input, model);
+      return yield* ImageTransformer;
     }).pipe(Effect.provide(ctx.layer));
     return Effect.runSync(program);
-  }, [
-    ctx.layer,
-    input.src,
-    input.alt,
-    input.cdnUrl,
-    input.width,
-    input.height,
-    input.aspectRatio,
-    input.layout,
-    input.fit,
-    input.quality,
-    input.format,
-    input.sizes,
-    input.priority,
-    input.placeholder,
-    input.imageOpacity,
-    model,
-  ]);
+  }, [ctx.layer]);
+
+  const descriptor = useMemo(
+    () => transformer.buildView(input, model),
+    [
+      transformer,
+      input.src,
+      input.alt,
+      input.cdnUrl,
+      input.width,
+      input.height,
+      input.aspectRatio,
+      input.layout,
+      input.fit,
+      input.quality,
+      input.format,
+      input.breakpoints,
+      input.sizes,
+      input.priority,
+      input.placeholder,
+      input.imageOpacity,
+      model,
+    ],
+  );
+
+  // Handle images that already finished loading during SSR before React hydration attached onLoad
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      dispatch(ImageMessage.ImageLoaded());
+      onMetrics?.({
+        loaded: true,
+        src: el.currentSrc || descriptor.imgAttrs.src,
+        thumbhash: model.thumbhash,
+      });
+    }
+  }, [descriptor.imgAttrs.src]);
 
   return (
     <span
@@ -195,6 +246,7 @@ export function EffectImage({
       data-loaded={model.loaded ? "true" : "false"}
     >
       <img
+        ref={imgRef}
         {...rest}
         src={descriptor.imgAttrs.src}
         srcSet={descriptor.imgAttrs.srcSet}

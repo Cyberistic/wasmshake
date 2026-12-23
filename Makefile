@@ -1,4 +1,4 @@
-.PHONY: build build-wasm test test-proposals test-ts test-v02 clean
+.PHONY: build build-wasm test test-proposals test-ts test-v02 verify clean
 
 build:
 	odin build src -out:wasmshake -o:speed -vet
@@ -25,6 +25,12 @@ test-ts: build
 
 test-v02: build
 	node scripts/verify_v02_breakthroughs.mjs
+
+verify: build test test-proposals
+	@node -e "const fs=require('fs'), pkg=JSON.parse(fs.readFileSync('packages/wasmshake-plugin/package.json','utf8')).version, odin=fs.readFileSync('src/wasm/version.odin','utf8').match(/WASMSHAKE_VERSION\s*::\s*\"([^\"]+)\"/)?.[1]; if(pkg!==odin){console.error('Version mismatch:',pkg,'!=',odin);process.exit(1);} console.log('Version OK:',pkg);"
+	node scripts/verify_heal_and_check.mjs
+	node scripts/fuzz_wasmshake.mjs
+	node scripts/mutate_verify.mjs
 
 clean:
 	rm -rf wasmshake out .wasmshake-cache examples/ts-e2e/dist

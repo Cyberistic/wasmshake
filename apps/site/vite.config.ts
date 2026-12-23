@@ -31,7 +31,8 @@ export default defineConfig({
   server: {
     port: 4182,
     fs: {
-      allow: [path.resolve(root, "../..")],
+      allow: [root, path.resolve(root, "../../benchmarks")],
+      deny: [".env", ".env.*", "*.{crt,pem}", ".git", "**/.git/**"],
     },
   },
 });

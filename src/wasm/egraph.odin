@@ -92,16 +92,18 @@ E_Class :: struct {
 	has_i64:     bool,
 	i64_val:     i64,
 	best_cost:   int,
+	best_tie:    int,
 	best_node:   int,
 }
 
 @(private="file")
 E_Graph :: struct {
-	parent:   [dynamic]u32,
-	classes:  [dynamic]E_Class,
-	nodes:    [dynamic]E_Node,
-	hashcons: map[E_Node]u32,
-	merges:   int,
+	parent:        [dynamic]u32,
+	classes:       [dynamic]E_Class,
+	nodes:         [dynamic]E_Node,
+	hashcons:      map[E_Node]u32,
+	merges:        int,
+	hashcons_hits: int,
 }
 
 @(private="file")
@@ -130,6 +132,7 @@ eg_reset :: proc(g: ^E_Graph) {
 	clear(&g.classes)
 	clear(&g.nodes)
 	clear(&g.hashcons)
+	g.hashcons_hits = 0
 }
 
 @(private="file")
@@ -188,6 +191,7 @@ eg_canon_node :: proc(g: ^E_Graph, n: E_Node) -> E_Node {
 eg_add :: proc(g: ^E_Graph, raw_n: E_Node) -> u32 {
 	n := eg_canon_node(g, raw_n)
 	if cid, ok := g.hashcons[n]; ok {
+		g.hashcons_hits += 1
 		return eg_find(g, cid)
 	}
 	if len(g.nodes) >= MAX_ENODES_PER_RUN {
@@ -197,7 +201,7 @@ eg_add :: proc(g: ^E_Graph, raw_n: E_Node) -> u32 {
 	append(&g.nodes, n)
 	cid := u32(len(g.classes))
 	append(&g.parent, cid)
-	cl := E_Class{best_cost = 1 << 28, best_node = -1}
+	cl := E_Class{best_cost = 1 << 28, best_tie = 1 << 28, best_node = -1}
 	append(&cl.nodes, node_idx)
 	if n.kind == .I32_Const {
 		cl.has_i32 = true
@@ -802,12 +806,47 @@ eg_node_self_bytes :: proc(n: E_Node) -> int {
 	}
 }
 
-// Bottom-up fixed-point LEB128-aware minimum byte cost extraction.
+// Compression-aware tie-breaker score (smaller is preferred when byte costs tie):
+// prefers canonical `eqz` idioms, constants, shifts/rotates, and lower local indices.
+@(private="file")
+eg_node_tie_score :: proc(n: E_Node) -> int {
+	#partial switch n.kind {
+	case .Stack_Slot:             return 0
+	case .I32_Eqz, .I64_Eqz:      return 1
+	case .I32_Const, .I64_Const:  return 2
+	case .I32_Shl, .I64_Shl:      return 3
+	case .I32_Rotl, .I64_Rotl:    return 4
+	case .I32_Rotr, .I64_Rotr:    return 5
+	case .Local_Get:              return 10 + min(int(n.a), 10000)
+	case .Global_Get:             return 20000 + min(int(n.a), 10000)
+	case:                         return 30 + int(n.kind)
+	}
+}
+
+// Statically known Wasm value type for non-leaf, non-polymorphic e-nodes eligible for `local.tee` CSE.
+@(private="file")
+eg_node_result_valtype :: proc(k: E_Kind) -> (u8, bool) {
+	#partial switch k {
+	case .I32_Eqz, .I64_Eqz, .I32_Clz, .I32_Ctz, .I32_Popcnt,
+	     .I32_Add, .I32_Sub, .I32_Mul, .I32_And, .I32_Or, .I32_Xor,
+	     .I32_Shl, .I32_Shr_S, .I32_Shr_U, .I32_Rotl, .I32_Rotr,
+	     .I32_Eq, .I32_Ne, .I64_Eq, .I64_Ne:
+		return 0x7F, true // i32
+	case .I64_Clz, .I64_Ctz, .I64_Popcnt,
+	     .I64_Add, .I64_Sub, .I64_Mul, .I64_And, .I64_Or, .I64_Xor,
+	     .I64_Shl, .I64_Shr_S, .I64_Shr_U, .I64_Rotl, .I64_Rotr:
+		return 0x7E, true // i64
+	}
+	return 0, false
+}
+
+// Bottom-up fixed-point LEB128-aware minimum byte cost extraction with compression tie-breaker.
 @(private="file")
 eg_compute_costs :: proc(g: ^E_Graph) {
 	INF :: 1 << 28
 	for &cl in g.classes {
 		cl.best_cost = INF
+		cl.best_tie = INF
 		cl.best_node = -1
 	}
 	for _ in 0 ..< 16 {
@@ -818,21 +857,38 @@ eg_compute_costs :: proc(g: ^E_Graph) {
 				n := g.nodes[ni]
 				ar := eg_kind_arity(n.kind)
 				cost := eg_node_self_bytes(n)
+				tie := eg_node_tie_score(n)
 				valid := true
 				if ar >= 1 {
-					ca := g.classes[eg_find(g, n.a)].best_cost
-					if ca >= INF { valid = false } else { cost += ca }
+					cl_a := &g.classes[eg_find(g, n.a)]
+					if cl_a.best_cost >= INF {
+						valid = false
+					} else {
+						cost += cl_a.best_cost
+						tie = min(tie + cl_a.best_tie, INF - 1)
+					}
 				}
 				if valid && ar >= 2 {
-					cb := g.classes[eg_find(g, n.b)].best_cost
-					if cb >= INF { valid = false } else { cost += cb }
+					cl_b := &g.classes[eg_find(g, n.b)]
+					if cl_b.best_cost >= INF {
+						valid = false
+					} else {
+						cost += cl_b.best_cost
+						tie = min(tie + cl_b.best_tie, INF - 1)
+					}
 				}
 				if valid && ar >= 3 {
-					cc := g.classes[eg_find(g, n.c)].best_cost
-					if cc >= INF { valid = false } else { cost += cc }
+					cl_c := &g.classes[eg_find(g, n.c)]
+					if cl_c.best_cost >= INF {
+						valid = false
+					} else {
+						cost += cl_c.best_cost
+						tie = min(tie + cl_c.best_tie, INF - 1)
+					}
 				}
-				if valid && cost < g.classes[ci].best_cost {
+				if valid && (cost < g.classes[ci].best_cost || (cost == g.classes[ci].best_cost && tie < g.classes[ci].best_tie)) {
 					g.classes[ci].best_cost = cost
+					g.classes[ci].best_tie = tie
 					g.classes[ci].best_node = ni
 					changed = true
 				}
@@ -898,13 +954,39 @@ Emit_State :: struct {
 }
 
 @(private="file")
-eg_emit_class :: proc(g: ^E_Graph, cid: u32, out: ^[dynamic]u8, st: ^Emit_State) {
+Dag_Share_Slot :: struct {
+	rc:         u32,
+	local_idx:  u32,
+	valtype:    u8,
+	emitted:    bool,
+	get_count:  int,
+}
+
+@(private="file")
+eg_emit_class :: proc(g: ^E_Graph, cid: u32, out: ^[dynamic]u8, st: ^Emit_State, shares: []Dag_Share_Slot = nil) {
 	if st.aborted { return }
 	if st.depth > 64 { st.aborted = true; return }
 	st.depth += 1
 	defer st.depth -= 1
 
 	rc := eg_find(g, cid)
+
+	// If this e-class is materialized into a scratch local, reuse via `local.get` on subsequent visits.
+	share_pos := -1
+	for &sh, idx in shares {
+		if sh.rc == rc {
+			if sh.emitted {
+				st.emitted_any = true
+				write_byte(out, 0x20) // local.get
+				write_uleb32(out, sh.local_idx)
+				sh.get_count += 1
+				return
+			}
+			share_pos = idx
+			break
+		}
+	}
+
 	ni := g.classes[rc].best_node
 	if ni < 0 { st.aborted = true; return }
 	n := g.nodes[ni]
@@ -919,9 +1001,9 @@ eg_emit_class :: proc(g: ^E_Graph, cid: u32, out: ^[dynamic]u8, st: ^Emit_State)
 		return
 	}
 
-	if ar >= 1 { eg_emit_class(g, n.a, out, st) }
-	if ar >= 2 { eg_emit_class(g, n.b, out, st) }
-	if ar >= 3 { eg_emit_class(g, n.c, out, st) }
+	if ar >= 1 { eg_emit_class(g, n.a, out, st, shares) }
+	if ar >= 2 { eg_emit_class(g, n.b, out, st, shares) }
+	if ar >= 3 { eg_emit_class(g, n.c, out, st, shares) }
 	if st.aborted { return }
 
 	st.emitted_any = true
@@ -934,6 +1016,167 @@ eg_emit_class :: proc(g: ^E_Graph, cid: u32, out: ^[dynamic]u8, st: ^Emit_State)
 		write_sleb32(out, i32(n.val))
 	case .I64_Const:
 		write_sleb64(out, n.val)
+	}
+
+	if share_pos >= 0 {
+		write_byte(out, 0x22) // local.tee
+		write_uleb32(out, shares[share_pos].local_idx)
+		shares[share_pos].emitted = true
+	}
+}
+
+// O(V+E) topological DAG in-degree & Stack_Slot reachability analysis over `best_node` pointers.
+@(private="file")
+eg_analyze_dag :: proc(
+	g: ^E_Graph,
+	cid: u32,
+	uses: []int,
+	has_slot: []bool,
+	depth: int,
+	aborted: ^bool,
+) -> bool {
+	if aborted^ { return true }
+	if depth > 64 { aborted^ = true; return true }
+
+	rc := eg_find(g, cid)
+	uses[rc] += 1
+	if uses[rc] > 1 {
+		return has_slot[rc]
+	}
+
+	ni := g.classes[rc].best_node
+	if ni < 0 { aborted^ = true; return true }
+	n := g.nodes[ni]
+	if n.kind == .Stack_Slot {
+		has_slot[rc] = true
+		return true
+	}
+
+	ar := eg_kind_arity(n.kind)
+	slot := false
+	if ar >= 1 && eg_analyze_dag(g, n.a, uses, has_slot, depth + 1, aborted) { slot = true }
+	if ar >= 2 && eg_analyze_dag(g, n.b, uses, has_slot, depth + 1, aborted) { slot = true }
+	if ar >= 3 && eg_analyze_dag(g, n.c, uses, has_slot, depth + 1, aborted) { slot = true }
+	has_slot[rc] = slot
+	return slot
+}
+
+@(private="file")
+Eg_Local_Group :: struct {
+	cnt: u32,
+	vt:  []u8,
+}
+
+@(private="file")
+eg_parse_locals :: proc(body: []u8, groups: ^[dynamic]Eg_Local_Group) -> (n_decl: u32, expr_off: int, ok: bool) {
+	r := reader_init(body)
+	n_groups, gerr := read_uleb32(&r)
+	if gerr != .None { return 0, 0, false }
+	total: u64 = 0
+	for _ in 0 ..< n_groups {
+		cnt, cerr := read_uleb32(&r)
+		if cerr != .None { return 0, 0, false }
+		vt_start := r.pos
+		if verr := skip_valtype(&r); verr != .None { return 0, 0, false }
+		total += u64(cnt)
+		if total > 1_000_000 { return 0, 0, false }
+		append(groups, Eg_Local_Group{cnt = cnt, vt = body[vt_start:r.pos]})
+	}
+	return u32(total), r.pos, true
+}
+
+@(private="file")
+eg_locals_header_bytes :: proc(orig_groups: []Eg_Local_Group, added: []u8) -> int {
+	if len(added) == 0 {
+		n := eg_uleb32_len(u32(len(orig_groups)))
+		for grp in orig_groups {
+			n += eg_uleb32_len(grp.cnt) + len(grp.vt)
+		}
+		return n
+	}
+
+	// Count RLE groups formed by orig_groups + added.
+	total_groups := len(orig_groups)
+	body_bytes := 0
+	for grp, i in orig_groups {
+		if i < len(orig_groups) - 1 {
+			body_bytes += eg_uleb32_len(grp.cnt) + len(grp.vt)
+		}
+	}
+
+	have_cur := false
+	cur_cnt: u32 = 0
+	cur_single: u8 = 0
+	cur_is_single := false
+	if len(orig_groups) > 0 {
+		last := orig_groups[len(orig_groups) - 1]
+		if len(last.vt) == 1 {
+			have_cur = true
+			cur_cnt = last.cnt
+			cur_single = last.vt[0]
+			cur_is_single = true
+		} else {
+			body_bytes += eg_uleb32_len(last.cnt) + len(last.vt)
+		}
+	}
+
+	for vt_b in added {
+		if have_cur && cur_is_single && cur_single == vt_b {
+			cur_cnt += 1
+		} else {
+			if have_cur {
+				body_bytes += eg_uleb32_len(cur_cnt) + 1
+			}
+			have_cur = true
+			cur_is_single = true
+			cur_single = vt_b
+			cur_cnt = 1
+			total_groups += 1
+		}
+	}
+	if have_cur {
+		body_bytes += eg_uleb32_len(cur_cnt) + 1
+	}
+	return eg_uleb32_len(u32(total_groups)) + body_bytes
+}
+
+@(private="file")
+eg_write_locals_header :: proc(out: ^[dynamic]u8, orig_groups: []Eg_Local_Group, added: []u8) {
+	if len(added) == 0 {
+		write_uleb32(out, u32(len(orig_groups)))
+		for grp in orig_groups {
+			write_uleb32(out, grp.cnt)
+			write_bytes(out, grp.vt)
+		}
+		return
+	}
+
+	Rle_Tail :: struct { cnt: u32, vt: u8 }
+	tail := make([dynamic]Rle_Tail, 0, len(added) + 1)
+	defer delete(tail)
+
+	prefix_count := len(orig_groups)
+	if len(orig_groups) > 0 && len(orig_groups[len(orig_groups) - 1].vt) == 1 {
+		last := orig_groups[len(orig_groups) - 1]
+		append(&tail, Rle_Tail{cnt = last.cnt, vt = last.vt[0]})
+		prefix_count -= 1
+	}
+	for vt_b in added {
+		if len(tail) > 0 && tail[len(tail) - 1].vt == vt_b {
+			tail[len(tail) - 1].cnt += 1
+		} else {
+			append(&tail, Rle_Tail{cnt = 1, vt = vt_b})
+		}
+	}
+
+	write_uleb32(out, u32(prefix_count + len(tail)))
+	for i in 0 ..< prefix_count {
+		write_uleb32(out, orig_groups[i].cnt)
+		write_bytes(out, orig_groups[i].vt)
+	}
+	for t in tail {
+		write_uleb32(out, t.cnt)
+		write_byte(out, t.vt)
 	}
 }
 
@@ -983,14 +1226,38 @@ op_to_ekind :: proc(op: u8) -> (E_Kind, bool) {
 	return .Stack_Slot, false
 }
 
-// Optimize a single function body using the E-Graph algebraic superoptimizer.
+// Optimize a single function body using the E-Graph algebraic superoptimizer
+// (including DAG-aware `local.tee` CSE when `n_params >= 0`).
 superopt_code_body :: proc(
 	body: []u8,
 	stats: ^Superopt_Report = nil,
 	allocator := context.allocator,
+	n_params: i32 = -1,
 ) -> ([]u8, bool, Error) {
-	eoff, eerr := skip_locals(body)
-	if eerr != .None { return nil, false, eerr }
+	orig_groups := make([dynamic]Eg_Local_Group)
+	defer delete(orig_groups)
+
+	eoff: int
+	n_decl: u32 = 0
+	can_cse := false
+	if n_params >= 0 {
+		nd, off, ok := eg_parse_locals(body, &orig_groups)
+		if ok {
+			n_decl = nd
+			eoff = off
+			can_cse = true
+		} else {
+			clear(&orig_groups)
+			off2, eerr := skip_locals(body)
+			if eerr != .None { return nil, false, eerr }
+			eoff = off2
+		}
+	} else {
+		off2, eerr := skip_locals(body)
+		if eerr != .None { return nil, false, eerr }
+		eoff = off2
+	}
+	base_new_local := u32(max(n_params, 0)) + n_decl
 	expr := body[eoff:]
 
 	Span :: struct { start, end: int, op: u8 }
@@ -1014,8 +1281,14 @@ superopt_code_body :: proc(
 	cand_buf := make([dynamic]u8, 0, 64)
 	defer delete(cand_buf)
 
-	out := make([dynamic]u8, 0, len(body))
-	write_bytes(&out, body[:eoff])
+	dag_buf := make([dynamic]u8, 0, 64)
+	defer delete(dag_buf)
+
+	added_locals := make([dynamic]u8)
+	defer delete(added_locals)
+
+	expr_out := make([dynamic]u8, 0, len(expr))
+	defer delete(expr_out)
 
 	run_start_byte := 0
 	run_end_byte := 0
@@ -1023,15 +1296,87 @@ superopt_code_body :: proc(
 	used_slot := false
 	any_rewritten := false
 
+	Cse_Cand :: struct {
+		rc:       u32,
+		uses:     int,
+		cost:     int,
+		vt:       u8,
+		est_save: int,
+	}
+
+	eval_emit_valid :: proc(st: Emit_State, used_slot: bool) -> (valid: bool, needs_drop: bool) {
+		if st.aborted { return false, false }
+		if !used_slot { return true, false }
+		if st.slot_uses == 1 && st.slot_was_first { return true, false }
+		if st.slot_uses == 0 { return true, true }
+		return false, false
+	}
+
+	assign_cse_slots :: proc(
+		cands: []Cse_Cand,
+		base_new_local: u32,
+		added_locals: []u8,
+		tent_added: ^[dynamic]u8,
+		shares: ^[dynamic]Dag_Share_Slot,
+	) {
+		clear(tent_added)
+		append(tent_added, ..added_locals)
+		clear(shares)
+
+		claimed := make([dynamic]bool, len(tent_added))
+		defer delete(claimed)
+
+		for c in cands {
+			if len(shares) >= 4 { break }
+			// Try reusing an unclaimed scratch local of the same valtype from earlier runs.
+			found_pos := -1
+			for vt, pos in tent_added {
+				if !claimed[pos] && vt == c.vt {
+					found_pos = pos
+					break
+				}
+			}
+			appended_new := false
+			lidx: u32
+			if found_pos >= 0 {
+				lidx = base_new_local + u32(found_pos)
+			} else {
+				lidx = base_new_local + u32(len(tent_added))
+				appended_new = true
+			}
+			lbytes := 1 + eg_uleb32_len(lidx)
+			// Require local.tee + (uses-1)*local.get to strictly save bytecode over duplicating.
+			if (c.uses - 1) * (c.cost - lbytes) - lbytes <= 0 {
+				continue
+			}
+			if found_pos >= 0 {
+				claimed[found_pos] = true
+			} else if appended_new {
+				append(tent_added, c.vt)
+				append(&claimed, true)
+			}
+			append(shares, Dag_Share_Slot{
+				rc        = c.rc,
+				local_idx = lidx,
+				valtype   = c.vt,
+			})
+		}
+	}
+
 	flush_run := proc(
 		g: ^E_Graph,
 		stack: ^[dynamic]u32,
 		cand_buf: ^[dynamic]u8,
-		out: ^[dynamic]u8,
+		dag_buf: ^[dynamic]u8,
+		expr_out: ^[dynamic]u8,
 		expr: []u8,
 		run_start_byte: int,
 		run_end_byte: int,
 		used_slot: bool,
+		can_cse: bool,
+		base_new_local: u32,
+		orig_groups: []Eg_Local_Group,
+		added_locals: ^[dynamic]u8,
 		any_rewritten: ^bool,
 		stats: ^Superopt_Report,
 	) {
@@ -1042,55 +1387,156 @@ superopt_code_body :: proc(
 		if len(stack) > 0 && len(g.nodes) >= 2 && len(g.nodes) < MAX_ENODES_PER_RUN {
 			prev_merges := g.merges
 			eg_saturate(g)
-			if g.merges > prev_merges {
+			if g.merges > prev_merges || (can_cse && g.hashcons_hits > 0) {
 				eg_compute_costs(g)
+
+				// 1. Standard tree extraction candidate.
 				clear(cand_buf)
-				st: Emit_State
+				tree_st: Emit_State
 				for cid in stack {
-					eg_emit_class(g, cid, cand_buf, &st)
+					eg_emit_class(g, cid, cand_buf, &tree_st)
 				}
-				if !st.aborted {
-					if !used_slot {
-						if len(cand_buf) < len(orig) {
-							write_bytes(out, cand_buf[:])
-							rewrote = true
-							any_rewritten^ = true
-							if stats != nil {
-								stats.runs_rewritten += 1
-								stats.egraph_merges += g.merges - prev_merges
-								stats.bytes_saved += len(orig) - len(cand_buf)
+				tree_valid, tree_drop := eval_emit_valid(tree_st, used_slot)
+				best_total := len(orig)
+				pick_mode := 0 // 0 = orig, 1 = tree, 2 = dag
+				if tree_valid {
+					tree_total := len(cand_buf) + (1 if tree_drop else 0)
+					if tree_total < best_total {
+						best_total = tree_total
+						pick_mode = 1
+					}
+				}
+
+				// 2. DAG-aware `local.tee` CSE candidate for shared multi-use subexpressions.
+				dag_drop := false
+				tent_added := make([dynamic]u8)
+				defer delete(tent_added)
+				if can_cse {
+					n_cls := len(g.classes)
+					uses := make([]int, n_cls)
+					defer delete(uses)
+					has_slot := make([]bool, n_cls)
+					defer delete(has_slot)
+					dag_aborted := false
+					for cid in stack {
+						eg_analyze_dag(g, cid, uses, has_slot, 0, &dag_aborted)
+					}
+					if !dag_aborted {
+						cands := make([dynamic]Cse_Cand, 0, 8)
+						defer delete(cands)
+						for ci in 0 ..< n_cls {
+							if eg_find(g, u32(ci)) != u32(ci) { continue }
+							if uses[ci] < 2 || has_slot[ci] { continue }
+							ni := g.classes[ci].best_node
+							if ni < 0 || g.classes[ci].best_cost < 4 { continue }
+							vt, vtok := eg_node_result_valtype(g.nodes[ni].kind)
+							if !vtok { continue }
+							append(&cands, Cse_Cand{
+								rc       = u32(ci),
+								uses     = uses[ci],
+								cost     = g.classes[ci].best_cost,
+								vt       = vt,
+								est_save = (uses[ci] - 1) * g.classes[ci].best_cost,
+							})
+						}
+						if len(cands) > 0 {
+							// Sort by descending estimated savings (deterministic tie-break by rc).
+							for i in 1 ..< len(cands) {
+								key := cands[i]
+								j := i - 1
+								for j >= 0 && (cands[j].est_save < key.est_save || (cands[j].est_save == key.est_save && cands[j].rc > key.rc)) {
+									cands[j + 1] = cands[j]
+									j -= 1
+								}
+								cands[j + 1] = key
+							}
+
+							shares := make([dynamic]Dag_Share_Slot, 0, 4)
+							defer delete(shares)
+							assign_cse_slots(cands[:], base_new_local, added_locals[:], &tent_added, &shares)
+
+							if len(shares) > 0 {
+								clear(dag_buf)
+								dag_st: Emit_State
+								for cid in stack {
+									eg_emit_class(g, cid, dag_buf, &dag_st, shares[:])
+								}
+
+								// Drop any shared slot that ended up with 0 `local.get` reuses
+								// (e.g. subsumed by a shared enclosing parent) and re-emit cleanly.
+								if !dag_st.aborted {
+									had_unused := false
+									for sh in shares {
+										if sh.get_count == 0 { had_unused = true; break }
+									}
+									if had_unused {
+										kept_cands := make([dynamic]Cse_Cand, 0, len(shares))
+										defer delete(kept_cands)
+										for sh in shares {
+											if sh.get_count == 0 { continue }
+											for c in cands {
+												if c.rc == sh.rc {
+													append(&kept_cands, c)
+													break
+												}
+											}
+										}
+										assign_cse_slots(kept_cands[:], base_new_local, added_locals[:], &tent_added, &shares)
+										clear(dag_buf)
+										dag_st = Emit_State{}
+										if len(shares) > 0 {
+											for cid in stack {
+												eg_emit_class(g, cid, dag_buf, &dag_st, shares[:])
+											}
+										}
+									}
+								}
+
+								if len(shares) > 0 {
+									dv, dd := eval_emit_valid(dag_st, used_slot)
+									if dv {
+										hdr_delta := eg_locals_header_bytes(orig_groups, tent_added[:]) - eg_locals_header_bytes(orig_groups, added_locals[:])
+										dag_total := len(dag_buf) + (1 if dd else 0) + hdr_delta
+										if dag_total < best_total {
+											best_total = dag_total
+											dag_drop = dd
+											pick_mode = 2
+										}
+									}
+								}
 							}
 						}
-					} else if st.slot_uses == 1 && st.slot_was_first {
-						if len(cand_buf) < len(orig) {
-							write_bytes(out, cand_buf[:])
-							rewrote = true
-							any_rewritten^ = true
-							if stats != nil {
-								stats.runs_rewritten += 1
-								stats.egraph_merges += g.merges - prev_merges
-								stats.bytes_saved += len(orig) - len(cand_buf)
-							}
-						}
-					} else if st.slot_uses == 0 {
-						if 1 + len(cand_buf) < len(orig) {
-							write_byte(out, 0x1A) // drop pre-existing stack slot
-							write_bytes(out, cand_buf[:])
-							rewrote = true
-							any_rewritten^ = true
-							if stats != nil {
-								stats.runs_rewritten += 1
-								stats.egraph_merges += g.merges - prev_merges
-								stats.bytes_saved += len(orig) - (1 + len(cand_buf))
-							}
-						}
+					}
+				}
+
+				if pick_mode == 2 {
+					clear(added_locals)
+					append(added_locals, ..tent_added[:])
+					if dag_drop { write_byte(expr_out, 0x1A) }
+					write_bytes(expr_out, dag_buf[:])
+					rewrote = true
+					any_rewritten^ = true
+					if stats != nil {
+						stats.runs_rewritten += 1
+						stats.egraph_merges += g.merges - prev_merges
+						stats.bytes_saved += len(orig) - best_total
+					}
+				} else if pick_mode == 1 {
+					if tree_drop { write_byte(expr_out, 0x1A) }
+					write_bytes(expr_out, cand_buf[:])
+					rewrote = true
+					any_rewritten^ = true
+					if stats != nil {
+						stats.runs_rewritten += 1
+						stats.egraph_merges += g.merges - prev_merges
+						stats.bytes_saved += len(orig) - best_total
 					}
 				}
 			}
 		}
 
 		if !rewrote {
-			write_bytes(out, orig)
+			write_bytes(expr_out, orig)
 		}
 		eg_reset(g)
 		clear(stack)
@@ -1100,11 +1546,11 @@ superopt_code_body :: proc(
 		kind, ok := op_to_ekind(sp.op)
 		if !ok {
 			if in_run {
-				flush_run(&g, &stack, &cand_buf, &out, expr, run_start_byte, run_end_byte, used_slot, &any_rewritten, stats)
+				flush_run(&g, &stack, &cand_buf, &dag_buf, &expr_out, expr, run_start_byte, run_end_byte, used_slot, can_cse, base_new_local, orig_groups[:], &added_locals, &any_rewritten, stats)
 				in_run = false
 				used_slot = false
 			}
-			write_bytes(&out, expr[sp.start:sp.end])
+			write_bytes(&expr_out, expr[sp.start:sp.end])
 			continue
 		}
 
@@ -1113,13 +1559,13 @@ superopt_code_body :: proc(
 		need_slots := ar - len(stack)
 		if need_slots > 1 || (need_slots == 1 && used_slot) || len(g.nodes) >= MAX_ENODES_PER_RUN - 8 {
 			if in_run {
-				flush_run(&g, &stack, &cand_buf, &out, expr, run_start_byte, run_end_byte, used_slot, &any_rewritten, stats)
+				flush_run(&g, &stack, &cand_buf, &dag_buf, &expr_out, expr, run_start_byte, run_end_byte, used_slot, can_cse, base_new_local, orig_groups[:], &added_locals, &any_rewritten, stats)
 				in_run = false
 				used_slot = false
 			}
 			// If this single op still needs > 1 pre-existing stack slots, emit it directly as a barrier.
 			if ar > 1 {
-				write_bytes(&out, expr[sp.start:sp.end])
+				write_bytes(&expr_out, expr[sp.start:sp.end])
 				continue
 			}
 		}
@@ -1176,19 +1622,27 @@ superopt_code_body :: proc(
 	}
 
 	if in_run {
-		flush_run(&g, &stack, &cand_buf, &out, expr, run_start_byte, run_end_byte, used_slot, &any_rewritten, stats)
+		flush_run(&g, &stack, &cand_buf, &dag_buf, &expr_out, expr, run_start_byte, run_end_byte, used_slot, can_cse, base_new_local, orig_groups[:], &added_locals, &any_rewritten, stats)
 	}
 
 	if !any_rewritten {
-		delete(out)
+		return nil, false, .None
+	}
+
+	final_out := make([dynamic]u8, 0, len(body), allocator)
+	if len(added_locals) > 0 {
+		eg_write_locals_header(&final_out, orig_groups[:], added_locals[:])
+	} else {
+		write_bytes(&final_out, body[:eoff])
+	}
+	write_bytes(&final_out, expr_out[:])
+
+	if len(final_out) >= len(body) {
+		delete(final_out)
 		return nil, false, .None
 	}
 	if stats != nil { stats.funcs_rewritten += 1 }
-
-	res := make([]u8, len(out), allocator)
-	copy(res, out[:])
-	delete(out)
-	return res, true, .None
+	return final_out[:], true, .None
 }
 
 // Run E-Graph algebraic superoptimization across all defined functions in `m`.
@@ -1208,7 +1662,13 @@ superopt_module :: proc(m: ^Module, allocator := context.allocator) -> ([]u8, Su
 	}
 
 	for di in 0 ..< len(work.codes) {
-		nb, did, err := superopt_code_body(work.codes[di], &rep)
+		n_params: i32 = -1
+		if di < len(m.func_types) && int(m.func_types[di]) < len(m.types) {
+			if np, nperr := func_param_count(m.types[m.func_types[di]]); nperr == .None {
+				n_params = i32(np)
+			}
+		}
+		nb, did, err := superopt_code_body(work.codes[di], &rep, context.allocator, n_params)
 		if err != .None { return nil, rep, err }
 		if did {
 			append(&owned, nb)

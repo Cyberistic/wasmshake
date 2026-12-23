@@ -240,7 +240,7 @@ generate_tier_loader_dts :: proc(m: ^Module, allocator := context.allocator) -> 
 generate_tier_manifest :: proc(o: ^Tier_Output, gpu_func: string, allocator := context.allocator) -> string {
 	b := make([dynamic]u8, 0, 512, allocator)
 	tr_str(&b, "{\n")
-	tr_str(&b, `  "version": "0.8.0",` + "\n")
+	tr_str(&b, `  "version": `); tr_quoted(&b, WASMSHAKE_VERSION); tr_str(&b, ",\n")
 	tr_str(&b, `  "origBytes": `); tr_int(&b, o.report.orig_bytes); tr_str(&b, ",\n")
 	tr_str(&b, `  "relocsDefragged": `); tr_str(&b, "true" if o.report.relocs_defragged else "false"); tr_str(&b, ",\n")
 	tr_str(&b, `  "origFuncs": `); tr_int(&b, o.report.orig_funcs); tr_str(&b, ",\n")

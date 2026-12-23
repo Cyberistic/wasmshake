@@ -1,5 +1,6 @@
 package wasm
 
+import "core:bytes"
 import "core:fmt"
 import "core:mem"
 import "base:runtime"
@@ -51,6 +52,7 @@ Verify_Probe :: struct {
 	orig_off:  int, // its byte offset in the original body's instructions (after locals)
 	imm0:      u32, // call/return_call: callee; call_indirect: type index
 	imm1:      u32, // call_indirect: table index
+	outlined:  bool, // the site is an outlined cold arm (split mode): orig_off is the arm's start
 }
 
 @(private = "file")
@@ -59,6 +61,9 @@ Verifier :: struct {
 	remap:    Index_Remap, // original -> shaken, VERIFY_UNSET where not yet known
 	func_rev: []u32,       // shaken -> original, for KEPT and imported functions
 	glob_rev: []u32,
+	tag_rev:  []u32,
+	imps_a:   [Export_Kind][dynamic]^Import,
+	imps_b:   [Export_Kind][dynamic]^Import,
 	work:     [dynamic]u32, // original function indices whose pair is not yet checked
 	emptied:  []bool,       // per table: some slot became empty or a stub
 	escaped:  []bool,       // per table: kept code reads or writes it beyond call_indirect
@@ -116,6 +121,9 @@ verify_shake :: proc(a, b: ^Module, host_table_calls := false, probes: []Verify_
 	v.remap.table_map = ident(int(a.n_table_imports) + len(a.tables))
 	v.func_rev = unset(int(total_func_count(b)))
 	v.glob_rev = unset(int(b.n_global_imports) + len(b.globals))
+	v.tag_rev = unset(int(b.n_tag_imports) + len(b.tags))
+	for &imp in a.imports { append(&v.imps_a[imp.kind], &imp) }
+	for &imp in b.imports { append(&v.imps_b[imp.kind], &imp) }
 	v.emptied = make([]bool, int(a.n_table_imports) + len(a.tables))
 	v.escaped = make([]bool, len(v.emptied))
 
@@ -143,23 +151,22 @@ verify_all :: proc(v: ^Verifier) -> string {
 	if r := verify_import_kind(v, .Memory); r != "" { return r }
 
 	// Seeds: everything the host can reach.
+	a_exports := make(map[string]Export, len(a.exports))
+	for ea in a.exports {
+		if ea.name not_in a_exports { a_exports[ea.name] = ea }
+	}
 	for e in b.exports {
-		found := false
-		for ea in a.exports {
-			if ea.name != e.name { continue }
-			if ea.kind != e.kind { return fmt.tprintf("export %q changed kind", e.name) }
-			found = true
-			r := ""
-			#partial switch e.kind {
-			case .Func:   r = pair_func(v, ea.index, e.index)
-			case .Global: r = pair_global(v, ea.index, e.index)
-			case .Tag:    r = pair_tag(v, ea.index, e.index)
-			case:         if ea.index != e.index { r = fmt.tprintf("export %q changed index", e.name) }
-			}
-			if r != "" { return r }
-			break
-		}
+		ea, found := a_exports[e.name]
 		if !found { return fmt.tprintf("export %q is not in the original", e.name) }
+		if ea.kind != e.kind { return fmt.tprintf("export %q changed kind", e.name) }
+		r := ""
+		#partial switch e.kind {
+		case .Func:   r = pair_func(v, ea.index, e.index)
+		case .Global: r = pair_global(v, ea.index, e.index)
+		case .Tag:    r = pair_tag(v, ea.index, e.index)
+		case:         if ea.index != e.index { r = fmt.tprintf("export %q changed index", e.name) }
+		}
+		if r != "" { return r }
 	}
 	if a.has_start != b.has_start { return "start function added or removed" }
 	if a.has_start {
@@ -199,9 +206,7 @@ verify_all :: proc(v: ^Verifier) -> string {
 
 @(private = "file")
 verify_import_kind :: proc(v: ^Verifier, kind: Export_Kind) -> string {
-	ia, ib: [dynamic]Import
-	for imp in v.a.imports { if imp.kind == kind { append(&ia, imp) } }
-	for imp in v.b.imports { if imp.kind == kind { append(&ib, imp) } }
+	ia, ib := v.imps_a[kind][:], v.imps_b[kind][:]
 	if len(ia) != len(ib) { return fmt.tprintf("%v import count differs", kind) }
 	for x, i in ia {
 		y := ib[i]
@@ -213,6 +218,12 @@ verify_import_kind :: proc(v: ^Verifier, kind: Export_Kind) -> string {
 }
 
 @(private = "file")
+v_nth_import :: proc(imps: ^[Export_Kind][dynamic]^Import, kind: Export_Kind, idx: u32) -> ^Import {
+	list := imps[kind][:]
+	if int(idx) >= len(list) { return nil }
+	return list[idx]
+}
+
 nth_import :: proc(m: ^Module, kind: Export_Kind, idx: u32) -> ^Import {
 	n: u32 = 0
 	for &imp in m.imports {
@@ -290,7 +301,7 @@ check_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
 
 	if fb < b.n_func_imports {
 		if fa >= a.n_func_imports { return fmt.tprintf("func %d became an import", fa) }
-		x, y := nth_import(a, .Func, fa), nth_import(b, .Func, fb)
+		x, y := v_nth_import(&v.imps_a, .Func, fa), v_nth_import(&v.imps_b, .Func, fb)
 		if x == nil || y == nil || x.module_name != y.module_name || x.field_name != y.field_name {
 			return fmt.tprintf("imported func %d -> %d changed name", fa, fb)
 		}
@@ -304,7 +315,11 @@ check_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
 	v.cur_fa, v.cur_fb = fa, fb
 	if v.guarded {
 		same :: proc(user_data: rawptr, ia: []u8, opa: u8, ib: []u8) -> bool { return same_inst((^Verifier)(user_data), ia, opa, ib) }
-		sites, r := verify_guarded_body(&v.guard, a.types[ta].params, body_a, body_b, v, same)
+		hit :: proc(user_data: rawptr, ia: []u8, opa: u8, ib: []u8, pa: int) {
+			vv := (^Verifier)(user_data)
+			if len(vv.probes) > 0 { probe_hit(vv, ia, opa, ib, pa) }
+		}
+		sites, r := verify_guarded_body(&v.guard, a.types[ta].params, body_a, body_b, v, same, hit)
 		if r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
 		v.report.guard_sites += sites
 	} else if r := check_body(v, a.types[ta].params, body_a, body_b); r != "" { return fmt.tprintf("func %d -> %d: %s", fa, fb, r) }
@@ -317,8 +332,10 @@ check_func :: proc(v: ^Verifier, fa, fb: u32) -> string {
 // that unconditionally leaves the block, the rest of that block arm is dead on both sides and
 // both are skipped to the arm's closing else/catch/delegate/end. `nop`s are ignored. Locals
 // may be renumbered (dead-local compaction): parameters keep their index, and other locals
-// (zero-initialised) map injectively to locals of the same type. This accepts cold-call
-// folding, cold-arm pruning, dead-tail truncation and local compaction, and nothing else.
+// (zero-initialised) map injectively to locals of the same type. The rest of an arm may also
+// have moved into an outlined function (split mode, outline.odin; see check_outlined). This
+// accepts cold-call folding, cold-arm pruning and outlining, dead-tail truncation and local
+// compaction, and nothing else.
 @(private = "file")
 check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
 	la, e1 := skip_locals(body_a)
@@ -327,27 +344,26 @@ check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
 	ta, np, e3 := expand_locals(params, body_a)
 	tb, _, e4 := expand_locals(params, body_b)
 	if e3 != .None || e4 != .None { return "bad locals" }
-	lmap, lrev := make([]u32, len(ta)), make([]u32, len(tb))
-	for &x in lmap { x = VERIFY_UNSET }
-	for &x in lrev { x = VERIFY_UNSET }
+	lm := Local_Map{ta = ta[:], tb = tb[:], np = np, lmap = make([]u32, len(ta)), lrev = make([]u32, len(tb))}
+	for &x in lm.lmap { x = VERIFY_UNSET }
+	for &x in lm.lrev { x = VERIFY_UNSET }
 
 	ra, rb := reader_init(body_a[la:]), reader_init(body_b[lb:])
 	depth := 1
 	for depth > 0 {
 		pa := ra.pos
+		if site, is_site := parse_outline_site(v, &lm, &rb); is_site {
+			if r := check_outlined(v, &lm, &site, &ra, depth); r != "" { return r }
+			rb.pos = site.end
+			continue
+		}
 		ia, opa, ea := next_inst(&ra)
 		ib, opb, eb := next_inst(&rb)
 		if ea != .None || eb != .None { return "truncated body" }
 		if opa == opb && (opa == 0x20 || opa == 0x21 || opa == 0x22) { // local.get/set/tee
-			r1, r2 := reader_init(ia[1:]), reader_init(ib[1:])
-			x, x_err := read_uleb32(&r1)
-			y, y_err := read_uleb32(&r2)
-			if x_err != .None || y_err != .None || int(x) >= len(ta) || int(y) >= len(tb) { return "bad local index" }
-			if ta[x] != tb[y] || (int(x) < np) != (int(y) < np) || (int(x) < np && x != y) {
-				return fmt.tprintf("local %d -> %d changes type or parameter", x, y)
-			}
-			if lmap[x] == VERIFY_UNSET && lrev[y] == VERIFY_UNSET { lmap[x] = y; lrev[y] = x }
-			if lmap[x] != y || lrev[y] != x { return fmt.tprintf("local %d renamed inconsistently", x) }
+			x, y, ok := local_imms(ia, ib)
+			if !ok { return "bad local index" }
+			if r := pair_local(&lm, x, y); r != "" { return r }
 			continue
 		}
 		if len(v.probes) > 0 { probe_hit(v, ia, opa, ib, pa) }
@@ -366,8 +382,385 @@ check_body :: proc(v: ^Verifier, params, body_a, body_b: []u8) -> string {
 	return ""
 }
 
-// Parameter and local types in index order, plus the parameter count.
+// The local renaming of one function pair (original -> shaken), and the shaken locals an
+// outlined call site uses as scratch (VERIFY_TEMP in lrev: never paired with an original local).
 @(private = "file")
+Local_Map :: struct {
+	ta, tb:     []string,
+	np:         int,
+	lmap, lrev: []u32,
+}
+
+VERIFY_TEMP :: max(u32) - 1
+
+@(private = "file")
+local_imms :: proc(ia, ib: []u8) -> (x, y: u32, ok: bool) {
+	r1, r2 := reader_init(ia[1:]), reader_init(ib[1:])
+	e1, e2: Error
+	x, e1 = read_uleb32(&r1)
+	y, e2 = read_uleb32(&r2)
+	return x, y, e1 == .None && e2 == .None
+}
+
+@(private = "file")
+pair_local :: proc(lm: ^Local_Map, x, y: u32) -> string {
+	if int(x) >= len(lm.ta) || int(y) >= len(lm.tb) { return "bad local index" }
+	if lm.ta[x] != lm.tb[y] || (int(x) < lm.np) != (int(y) < lm.np) || (int(x) < lm.np && x != y) {
+		return fmt.tprintf("local %d -> %d changes type or parameter", x, y)
+	}
+	if lm.lmap[x] == VERIFY_UNSET && lm.lrev[y] == VERIFY_UNSET { lm.lmap[x] = y; lm.lrev[y] = x }
+	if lm.lmap[x] != y || lm.lrev[y] != x { return fmt.tprintf("local %d renamed inconsistently", x) }
+	return ""
+}
+
+// An outlined call site (outline.odin) in a shaken body:
+//   [block $ft]  local.get xs...  call F  local.set (xs[ws] reversed)
+//   Vr empty:     br_table E
+//   Vr non-empty: local.set $code  local.set $v (reversed)  block  local.get $code  br_table E  end
+//                 local.get $v...  local.get $code  br_table V
+//   [end]
+// F returns (Vr, code, its params ws...). Exit code c leads, through the dispatch, to target[c]:
+// a frame j outside the region (0 = the region's own frame), or -1 = off the end of $ft, which is
+// where the region ends. carries[c]: the exit delivers Vr.
+@(private = "file")
+Outline_Site :: struct {
+	f:        u32,
+	has_ft:   bool,
+	xs:       [dynamic]u32,
+	n_ws:     int,
+	sets:     [dynamic]u32, // the locals written back, in set order
+	vr:       []u8,
+	target:   [dynamic]int,
+	carries:  [dynamic]bool,
+	temps:    [dynamic]u32, // scratch locals ($code, then $v)
+	end:      int,
+}
+
+// Parse an outlined call site at rb.pos without consuming anything. is_site = false when the
+// bytes are not one (the caller then compares instructions as usual).
+@(private = "file")
+parse_outline_site :: proc(v: ^Verifier, lm: ^Local_Map, rb: ^Reader) -> (s: Outline_Site, is_site: bool) {
+	b := v.b
+	r := rb^
+	if reader_remaining(&r) == 0 { return }
+	first := r.data[r.pos]
+	if first != 0x02 && first != 0x20 && first != 0x10 { return }
+	inst :: proc(r: ^Reader) -> (op: u8, imm: Reader, ok: bool) {
+		p := r.pos
+		o, e := step_instruction(r)
+		if e != .None { return }
+		return o, reader_init(r.data[p + 1:r.pos]), true
+	}
+	idx :: proc(r: ^Reader, want: u8) -> (u32, bool) {
+		op, imm, ok := inst(r)
+		if !ok || op != want { return 0, false }
+		x, e := read_uleb32(&imm)
+		return x, e == .None
+	}
+	peek :: proc(r: ^Reader) -> u8 { return r.data[r.pos] if r.pos < len(r.data) else 0xFF }
+	if first == 0x02 {
+		if _, _, ok := inst(&r); !ok { return }
+		s.has_ft = true
+	}
+	for peek(&r) == 0x20 {
+		x, ok := idx(&r, 0x20)
+		if !ok { return }
+		append(&s.xs, x)
+	}
+	f, fok := idx(&r, 0x10)
+	if !fok || f < b.n_func_imports || int(f - b.n_func_imports) >= len(b.codes) { return }
+	s.f = f
+	fbody := b.codes[f - b.n_func_imports]
+	if len(fbody) < 3 || fbody[0] != 0x00 || fbody[1] != 0x02 { return }
+	_, rout, bok := block_type_sig(b, fbody[1:])
+	if !bok || len(rout) == 0 || rout[len(rout) - 1] != 0x7F { return }
+	s.vr = rout[:len(rout) - 1]
+	ft, tok := func_type_index(b, f)
+	if !tok { return }
+	fres := b.types[ft].results
+	if len(fres) < len(rout) || string(fres[:len(rout)]) != string(rout) { return }
+	ws_types, wok := valtype_list(fres[len(rout):])
+	if !wok { return }
+	s.n_ws = len(ws_types)
+	for _ in 0 ..< s.n_ws {
+		x, ok := idx(&r, 0x21)
+		if !ok { return }
+		append(&s.sets, x)
+	}
+	read_table :: proc(r: ^Reader) -> (labels: [dynamic]u32, ok: bool) {
+		op, imm, iok := inst(r)
+		if !iok || op != 0x0E { return }
+		n, e := read_uleb32(&imm)
+		if e != .None { return }
+		for _ in 0 ..= n {
+			l, le := read_uleb32(&imm)
+			if le != .None { return }
+			append(&labels, l)
+		}
+		return labels, true
+	}
+	ftw := 1 if s.has_ft else 0
+	vr_list, vok := valtype_list(s.vr)
+	if !vok { return }
+	if len(s.vr) == 0 {
+		e_map, eok := read_table(&r)
+		if !eok || e_map[len(e_map) - 1] != e_map[0] { return } // default = entry 0 (never taken)
+		for i in 0 ..< len(e_map) - 1 {
+			l := int(e_map[i])
+			append(&s.target, -1 if s.has_ft && l == 0 else l - ftw)
+			append(&s.carries, false)
+		}
+	} else {
+		code, cok := idx(&r, 0x21)
+		if !cok { return }
+		temps := make([dynamic]u32, context.temp_allocator)
+		append(&temps, code)
+		vals := make([]u32, len(vr_list), context.temp_allocator)
+		for i := len(vr_list) - 1; i >= 0; i -= 1 {
+			t, ok := idx(&r, 0x21)
+			if !ok { return }
+			vals[i] = t
+			append(&temps, t)
+		}
+		if op, imm, ok := inst(&r); !ok || op != 0x02 || imm.data[0] != 0x40 { return }
+		if c2, ok := idx(&r, 0x20); !ok || c2 != code { return }
+		e_map, eok := read_table(&r)
+		if !eok { return }
+		if op, _, ok := inst(&r); !ok || op != 0x0B { return }
+		for t in vals {
+			if x, ok := idx(&r, 0x20); !ok || x != t { return }
+		}
+		if c3, ok := idx(&r, 0x20); !ok || c3 != code { return }
+		v_map, vmok := read_table(&r)
+		if !vmok || len(v_map) != len(e_map) || e_map[len(e_map) - 1] != e_map[0] { return }
+		// Entries the second table never takes (value-less codes, the default) all name the first
+		// value-carrying exit's label, as outline.odin emits them.
+		first_v := -1
+		for l, i in e_map[:len(e_map) - 1] { if l == 0 { first_v = i; break } }
+		if first_v < 0 { return }
+		for l, i in e_map[:len(e_map) - 1] { if l != 0 && v_map[i] != v_map[first_v] { return } }
+		if v_map[len(v_map) - 1] != v_map[first_v] { return }
+		for i in 0 ..< len(e_map) - 1 {
+			l := int(e_map[i])
+			if l == 0 { // value-carrying exit: dispatched by the second table
+				l2 := int(v_map[i])
+				append(&s.target, -1 if s.has_ft && l2 == 0 else l2 - ftw)
+				append(&s.carries, true)
+			} else {
+				append(&s.target, -1 if s.has_ft && l == 1 else l - 1 - ftw)
+				append(&s.carries, false)
+			}
+		}
+		// Scratch locals: fresh, typed for their job, never an original local.
+		for t, i in temps {
+			want := "\x7f" if i == 0 else string(vr_list[len(vr_list) - i])
+			if int(t) >= len(lm.tb) || int(t) < lm.np || lm.tb[t] != want { return }
+			if lm.lrev[t] != VERIFY_UNSET && lm.lrev[t] != VERIFY_TEMP { return }
+			for u in temps[:i] { if u == t { return } }
+		}
+		s.temps = temps
+	}
+	if s.has_ft {
+		if op, _, ok := inst(&r); !ok || op != 0x0B { return }
+	}
+	for t in s.target { if t < -1 { return } }
+	for t in s.temps { lm.lrev[t] = VERIFY_TEMP } // parsed: reserve the scratch locals
+	s.end = r.pos
+	return s, true
+}
+
+// The original's rest-of-arm at ra (in a frame `depth` deep, counting the function body as 1)
+// must be what the outlined function runs, with F's parameter p standing for shaken local
+// xs[p] and each branch out of the region taking an exit whose dispatch reaches the same frame.
+// On success ra is left at the arm's closing delimiter, as the shaken reader is after the site.
+@(private = "file")
+check_outlined :: proc(v: ^Verifier, lm: ^Local_Map, s: ^Outline_Site, ra: ^Reader, depth: int) -> string {
+	b := v.b
+	if v.func_rev[s.f] != VERIFY_UNSET { return fmt.tprintf("outlined func %d is used more than once", s.f) }
+	v.func_rev[s.f] = VERIFY_TEMP
+	k := len(s.xs)
+	ft, _ := func_type_index(b, s.f)
+	fparams, pok := valtype_list(b.types[ft].params)
+	if !pok || len(fparams) != k { return fmt.tprintf("outlined func %d: %d params for %d locals", s.f, len(fparams), k) }
+	for x, p in s.xs {
+		if int(x) >= len(lm.tb) || lm.lrev[x] == VERIFY_TEMP || lm.tb[x] != string(fparams[p]) {
+			return fmt.tprintf("outlined func %d: param %d does not match local %d", s.f, p, x)
+		}
+		for y in s.xs[:p] { if y == x { return fmt.tprintf("outlined func %d: local %d passed twice", s.f, x) } }
+	}
+	n := len(s.target)
+	if n == 0 { return "outlined call site has no exits" }
+	region_start := ra.pos
+	defer if len(v.probes) > 0 { outlined_probe_hits(v, s.f, region_start, ra) }
+	fbody := b.codes[s.f - b.n_func_imports]
+	fr := reader_init(fbody[1:]) // after the empty locals vector
+	if _, _, e := next_inst(&fr); e != .None { return "bad outlined body" } // $out
+	for i := n - 1; i >= 0; i -= 1 { // wrappers, outermost first; wrapper i is exit code i
+		ins, op, e := next_inst(&fr)
+		if e != .None || op != 0x02 { return "bad outlined wrapper" }
+		_, res, ok := block_type_sig(b, ins)
+		want := s.vr if s.carries[i] else nil
+		if !ok || string(res) != string(want) { return fmt.tprintf("outlined func %d: exit %d has the wrong type", s.f, i) }
+	}
+	// The tail tells which params are written back; read it first so writes can be checked.
+	vr_list, _ := valtype_list(s.vr)
+	ws, tail_ok := outline_tail(fbody, n, vr_list[:], s.n_ws, s.carries[:])
+	if !tail_ok { return fmt.tprintf("outlined func %d: bad exit epilogue", s.f) }
+	if len(ws) != s.n_ws { return "bad outlined tail" }
+	written := make([]bool, k, context.temp_allocator)
+	for p, i in ws {
+		if int(p) >= k { return "bad outlined tail" }
+		if s.sets[s.n_ws - 1 - i] != s.xs[p] { return fmt.tprintf("outlined func %d: write-back %d goes to the wrong local", s.f, i) }
+		written[p] = true
+	}
+
+	// Lock-step over the region.
+	saved_fa, saved_fb := v.cur_fa, v.cur_fb
+	v.cur_fb = s.f
+	defer v.cur_fb = saved_fb
+	_ = saved_fa
+	exit_ok :: proc(s: ^Outline_Site, lb, d, j: int) -> bool {
+		c := lb - d
+		return lb >= d && c < len(s.target) && s.target[c] == j
+	}
+	label_ok :: proc(s: ^Outline_Site, la, lb, d: int) -> bool {
+		return lb == la if la < d else exit_ok(s, lb, d, la - d)
+	}
+	d := 0
+	dead := false
+	for {
+		pa := ra.pos
+		pf := fr.pos
+		ia, opa, ea := next_inst(ra)
+		ib, opb, eb := next_inst(&fr)
+		if ea != .None || eb != .None { return "truncated outlined region" }
+		if d == 0 && (opa == 0x05 || opa == 0x07 || opa == 0x19 || opa == 0x18 || opa == 0x0B) {
+			if opb != 0x0B { return fmt.tprintf("outlined func %d: region ends differently", s.f) }
+			ra.pos = pa
+			// Falling off the region must fall off the call site too.
+			if !dead && !(s.has_ft && s.target[0] == -1) { return fmt.tprintf("outlined func %d: fall-through exit lost", s.f) }
+			return ""
+		}
+		_ = pf
+		if opa == opb && (opa == 0x20 || opa == 0x21 || opa == 0x22) {
+			x, p, ok := local_imms(ia, ib)
+			if !ok || int(p) >= k { return "bad outlined local" }
+			if opa != 0x20 && !written[p] { return fmt.tprintf("outlined func %d: write to local %d is not returned", s.f, x) }
+			if r := pair_local(lm, x, s.xs[p]); r != "" { return r }
+			continue
+		}
+		branch := true
+		switch opa {
+		case 0x0C, 0x0D:
+			la_, lb_, ok := local_imms(ia, ib)
+			if opb != opa || !ok || !label_ok(s, int(la_), int(lb_), d) { return fmt.tprintf("outlined func %d: branch target changed", s.f) }
+		case 0x0E:
+			if opb != 0x0E { return fmt.tprintf("outlined func %d: br_table changed", s.f) }
+			r1, r2 := reader_init(ia[1:]), reader_init(ib[1:])
+			n1, _ := read_uleb32(&r1)
+			n2, _ := read_uleb32(&r2)
+			if n1 != n2 { return fmt.tprintf("outlined func %d: br_table changed", s.f) }
+			for _ in 0 ..= n1 {
+				l1, e1 := read_uleb32(&r1)
+				l2, e2 := read_uleb32(&r2)
+				if e1 != .None || e2 != .None || !label_ok(s, int(l1), int(l2), d) { return fmt.tprintf("outlined func %d: br_table target changed", s.f) }
+			}
+		case 0x0F:
+			rr := reader_init(ib[1:])
+			lb_, e := read_uleb32(&rr)
+			if opb != 0x0C || e != .None || !exit_ok(s, int(lb_), d, depth - 1) { return fmt.tprintf("outlined func %d: return changed", s.f) }
+		case 0x09:
+			rr := reader_init(ia[1:])
+			l, _ := read_uleb32(&rr)
+			if int(l) >= d { return "outlined region rethrows outside itself" }
+			branch = false
+		case 0x18:
+			rr := reader_init(ia[1:])
+			l, _ := read_uleb32(&rr)
+			if int(l) >= d - 1 { return "outlined region delegates outside itself" }
+			branch = false
+		case 0x1F, 0x12, 0x13, 0x15, 0xD5, 0xD6:
+			return fmt.tprintf("outlined region holds unsupported instruction %02x", opa)
+		case:
+			branch = false
+		}
+		if len(v.probes) > 0 { probe_hit(v, ia, opa, ib, pa) }
+		if branch {
+			if !is_terminator(opa) { continue }
+		} else if same_inst(v, ia, opa, ib) {
+			if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 { d += 1 }
+			if opa == 0x0B || opa == 0x18 { d -= 1 }
+			if !is_terminator(opa) { continue }
+		} else if opb == 0x00 {
+			ra.pos = pa
+		} else {
+			return fmt.tprintf("outlined func %d: instruction changed beyond renaming (% x -> % x)", s.f, ia, ib)
+		}
+		if d == 0 { dead = true }
+		if skip_arm(ra) != .None || skip_arm(&fr) != .None { return "truncated outlined region" }
+	}
+}
+
+// A probe anywhere in an outlined function (a split cold load names its trampoline's target, not an
+// instruction) stands for the region's start in the original: the block site `heal` marks executed.
+@(private = "file")
+outlined_probe_hits :: proc(v: ^Verifier, f: u32, region_start: int, ra: ^Reader) {
+	body := v.b.codes[f - v.b.n_func_imports]
+	lo := int(uintptr(raw_data(body)) - v.base)
+	for &p in v.probes {
+		if p.found || p.func != f || p.offset < lo || p.offset >= lo + len(body) { continue }
+		p.found, p.orig_func, p.orig_off = true, v.cur_fa, region_start
+		p.orig_op = ra.data[region_start] if region_start < len(ra.data) else 0
+		p.outlined = true
+	}
+}
+
+// After the region: for each exit c, `end` [zeros of Vr if c carries nothing] `i32.const c`
+// `br n-1-c`; then `end` of $out, `local.get ws...`, `end`. Returns ws (F param indices).
+@(private = "file")
+outline_tail :: proc(fbody: []u8, n: int, vr: [][]u8, n_ws: int, carries: []bool) -> (ws: [dynamic]u32, ok: bool) {
+	n_vr := len(vr)
+	ws = make([dynamic]u32, context.temp_allocator)
+	// Walk back from the end: `end`, n_ws local.gets, `end` of $out, then n epilogues backwards is
+	// ambiguous with variable-length consts, so find the region end by skipping its arm instead.
+	r := reader_init(fbody[1:])
+	if _, e := step_instruction(&r); e != .None { return }
+	for _ in 0 ..< n { if _, e := step_instruction(&r); e != .None { return } }
+	if skip_arm(&r) != .None { return }
+	for c in 0 ..< n {
+		op, e := step_instruction(&r)
+		if e != .None || op != 0x0B { return }
+		if n_vr > 0 && !carries[c] {
+			zeros := make([dynamic]u8, context.temp_allocator)
+			if !emit_zeros(&zeros, vr) { return }
+			if r.pos + len(zeros) > len(r.data) || string(r.data[r.pos:r.pos + len(zeros)]) != string(zeros[:]) { return }
+			r.pos += len(zeros)
+		}
+		p := r.pos
+		if op2, e2 := step_instruction(&r); e2 != .None || op2 != 0x41 { return }
+		cr := reader_init(r.data[p + 1:r.pos])
+		cv, ce := read_sleb32(&cr)
+		if ce != .None || int(cv) != c { return }
+		p = r.pos
+		if op3, e3 := step_instruction(&r); e3 != .None || op3 != 0x0C { return }
+		br := reader_init(r.data[p + 1:r.pos])
+		bl, be := read_uleb32(&br)
+		if be != .None || int(bl) != n - 1 - c { return }
+	}
+	if op, e := step_instruction(&r); e != .None || op != 0x0B { return }
+	for _ in 0 ..< n_ws {
+		p := r.pos
+		if op, e := step_instruction(&r); e != .None || op != 0x20 { return }
+		lr := reader_init(r.data[p + 1:r.pos])
+		x, xe := read_uleb32(&lr)
+		if xe != .None { return }
+		append(&ws, x)
+	}
+	if op, e := step_instruction(&r); e != .None || op != 0x0B || r.pos != len(r.data) { return }
+	return ws, true
+}
+
+// Parameter and local types in index order, plus the parameter count.
 expand_locals :: proc(params, body: []u8) -> (types: [dynamic]string, n_params: int, err: Error) {
 	pr := reader_init(params)
 	for pr.pos < len(params) {
@@ -482,7 +875,6 @@ next_inst :: proc(r: ^Reader) -> (inst: []u8, op: u8, err: Error) {
 }
 
 // unreachable, throw, rethrow, throw_ref, br, br_table, return, return_call(_indirect|_ref)
-@(private = "file")
 is_terminator :: proc(op: u8) -> bool {
 	switch op {
 	case 0x00, 0x08, 0x09, 0x0A, 0x0C, 0x0E, 0x0F, 0x12, 0x13, 0x15: return true
@@ -511,6 +903,23 @@ skip_arm :: proc(r: ^Reader) -> Error {
 // through R and require identical bytes. Closing ends are appended so walk_expr terminates.
 @(private = "file")
 same_inst :: proc(v: ^Verifier, ia: []u8, opa: u8, ib: []u8) -> bool {
+	// Zero-allocation fast path for instructions with no remapped index-space references
+	// (no func/type/global/tag/data/elem/table operands). `mem_map` is always identity, so
+	// identical bytes on memory/SIMD/atomic ops are guaranteed equal without allocating;
+	// non-identical bytes on memory ops still fall through to normalize padded LEB128 memargs.
+	switch opa {
+	case 0x00, 0x01, 0x05, 0x0A, 0x0B, 0x0F, 0x19, 0x1A, 0x1B, 0xD1, 0xD3, 0xD4, 0x45 ..= 0xC4:
+		return len(ia) == 1 && len(ib) == 1 && ia[0] == ib[0]
+	case 0x09, 0x0C, 0x0D, 0x0E, 0x18, 0x41, 0x42, 0x43, 0x44, 0xD5, 0xD6:
+		return bytes.equal(ia, ib)
+	case 0x02, 0x03, 0x04, 0x06:
+		// Negative 1-byte sleb33 blocktype (0x40 empty or valtype 0x6F..0x7F): no type_idx ref.
+		if len(ia) == 2 && (ia[1] & 0xC0) == 0x40 {
+			return bytes.equal(ia, ib)
+		}
+	case 0x28 ..= 0x40, 0xFD, 0xFE:
+		if bytes.equal(ia, ib) { return true }
+	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // per-instruction scratch is freed on return
 	ends := 1
 	if opa == 0x02 || opa == 0x03 || opa == 0x04 || opa == 0x06 || opa == 0x1F { ends = 2 }
@@ -581,7 +990,7 @@ pair_global :: proc(v: ^Verifier, ga, gb: u32) -> string {
 	imp_a, imp_b := ga < a.n_global_imports, gb < b.n_global_imports
 	if imp_a != imp_b { return fmt.tprintf("global %d -> %d changed between import and definition", ga, gb) }
 	if imp_a {
-		x, y := nth_import(a, .Global, ga), nth_import(b, .Global, gb)
+		x, y := v_nth_import(&v.imps_a, .Global, ga), v_nth_import(&v.imps_b, .Global, gb)
 		if x == nil || y == nil || x.module_name != y.module_name || x.field_name != y.field_name ||
 		   string(x.raw_desc) != string(y.raw_desc) {
 			return fmt.tprintf("imported global %d -> %d differs", ga, gb)
@@ -599,21 +1008,28 @@ pair_global :: proc(v: ^Verifier, ga, gb: u32) -> string {
 
 @(private = "file")
 pair_tag :: proc(v: ^Verifier, xa, xb: u32) -> string {
+	if int(xb) >= len(v.tag_rev) { return fmt.tprintf("shaken tag %d out of range", xb) }
 	fresh, r := set_map(v.remap.tag_map, xa, xb, "tag")
 	if r != "" || !fresh { return r }
-	tag_type :: proc(m: ^Module, i: u32) -> (u32, bool) {
-		if i < m.n_tag_imports {
-			imp := nth_import(m, .Tag, i)
-			return (imp.type_idx if imp != nil else 0), imp != nil
+	if v.tag_rev[xb] != VERIFY_UNSET { return fmt.tprintf("two tags became shaken tag %d", xb) }
+	v.tag_rev[xb] = xa
+
+	a, b := v.a, v.b
+	imp_a, imp_b := xa < a.n_tag_imports, xb < b.n_tag_imports
+	if imp_a != imp_b { return fmt.tprintf("tag %d -> %d changed between import and definition", xa, xb) }
+	if imp_a {
+		x, y := v_nth_import(&v.imps_a, .Tag, xa), v_nth_import(&v.imps_b, .Tag, xb)
+		if x == nil || y == nil || x.module_name != y.module_name || x.field_name != y.field_name || x.tag_attr != y.tag_attr {
+			return fmt.tprintf("imported tag %d -> %d differs", xa, xb)
 		}
-		j := int(i - m.n_tag_imports)
-		if j >= len(m.tags) { return 0, false }
-		return m.tags[j].type_idx, true
+		return same_type(v, x.type_idx, y.type_idx)
 	}
-	ta, oka := tag_type(v.a, xa)
-	tb, okb := tag_type(v.b, xb)
-	if !oka || !okb { return "tag out of range" }
-	return same_type(v, ta, tb)
+	ja, jb := int(xa - a.n_tag_imports), int(xb - b.n_tag_imports)
+	if ja >= len(a.tags) || jb >= len(b.tags) { return "tag out of range" }
+	if a.tags[ja].attribute != b.tags[jb].attribute {
+		return fmt.tprintf("tag %d -> %d changed attribute", xa, xb)
+	}
+	return same_type(v, a.tags[ja].type_idx, b.tags[jb].type_idx)
 }
 
 @(private = "file")

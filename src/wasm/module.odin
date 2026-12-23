@@ -27,10 +27,40 @@ Export_Kind :: enum u8 {
 	Tag    = 0x04,
 }
 
+Type_Kind :: enum u8 {
+	Func   = 0x60,
+	Struct = 0x5F,
+	Array  = 0x5E,
+}
+
 Func_Type :: struct {
-	raw:     []u8, // exact canonical bytes in Type section (starts with 0x60)
-	params:  []u8,
-	results: []u8,
+	raw:            []u8,      // exact canonical bytes in Type section (subtype bytes)
+	params:         []u8,      // valid when kind == .Func (or zero-initialized legacy builders)
+	results:        []u8,      // valid when kind == .Func (or zero-initialized legacy builders)
+	kind:           Type_Kind, // .Func (0x60), .Struct (0x5F), .Array (0x5E)
+	rec_group_id:   u32,       // owning Rec_Group index in m.rec_groups
+	rec_group_size: u32,       // number of members in owning Rec_Group
+	rec_member_idx: u32,       // 0-based position within owning Rec_Group
+	is_final:       bool,      // true for bare comptype or 0x4F sub final; false for 0x50 sub
+	supertypes:     []u32,     // supertype indices (owned by Module.owned_u32_slices when parsed)
+	type_refs:      []u32,     // concrete typeidx references in supertypes/params/results/fields
+}
+
+Rec_Group :: struct {
+	id:         u32,  // index in m.rec_groups
+	explicit:   bool, // true if encoded with 0x4E rec header
+	start_idx:  u32,  // first flat typeidx in m.types
+	member_cnt: u32,  // number of subtypes in this rec group
+	raw:        []u8, // exact bytes in Type section (including 0x4E <cnt> if explicit)
+}
+
+Memory_Def :: struct {
+	flags:          u8,
+	min:            u64,
+	max:            u64,
+	has_max:        bool,
+	page_size_log2: u32, // 16 (64 KiB) by default; custom value when (flags & 0x08) != 0
+	raw:            []u8,
 }
 
 Import :: struct {
@@ -102,11 +132,14 @@ Section_Stat :: struct {
 
 Module :: struct {
 	types:          [dynamic]Func_Type,
+	rec_groups:     [dynamic]Rec_Group,
 	imports:        [dynamic]Import,
 	imp_func_types: [dynamic]u32, // imported functions' type indices (O(1) lookup)
 	func_types:     [dynamic]u32, // defined functions' type indices
 	tables:         [dynamic]Table_Def,
+	memories:       [dynamic]Memory_Def,
 	memory_raw:     []u8,
+	memory_raw_orig: []u8, // original parsed memory_raw slice to detect in-place legacy mutations (e.g. defrag.odin)
 	has_memory:     bool,
 	tags:           [dynamic]Tag_Def,
 	globals:        [dynamic]Global_Def,
@@ -132,15 +165,18 @@ Module :: struct {
 	section_stats:       [dynamic]Section_Stat,
 	code_spans:          [dynamic][2]int, // [start, end) of each defined body in Code section payload
 	data_payload_starts: [dynamic]int,    // start offset of each data segment's bytes in Data section payload
+	owned_u32_slices:    [dynamic][]u32,   // owns Func_Type.supertypes & type_refs so shallow copies never double-free
 	total_bytes:         int,
 }
 
 module_destroy :: proc(m: ^Module) {
 	delete(m.types)
+	delete(m.rec_groups)
 	delete(m.imports)
 	delete(m.imp_func_types)
 	delete(m.func_types)
 	delete(m.tables)
+	delete(m.memories)
 	delete(m.tags)
 	delete(m.globals)
 	delete(m.exports)
@@ -156,6 +192,19 @@ module_destroy :: proc(m: ^Module) {
 	delete(m.section_stats)
 	delete(m.code_spans)
 	delete(m.data_payload_starts)
+	for s in m.owned_u32_slices {
+		delete(s)
+	}
+	delete(m.owned_u32_slices)
+}
+
+// Clamp an untrusted u32 element count for pre-allocation capacity against remaining
+// input bytes (safe on both 64-bit and 32-bit js_wasm32 targets).
+bounded_cap :: proc(cnt: u32, remaining: int, min_item_bytes := 1) -> int {
+	if remaining <= 0 || min_item_bytes <= 0 { return 0 }
+	max_items := remaining / min_item_bytes
+	if u64(cnt) >= u64(max_items) { return max_items }
+	return int(cnt)
 }
 
 section_order_rank :: proc(id: u8) -> int {
@@ -198,18 +247,205 @@ section_name :: proc(id: u8) -> string {
 }
 
 @(private="file")
-read_valtype_slice :: proc(r: ^Reader) -> ([]u8, Error) {
+read_valtype_and_ref :: proc(r: ^Reader) -> (slice: []u8, type_idx: u32, has_type_ref: bool, err: Error) {
 	start := r.pos
-	b, err := read_byte(r)
-	if err != .None { return nil, err }
+	b, e := read_byte(r)
+	if e != .None { return nil, 0, false, e }
 	if b == 0x63 || b == 0x64 {
-		_, err = read_sleb33(r)
-		if err != .None { return nil, err }
+		ht, he := read_sleb33(r)
+		if he != .None { return nil, 0, false, he }
+		if ht >= 0 {
+			return r.data[start:r.pos], u32(ht), true, .None
+		}
 	}
-	return r.data[start:r.pos], .None
+	return r.data[start:r.pos], 0, false, .None
 }
 
-read_limits :: proc(r: ^Reader) -> (flags: u8, min: u64, max: u64, has_max: bool, err: Error) {
+@(private="file")
+read_valtype_slice :: proc(r: ^Reader) -> ([]u8, Error) {
+	sl, _, _, err := read_valtype_and_ref(r)
+	return sl, err
+}
+
+@(private="file")
+read_fieldtype_and_ref :: proc(r: ^Reader) -> (type_idx: u32, has_type_ref: bool, err: Error) {
+	if r.pos >= len(r.data) { return 0, false, .Unexpected_EOF }
+	b := r.data[r.pos]
+	if b == 0x78 || b == 0x77 { // packed storage types: i8 (0x78), i16 (0x77)
+		r.pos += 1
+	} else {
+		_, ti, has_ti, ve := read_valtype_and_ref(r)
+		if ve != .None { return 0, false, ve }
+		type_idx = ti
+		has_type_ref = has_ti
+	}
+	mut_b, me := read_byte(r)
+	if me != .None { return 0, false, me }
+	if mut_b > 1 { return 0, false, .Invalid_Type }
+	return type_idx, has_type_ref, .None
+}
+
+@(private="file")
+parse_subtype :: proc(
+	sr: ^Reader,
+	payload: []u8,
+	m: ^Module,
+	rec_group_id: u32,
+	rec_group_size: u32,
+	rec_member_idx: u32,
+) -> (Func_Type, Error) {
+	ft: Func_Type
+	ft.rec_group_id = rec_group_id
+	ft.rec_group_size = rec_group_size
+	ft.rec_member_idx = rec_member_idx
+
+	tstart := sr.pos
+	tag, te := read_byte(sr)
+	if te != .None { return ft, te }
+
+	trefs := make([dynamic]u32)
+	defer delete(trefs)
+
+	if tag == 0x50 || tag == 0x4F {
+		// 0x50 = sub (non-final), 0x4F = sub final
+		ft.is_final = (tag == 0x4F)
+		n_sup, se := read_uleb32(sr)
+		if se != .None { return ft, se }
+		if u64(n_sup) > u64(reader_remaining(sr)) { return ft, .Unexpected_EOF }
+		if n_sup > 0 {
+			supers := make([]u32, int(n_sup))
+			append(&m.owned_u32_slices, supers)
+			for i in 0 ..< int(n_sup) {
+				si, sie := read_uleb32(sr)
+				if sie != .None { return ft, sie }
+				supers[i] = si
+				append(&trefs, si)
+			}
+			ft.supertypes = supers
+		}
+		tag, te = read_byte(sr)
+		if te != .None { return ft, te }
+	} else {
+		ft.is_final = true
+	}
+
+	switch tag {
+	case 0x60: // func
+		ft.kind = .Func
+		np, pe := read_uleb32(sr)
+		if pe != .None { return ft, pe }
+		pstart := sr.pos
+		for _ in 0 ..< np {
+			_, ti, has_ti, ve := read_valtype_and_ref(sr)
+			if ve != .None { return ft, ve }
+			if has_ti { append(&trefs, ti) }
+		}
+		pend := sr.pos
+		nr, re := read_uleb32(sr)
+		if re != .None { return ft, re }
+		rstart := sr.pos
+		for _ in 0 ..< nr {
+			_, ti, has_ti, ve := read_valtype_and_ref(sr)
+			if ve != .None { return ft, ve }
+			if has_ti { append(&trefs, ti) }
+		}
+		rend := sr.pos
+		ft.params = payload[pstart:pend]
+		ft.results = payload[rstart:rend]
+
+	case 0x5F: // struct
+		ft.kind = .Struct
+		nf, fe := read_uleb32(sr)
+		if fe != .None { return ft, fe }
+		for _ in 0 ..< nf {
+			ti, has_ti, fte := read_fieldtype_and_ref(sr)
+			if fte != .None { return ft, fte }
+			if has_ti { append(&trefs, ti) }
+		}
+
+	case 0x5E: // array
+		ft.kind = .Array
+		ti, has_ti, fte := read_fieldtype_and_ref(sr)
+		if fte != .None { return ft, fte }
+		if has_ti { append(&trefs, ti) }
+
+	case:
+		return ft, .Invalid_Type
+	}
+
+	ft.raw = payload[tstart:sr.pos]
+	if len(trefs) > 0 {
+		tr := make([]u32, len(trefs))
+		copy(tr, trefs[:])
+		append(&m.owned_u32_slices, tr)
+		ft.type_refs = tr
+	}
+	return ft, .None
+}
+
+// Read WebAssembly memory limits (supports standard bits 0..2 plus Custom Page Sizes bit 3 = 0x08).
+// Returns page_size_log2 = 16 (64 KiB) when bit 3 is clear.
+read_memory_limits :: proc(r: ^Reader) -> (flags: u8, min: u64, max: u64, has_max: bool, page_size_log2: u32, err: Error) {
+	flags, err = read_byte(r)
+	if err != .None { return 0, 0, 0, false, 16, err }
+	// flags bits: bit 0 = has_max, bit 1 = shared (requires has_max), bit 2 = memory64, bit 3 = custom_page_size
+	if (flags & ~u8(0x0F)) != 0 || ((flags & 0x02) != 0 && (flags & 0x01) == 0) {
+		return 0, 0, 0, false, 16, .Invalid_Limits
+	}
+	is64 := (flags & 0x04) != 0
+	has_max = (flags & 0x01) != 0
+	has_custom_page := (flags & 0x08) != 0
+	if is64 {
+		min, err = read_uleb64(r)
+		if err != .None { return 0, 0, 0, false, 16, err }
+		if has_max {
+			max, err = read_uleb64(r)
+			if err != .None { return 0, 0, 0, false, 16, err }
+		}
+	} else {
+		min32, e := read_uleb32(r)
+		if e != .None { return 0, 0, 0, false, 16, e }
+		min = u64(min32)
+		if has_max {
+			max32, e2 := read_uleb32(r)
+			if e2 != .None { return 0, 0, 0, false, 16, e2 }
+			max = u64(max32)
+		}
+	}
+	if has_max && min > max {
+		return 0, 0, 0, false, 16, .Invalid_Limits
+	}
+	page_size_log2 = 16
+	if has_custom_page {
+		psl2, pe := read_uleb32(r)
+		if pe != .None { return 0, 0, 0, false, 16, pe }
+		if psl2 > 16 { return 0, 0, 0, false, 16, .Invalid_Limits }
+		page_size_log2 = psl2
+	}
+	return flags, min, max, has_max, page_size_log2, .None
+}
+
+write_memory_limits :: proc(buf: ^[dynamic]u8, mem: Memory_Def) {
+	write_byte(buf, mem.flags)
+	is64 := (mem.flags & 0x04) != 0
+	has_max := (mem.flags & 0x01) != 0 || mem.has_max
+	if is64 {
+		write_uleb64(buf, mem.min)
+		if has_max { write_uleb64(buf, mem.max) }
+	} else {
+		write_uleb32(buf, u32(mem.min))
+		if has_max { write_uleb32(buf, u32(mem.max)) }
+	}
+	if (mem.flags & 0x08) != 0 {
+		write_uleb32(buf, mem.page_size_log2)
+	}
+}
+
+read_limits :: proc(r: ^Reader, allow_custom_page_size := false) -> (flags: u8, min: u64, max: u64, has_max: bool, err: Error) {
+	if allow_custom_page_size {
+		fl, mn, mx, hm, _, e := read_memory_limits(r)
+		return fl, mn, mx, hm, e
+	}
 	flags, err = read_byte(r)
 	if err != .None { return 0, 0, 0, false, err }
 	// flags bits: bit 0 = has_max, bit 1 = shared (requires has_max), bit 2 = memory64
@@ -346,34 +582,42 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 		case SECTION_TYPE:
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { err = ce; break }
+			reserve(&m.rec_groups, bounded_cap(cnt, reader_remaining(&sr), 1))
+			reserve(&m.types, bounded_cap(cnt, reader_remaining(&sr), 1))
 			for _ in 0 ..< cnt {
-				tstart := sr.pos
-				tag, te := read_byte(&sr)
-				if te != .None { err = te; break }
-				if tag != 0x60 { err = .Invalid_Type; break }
-				np, pe := read_uleb32(&sr)
-				if pe != .None { err = pe; break }
-				pstart := sr.pos
-				for _ in 0 ..< np {
-					_, ve := read_valtype_slice(&sr)
-					if ve != .None { err = ve; break }
+				if sr.pos >= len(sr.data) { err = .Unexpected_EOF; break }
+				gstart := sr.pos
+				gid := u32(len(m.rec_groups))
+				start_idx := u32(len(m.types))
+				if sr.data[sr.pos] == 0x4E {
+					sr.pos += 1
+					mcnt, me := read_uleb32(&sr)
+					if me != .None { err = me; break }
+					for mi in u32(0) ..< mcnt {
+						ft, fe := parse_subtype(&sr, payload, &m, gid, mcnt, mi)
+						if fe != .None { err = fe; break }
+						append(&m.types, ft)
+					}
+					if err != .None { break }
+					append(&m.rec_groups, Rec_Group{
+						id         = gid,
+						explicit   = true,
+						start_idx  = start_idx,
+						member_cnt = mcnt,
+						raw        = payload[gstart:sr.pos],
+					})
+				} else {
+					ft, fe := parse_subtype(&sr, payload, &m, gid, 1, 0)
+					if fe != .None { err = fe; break }
+					append(&m.types, ft)
+					append(&m.rec_groups, Rec_Group{
+						id         = gid,
+						explicit   = false,
+						start_idx  = start_idx,
+						member_cnt = 1,
+						raw        = payload[gstart:sr.pos],
+					})
 				}
-				if err != .None { break }
-				pend := sr.pos
-				nr, re := read_uleb32(&sr)
-				if re != .None { err = re; break }
-				rstart := sr.pos
-				for _ in 0 ..< nr {
-					_, ve := read_valtype_slice(&sr)
-					if ve != .None { err = ve; break }
-				}
-				if err != .None { break }
-				rend := sr.pos
-				append(&m.types, Func_Type{
-					raw     = payload[tstart:sr.pos],
-					params  = payload[pstart:pend],
-					results = payload[rstart:rend],
-				})
 			}
 
 		case SECTION_IMPORT:
@@ -408,7 +652,7 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 					imp.raw_desc = payload[dstart:sr.pos]
 					m.n_table_imports += 1
 				case .Memory:
-					_, _, _, _, le := read_limits(&sr)
+					_, _, _, _, _, le := read_memory_limits(&sr)
 					if le != .None { err = le; break }
 					imp.raw_desc = payload[dstart:sr.pos]
 					m.n_memory_imports += 1
@@ -435,7 +679,7 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 		case SECTION_FUNCTION:
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { err = ce; break }
-			reserve(&m.func_types, int(cnt))
+			reserve(&m.func_types, bounded_cap(cnt, reader_remaining(&sr), 1))
 			for _ in 0 ..< cnt {
 				ti, tie := read_uleb32(&sr)
 				if tie != .None { err = tie; break }
@@ -480,12 +724,34 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 		case SECTION_MEMORY:
 			m.has_memory = true
 			m.memory_raw = payload
-			sr.pos = len(payload)
+			m.memory_raw_orig = payload
+			cnt, ce := read_uleb32(&sr)
+			if ce != .None { err = ce; break }
+			if cnt == 0 && sr.pos < len(payload) {
+				// Preserve backward compatibility with legacy synthetic tests passing an
+				// opaque raw memory_raw without a leading vector count.
+				sr.pos = len(payload)
+				break
+			}
+			reserve(&m.memories, bounded_cap(cnt, reader_remaining(&sr), 2))
+			for _ in 0 ..< cnt {
+				mstart := sr.pos
+				flags, min_v, max_v, has_max, psl2, le := read_memory_limits(&sr)
+				if le != .None { err = le; break }
+				append(&m.memories, Memory_Def{
+					flags          = flags,
+					min            = min_v,
+					max            = max_v,
+					has_max        = has_max,
+					page_size_log2 = psl2,
+					raw            = payload[mstart:sr.pos],
+				})
+			}
 
 		case SECTION_TAG:
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { err = ce; break }
-			reserve(&m.tags, int(cnt))
+			reserve(&m.tags, bounded_cap(cnt, reader_remaining(&sr), 2))
 			for _ in 0 ..< cnt {
 				attr, ae := read_byte(&sr)
 				if ae != .None { err = ae; break }
@@ -569,14 +835,14 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 				n_items, ne := read_uleb32(&sr)
 				if ne != .None { err = ne; break }
 				if flags <= 3 {
-					reserve(&seg.func_indices, int(n_items))
+					reserve(&seg.func_indices, bounded_cap(n_items, reader_remaining(&sr), 1))
 					for _ in 0 ..< n_items {
 						fi, fie := read_uleb32(&sr)
 						if fie != .None { err = fie; break }
 						append(&seg.func_indices, fi)
 					}
 				} else {
-					reserve(&seg.exprs, int(n_items))
+					reserve(&seg.exprs, bounded_cap(n_items, reader_remaining(&sr), 1))
 					for _ in 0 ..< n_items {
 						ex, exe := read_const_expr_slice(&sr)
 						if exe != .None { err = exe; break }
@@ -596,8 +862,9 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 		case SECTION_CODE:
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { err = ce; break }
-			reserve(&m.codes, int(cnt))
-			reserve(&m.code_spans, int(cnt))
+			cap_n := bounded_cap(cnt, reader_remaining(&sr), 1)
+			reserve(&m.codes, cap_n)
+			reserve(&m.code_spans, cap_n)
 			for _ in 0 ..< cnt {
 				blen, be := read_uleb32(&sr)
 				if be != .None { err = be; break }
@@ -611,8 +878,9 @@ parse_module :: proc(data: []u8, allocator := context.allocator) -> (Module, Err
 		case SECTION_DATA:
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { err = ce; break }
-			reserve(&m.datas, int(cnt))
-			reserve(&m.data_payload_starts, int(cnt))
+			cap_n := bounded_cap(cnt, reader_remaining(&sr), 2)
+			reserve(&m.datas, cap_n)
+			reserve(&m.data_payload_starts, cap_n)
 			for _ in 0 ..< cnt {
 				flags, fe := read_uleb32(&sr)
 				if fe != .None { err = fe; break }
@@ -686,15 +954,54 @@ encode_module :: proc(m: ^Module, allocator := context.allocator) -> []u8 {
 	// Header: \0asm v1
 	write_bytes(&out, []u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00})
 
+	// Emscripten dynamic-linking ABI requires `dylink.0` as the very first section (before Type).
+	for c in m.customs {
+		if c.name == "dylink.0" {
+			write_section(&out, SECTION_CUSTOM, c.raw_full)
+		}
+	}
+
 	sec := make([dynamic]u8)
 	defer delete(sec)
 
-	// 1. Type
-	if len(m.types) > 0 {
+	// 1. Type (preserve explicit 0x4E rec-group boundaries when m.rec_groups is populated)
+	if len(m.types) > 0 || len(m.rec_groups) > 0 {
 		clear(&sec)
-		write_uleb32(&sec, u32(len(m.types)))
-		for t in m.types {
-			write_bytes(&sec, t.raw)
+		rec_covered: u32 = 0
+		rec_valid := len(m.rec_groups) > 0
+		for rg in m.rec_groups {
+			if rg.start_idx != rec_covered {
+				rec_valid = false
+				break
+			}
+			rec_covered += rg.member_cnt
+		}
+		if rec_valid && int(rec_covered) <= len(m.types) {
+			extra := len(m.types) - int(rec_covered)
+			write_uleb32(&sec, u32(len(m.rec_groups) + extra))
+			for rg in m.rec_groups {
+				if rg.explicit || rg.member_cnt != 1 {
+					if len(rg.raw) > 0 {
+						write_bytes(&sec, rg.raw)
+					} else {
+						write_byte(&sec, 0x4E)
+						write_uleb32(&sec, rg.member_cnt)
+						for i in rg.start_idx ..< rg.start_idx + rg.member_cnt {
+							write_bytes(&sec, m.types[i].raw)
+						}
+					}
+				} else {
+					write_bytes(&sec, m.types[rg.start_idx].raw)
+				}
+			}
+			for i in int(rec_covered) ..< len(m.types) {
+				write_bytes(&sec, m.types[i].raw)
+			}
+		} else {
+			write_uleb32(&sec, u32(len(m.types)))
+			for t in m.types {
+				write_bytes(&sec, t.raw)
+			}
 		}
 		write_section(&out, SECTION_TYPE, sec[:])
 	}
@@ -739,8 +1046,25 @@ encode_module :: proc(m: ^Module, allocator := context.allocator) -> []u8 {
 		write_section(&out, SECTION_TABLE, sec[:])
 	}
 
-	// 5. Memory
-	if m.has_memory {
+	// 5. Memory (support structured multi-memory m.memories while preserving legacy memory_raw mutations)
+	memory_raw_mutated := m.has_memory && len(m.memory_raw) > 0 &&
+		(len(m.memories) == 0 ||
+			raw_data(m.memory_raw) != raw_data(m.memory_raw_orig) ||
+			len(m.memory_raw) != len(m.memory_raw_orig))
+	if memory_raw_mutated {
+		write_section(&out, SECTION_MEMORY, m.memory_raw)
+	} else if len(m.memories) > 0 {
+		clear(&sec)
+		write_uleb32(&sec, u32(len(m.memories)))
+		for mem in m.memories {
+			if len(mem.raw) > 0 {
+				write_bytes(&sec, mem.raw)
+			} else {
+				write_memory_limits(&sec, mem)
+			}
+		}
+		write_section(&out, SECTION_MEMORY, sec[:])
+	} else if m.has_memory {
 		write_section(&out, SECTION_MEMORY, m.memory_raw)
 	}
 
@@ -856,6 +1180,7 @@ encode_module :: proc(m: ^Module, allocator := context.allocator) -> []u8 {
 
 	// 0. Custom sections
 	for c in m.customs {
+		if c.name == "dylink.0" { continue }
 		write_section(&out, SECTION_CUSTOM, c.raw_full)
 	}
 

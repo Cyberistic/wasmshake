@@ -136,7 +136,7 @@ parse_linking_syms_named :: proc(payload: []u8, syms: ^[dynamic]Defrag_Sym) -> b
 			sr := reader_init(sub_bytes)
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { return false }
-			reserve(syms, int(cnt))
+			reserve(syms, bounded_cap(cnt, reader_remaining(&sr), 3))
 			for _ in 0 ..< cnt {
 				kb, ke := read_byte(&sr)
 				if ke != .None { return false }
@@ -188,7 +188,7 @@ parse_reloc_section :: proc(payload: []u8, out: ^[dynamic]Reloc_Entry) -> bool {
 	_, e0 := read_uleb32(&r) // target section index
 	cnt, e1 := read_uleb32(&r)
 	if e0 != .None || e1 != .None { return false }
-	reserve(out, int(cnt))
+	reserve(out, bounded_cap(cnt, reader_remaining(&r), 3))
 	for _ in 0 ..< cnt {
 		rt, er := read_byte(&r)
 		off, eo := read_uleb32(&r)

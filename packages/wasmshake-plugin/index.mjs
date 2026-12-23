@@ -6,7 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +96,20 @@ function normalizeIcf(icf) {
   return 'none';
 }
 
+function resolveProfileInput(profile) {
+  if (profile === undefined || profile === null) {
+    return { text: null, filePath: null };
+  }
+  if (typeof profile === 'string') {
+    const trimmed = profile.trimStart();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[') && existsSync(profile)) {
+      return { text: readFileSync(profile, 'utf8'), filePath: profile };
+    }
+    return { text: profile, filePath: null };
+  }
+  return { text: JSON.stringify(profile), filePath: null };
+}
+
 /**
  * Content-addressable cache key:
  * sha256("wasmshake/v3\0" || flags || wasmBytes || sortedExports).
@@ -103,6 +117,7 @@ function normalizeIcf(icf) {
 export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
   const h = createHash('sha256');
   h.update('wasmshake/v3\0');
+  const resolvedProfile = resolveProfileInput(flags.profile);
   h.update(JSON.stringify({
     pruneIndirectBySig: Boolean(flags.pruneIndirectBySig),
     closedTables: Boolean(flags.closedTables),
@@ -114,10 +129,14 @@ export function computeCacheKey(wasmBytes, exportsList, flags = {}) {
     trapStub: Boolean(flags.trapStub),
     stripCustom: Boolean(flags.stripCustom),
     keepImports: Boolean(flags.keepImports),
+    strictExports: Boolean(flags.strictExports),
+    profile: resolvedProfile.text,
+    gcDataProfile: Boolean(flags.gcDataProfile),
+    pruneColdBlocks: Boolean(flags.pruneColdBlocks),
     opt: Boolean(flags.opt),
     superopt: Boolean(flags.superopt),
     inlineImports: Boolean(flags.inlineImports),
-    cfTrampolines: Boolean(flags.cfTrampolines),
+    cfTrampolines: typeof flags.cfTrampolines === 'string' ? flags.cfTrampolines : Boolean(flags.cfTrampolines),
     reorderFuncs: Boolean(flags.reorderFuncs),
   }));
   h.update('\0');
@@ -623,11 +642,19 @@ export function shakeWasmCached({
   trapStub = false,
   stripCustom = true,
   keepImports = false,
+  strictExports = false,
+  profile = undefined,
+  gcDataProfile = false,
+  pruneColdBlocks = false,
   opt = false,
+  superopt = false,
+  inlineImports = false,
+  cfTrampolines = false,
   reorderFuncs = false,
 }) {
   const wasmBytes = readFileSync(wasmPath);
   const icfMode = normalizeIcf(icf);
+  const resolvedProfile = resolveProfileInput(profile);
   const flags = {
     pruneIndirectBySig,
     closedTables,
@@ -639,7 +666,14 @@ export function shakeWasmCached({
     trapStub,
     stripCustom,
     keepImports,
+    strictExports,
+    profile: resolvedProfile.text ?? undefined,
+    gcDataProfile,
+    pruneColdBlocks,
     opt,
+    superopt,
+    inlineImports,
+    cfTrampolines,
     reorderFuncs,
   };
   const key = computeCacheKey(wasmBytes, exportsList, flags);
@@ -670,25 +704,43 @@ export function shakeWasmCached({
   let usedEngine = 'native';
 
   if (!useWasmOnly) {
-    const args = ['shake', wasmPath, '-o', tmpWasm, '--report-json'];
-    if (exportsList && exportsList.length > 0) {
-      args.push(`--exports=${[...new Set(exportsList)].sort().join(',')}`);
-    }
-    if (pruneIndirectBySig) args.push('--prune-indirect-by-sig');
-    if (closedTables) args.push('--closed-tables');
-    if (trimDataZeros) args.push('--trim-data-zeros');
-    if (gcDataRelocs) args.push('--gc-data-relocs');
-    if (icfMode === 'safe') args.push('--icf=safe');
-    else if (icfMode === 'all') args.push('--icf=all');
-    if (devirt) args.push('--devirt');
-    if (devirtUnchecked) args.push('--devirt-unchecked');
-    if (trapStub) args.push('--trap-stub');
-    if (stripCustom) args.push('--strip-custom');
-    if (keepImports) args.push('--keep-imports');
-    if (opt) args.push('--opt');
-    if (reorderFuncs) args.push('--reorder-funcs');
-
+    let tmpProfile = null;
     try {
+      const args = ['shake', wasmPath, '-o', tmpWasm, '--report-json'];
+      if (exportsList && exportsList.length > 0) {
+        args.push(`--exports=${[...new Set(exportsList)].sort().join(',')}`);
+      }
+      if (pruneIndirectBySig) args.push('--prune-indirect-by-sig');
+      if (closedTables) args.push('--closed-tables');
+      if (trimDataZeros) args.push('--trim-data-zeros');
+      if (gcDataRelocs) args.push('--gc-data-relocs');
+      if (icfMode === 'safe') args.push('--icf=safe');
+      else if (icfMode === 'all') args.push('--icf=all');
+      if (devirt) args.push('--devirt');
+      if (devirtUnchecked) args.push('--devirt-unchecked');
+      if (trapStub) args.push('--trap-stub');
+      if (stripCustom) args.push('--strip-custom');
+      if (keepImports) args.push('--keep-imports');
+      if (strictExports) args.push('--strict-exports');
+      if (resolvedProfile.text !== null) {
+        let profilePath = resolvedProfile.filePath;
+        if (!profilePath) {
+          tmpProfile = join(cacheDir, `${key}.${process.pid}.tmp.profile.json`);
+          writeFileSync(tmpProfile, resolvedProfile.text, 'utf8');
+          profilePath = tmpProfile;
+        }
+        args.push(`--profile=${profilePath}`);
+      }
+      if (gcDataProfile) args.push('--gc-data-profile');
+      if (pruneColdBlocks) args.push('--prune-cold-blocks');
+      if (opt) args.push('--opt');
+      if (superopt) args.push('--superopt');
+      if (inlineImports) args.push('--inline-imports');
+      if (cfTrampolines) {
+        args.push(typeof cfTrampolines === 'string' ? `--cf-trampolines=${cfTrampolines}` : '--cf-trampolines');
+      }
+      if (reorderFuncs) args.push('--reorder-funcs');
+
       const stdout = execFileSync(resolvedBin, args, { encoding: 'utf8' });
       report = JSON.parse(stdout.trim());
       report.engine = 'native';
@@ -699,6 +751,8 @@ export function shakeWasmCached({
       }
       // Native binary not found -> seamlessly fall back to bundled self-hosted wasmshake.wasm!
       usedEngine = 'wasm';
+    } finally {
+      if (tmpProfile) rmSync(tmpProfile, { force: true });
     }
   } else {
     usedEngine = 'wasm';
@@ -717,7 +771,14 @@ export function shakeWasmCached({
       trapStub,
       stripCustom,
       keepImports,
+      strictExports,
+      profile: resolvedProfile.text ?? undefined,
+      gcDataProfile,
+      pruneColdBlocks,
       opt,
+      superopt,
+      inlineImports,
+      cfTrampolines: Boolean(cfTrampolines),
       reorderFuncs,
     });
     outBytes = res.bytes;

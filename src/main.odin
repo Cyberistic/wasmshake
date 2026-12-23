@@ -33,6 +33,7 @@ Usage:
   wasmshake check          <in.wasm>
   wasmshake verify-shake   <orig.wasm> <shaken.wasm> [--secondary=<sec.wasm>] [--host-table-calls]   (prove the shaken binary is fail-stop: same result or trap)
   wasmshake heal           <orig.wasm> <shaken.wasm> --trace=<trace.json> --logs=<file> [--secondary=<sec.wasm>] [-o <out.json>] [--dry-run] [--exact]   (add the functions behind logged traps or cold loads, and their callees, to the profile)
+  wasmshake shrink-repro   <in.wasm> -o <min.wasm> --cmd="<cmd with {wasm}>" [--max-iters=400] [--wasm-tools] [--quiet] [--report-json]
 
 Shake options:
   --exports=a,b,c           Comma-separated Wasm export names to retain (omit = keep all exports)
@@ -323,6 +324,8 @@ cmd_heal :: proc(args: []string) -> int {
 	// secondary. Map each logged trampoline to the original cold function it forwards to and keep it.
 	split_targets: [dynamic]u32 // original defined-function indices behind logged trampolines
 	defer delete(split_targets)
+	split_arms: [dynamic]wasm.Verify_Probe // logged loads of outlined cold arms
+	defer delete(split_arms)
 	if secondary_path != "" {
 		sdata, ok5 := read(secondary_path)
 		if !ok5 { return 2 }
@@ -334,11 +337,19 @@ cmd_heal :: proc(args: []string) -> int {
 		mm, mperr := wasm.parse_module(merged)
 		if mperr != .None { fmt.eprintln("error: merged module does not parse"); return 1 }
 		defer wasm.module_destroy(&mm)
-		pairs: []u32
-		_, vreason := wasm.verify_shake(&a, &mm, host_table_calls, nil, nil, &pairs)
-		if vreason != "" { fmt.printf("FAIL %s + %s is not a verified split of %s: %s\n", shaken_path, secondary_path, orig_path, vreason); return 1 }
+		// Logged trampolines -> the merged functions they forward to.
+		targets: [dynamic]u32
+		defer delete(targets)
 		ls := string(logs_data)
+		split_stack_emitted := false
 		for line in strings.split_lines_iterator(&ls) {
+			trimmed := strings.trim_left_space(line)
+			is_stack_frame := strings.has_prefix(trimmed, "at ")
+			if !is_stack_frame {
+				split_stack_emitted = false
+			} else if split_stack_emitted {
+				continue
+			}
 			rest := line
 			for {
 				k := strings.index(rest, "wasm-function[")
@@ -348,33 +359,58 @@ cmd_heal :: proc(args: []string) -> int {
 				if e < 0 { break }
 				f, okf := strconv.parse_int(rest[:e])
 				if !okf || f < 0 || f >= len(srep.alias) || srep.alias[f] == u32(f) { continue }
-				target := srep.alias[f]
-				mapped := false
-				for t, orig in pairs {
-					if t != target || u32(orig) < a.n_func_imports { continue }
-					mapped = true
-					d := u32(orig) - a.n_func_imports
-					dup := false
-					for x in split_targets { if x == d { dup = true } }
-					if !dup {
-						append(&split_targets, d)
-						fmt.printf("  trampoline wasm-function[%d] -> original func %d %s\n", f, orig, a.func_names[u32(orig)] or_else "")
-					}
+				// The first trampoline frame is the cold entry point; frames above it (the shared cold-half
+				// loader) are not trampolines.
+				dup := false
+				for t in targets { if t == srep.alias[f] { dup = true } }
+				if !dup { append(&targets, srep.alias[f]) }
+				if is_stack_frame { split_stack_emitted = true }
+				break
+			}
+		}
+		// An outlined cold arm (--prune-cold-blocks) has no original function of its own: probe its body,
+		// which verify_shake maps to the arm's start in the hot function it came from.
+		for t in targets {
+			if t < mm.n_func_imports { continue }
+			body := mm.codes[t - mm.n_func_imports]
+			append(&split_arms, wasm.Verify_Probe{func = t, offset = int(uintptr(raw_data(body)) - uintptr(raw_data(merged)))})
+		}
+		pairs: []u32
+		_, vreason := wasm.verify_shake(&a, &mm, host_table_calls, split_arms[:], merged, &pairs)
+		if vreason != "" { fmt.printf("FAIL %s + %s is not a verified split of %s: %s\n", shaken_path, secondary_path, orig_path, vreason); return 1 }
+		for t in targets {
+			for x, orig in pairs {
+				if x != t || u32(orig) < a.n_func_imports { continue }
+				d := u32(orig) - a.n_func_imports
+				dup := false
+				for y in split_targets { if y == d { dup = true } }
+				if !dup {
+					append(&split_targets, d)
+					fmt.printf("  trampoline -> original func %d %s\n", orig, a.func_names[u32(orig)] or_else "")
 				}
-				// The first frame that maps to an original function is the cold entry point. Frames
-				// above it (the shared cold-half loader) map to nothing and are skipped.
-				if mapped { break }
 			}
 		}
 	}
 
-	// One probe per trap event: the top frame, or its caller when the top frame is a shared stub.
+	// One probe per trap event: group contiguous V8/CF `at ...` stack-trace lines into a single
+	// trap event and probe ONLY its first (innermost) Wasm frame, preventing ancestor
+	// `call_indirect` frames (e.g. Go's `wasm_pc_f_loop`) from expanding a single trap across all
+	// cold functions of that signature. Non-`at ` lines (error headers, blank lines, single-line
+	// logs/JSON) start a new event; single-line `wasm-function[N]:0x...` logs remain 1 event each.
 	probes: [dynamic]wasm.Verify_Probe
 	defer delete(probes)
 	stub_hits: [dynamic]u32
 	defer delete(stub_hits)
 	logs := string(logs_data)
+	stack_emitted := false
 	for line in strings.split_lines_iterator(&logs) {
+		trimmed := strings.trim_left_space(line)
+		is_stack_frame := strings.has_prefix(trimmed, "at ")
+		if !is_stack_frame {
+			stack_emitted = false
+		} else if stack_emitted {
+			continue
+		}
 		frames: [dynamic][2]int
 		defer delete(frames)
 		rest := line
@@ -392,6 +428,7 @@ cmd_heal :: proc(args: []string) -> int {
 			if okf && oko { append(&frames, [2]int{fidx, off}) }
 		}
 		if len(frames) == 0 { continue }
+		if is_stack_frame { stack_emitted = true }
 		site := frames[0]
 		f := u32(site[0])
 		if f >= b.n_func_imports && int(f - b.n_func_imports) < len(b.codes) {
@@ -411,14 +448,17 @@ cmd_heal :: proc(args: []string) -> int {
 		for p in probes { if p.func == u32(site[0]) && p.offset == site[1] { dup = true } }
 		if !dup { append(&probes, wasm.Verify_Probe{func = u32(site[0]), offset = site[1]}) }
 	}
-	if secondary_path != "" { clear(&probes) }
+	if secondary_path != "" {
+		clear(&probes)
+		for p in split_arms { if p.found { append(&probes, p) } }
+	}
 	if len(probes) == 0 && len(split_targets) == 0 && len(stub_hits) == 0 {
 		fmt.println("heal: no wasm trap or cold-load stacks (wasm-function[N]:0x...) found in the logs")
 		return 0
 	}
 
 	reason := ""
-	if len(probes) > 0 { _, reason = wasm.verify_shake(&a, &b, host_table_calls, probes[:], shaken_data) }
+	if (len(probes) > 0 || len(stub_hits) > 0) && secondary_path == "" { _, reason = wasm.verify_shake(&a, &b, host_table_calls, probes[:], shaken_data) }
 	if reason != "" {
 		fmt.printf("FAIL %s is not a verified shake of %s: %s\n", shaken_path, orig_path, reason)
 		return 1
@@ -465,7 +505,7 @@ cmd_heal :: proc(args: []string) -> int {
 			continue
 		}
 		name := a.func_names[p.orig_func] or_else ""
-		cands := wasm.heal_candidates(&a, p)
+		cands := wasm.heal_candidates(&a, p) if !p.outlined else nil
 		defer delete(cands)
 		if len(cands) == 0 && (p.orig_op == 0x10 || p.orig_op == 0x12) && p.imm0 < a.n_func_imports {
 			fmt.printf("  wasm-function[%d]:0x%x -> original func %d %s calls host import %d (the host called back into a trap stub, resolved above)\n", p.func, p.offset, p.orig_func, name, p.imm0)
@@ -1177,10 +1217,10 @@ cmd_shake :: proc(args: []string) -> int {
 		if report_json {
 			fmt.print("{")
 			fmt.printf(
-				`"mode":"split","origBytes":%d,"primaryBytes":%d,"secondaryBytes":%d,"origFuncs":%d,"hotFuncs":%d,"entryColdFuncs":%d,"secColdFuncs":%d,"deadFuncs":%d,"hotExportsForSecondary":%d,"coldDataMovedBytes":%d,"elapsedMs":%.2f`,
+				`"mode":"split","origBytes":%d,"primaryBytes":%d,"secondaryBytes":%d,"origFuncs":%d,"hotFuncs":%d,"entryColdFuncs":%d,"secColdFuncs":%d,"deadFuncs":%d,"hotExportsForSecondary":%d,"coldDataMovedBytes":%d,"outlinedRegions":%d,"outlinedBytes":%d,"elapsedMs":%.2f`,
 				srep.orig_bytes, srep.primary_bytes, srep.secondary_bytes,
 				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs,
-				srep.dead_funcs, srep.hot_exports_sec, srep.cold_data_moved_bytes, elapsed_ms,
+				srep.dead_funcs, srep.hot_exports_sec, srep.cold_data_moved_bytes, srep.outlined_regions, srep.outlined_bytes, elapsed_ms,
 			)
 			fmt.println("}")
 		} else if !quiet {
@@ -1192,6 +1232,9 @@ cmd_shake :: proc(args: []string) -> int {
 			fmt.printf("  Secondary:  %d B (lazy-loaded on first cold call; cold data moved=%d B)\n", srep.secondary_bytes, srep.cold_data_moved_bytes)
 			fmt.printf("  Funcs:      %d total -> %d hot, %d entry-cold trampolines, %d secondary cold, %d dead\n",
 				srep.orig_funcs, srep.hot_funcs, srep.entry_cold_funcs, srep.sec_cold_funcs, srep.dead_funcs)
+			if srep.outlined_regions > 0 {
+				fmt.printf("  Outlined:   %d cold arms of hot functions (%d B) moved to the secondary\n", srep.outlined_regions, srep.outlined_bytes)
+			}
 		}
 		return 0
 	}
@@ -2896,6 +2939,8 @@ main :: proc() {
 		code = cmd_verify_shake(rest)
 	case "heal":
 		code = cmd_heal(rest)
+	case "shrink-repro":
+		code = cmd_shrink_repro(rest)
 	case "-h", "--help", "help":
 		print_usage()
 		code = 0

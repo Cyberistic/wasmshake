@@ -138,7 +138,7 @@ parse_linking_symtab :: proc(payload: []u8, syms: ^[dynamic]Link_Sym) -> bool {
 			sr := reader_init(sub_bytes)
 			cnt, ce := read_uleb32(&sr)
 			if ce != .None { return false }
-			reserve(syms, int(cnt))
+			reserve(syms, bounded_cap(cnt, reader_remaining(&sr), 3))
 			for _ in 0 ..< cnt {
 				kb, ke := read_byte(&sr)
 				if ke != .None { return false }

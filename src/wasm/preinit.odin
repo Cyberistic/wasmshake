@@ -202,8 +202,9 @@ parse_snapshot :: proc(data: []u8, allocator := context.allocator) -> (Snapshot,
 		return snap, .Invalid_Snapshot
 	}
 	snap.mem_pages = mem_pages
+	max_mem_bytes := u64(mem_pages) * 65536
 
-	reserve(&snap.globals, int(num_globals))
+	reserve(&snap.globals, bounded_cap(num_globals, reader_remaining(&r), 9))
 	for _ in 0 ..< num_globals {
 		gidx, ge := read_le_u32(&r)
 		if ge != .None { snapshot_destroy(&snap); return {}, .Invalid_Snapshot }
@@ -224,11 +225,15 @@ parse_snapshot :: proc(data: []u8, allocator := context.allocator) -> (Snapshot,
 		append(&snap.globals, sg)
 	}
 
-	reserve(&snap.chunks, int(num_chunks))
+	reserve(&snap.chunks, bounded_cap(num_chunks, reader_remaining(&r), 8))
 	for _ in 0 ..< num_chunks {
 		off, oe := read_le_u32(&r)
 		clen, le := read_le_u32(&r)
 		if oe != .None || le != .None { snapshot_destroy(&snap); return {}, .Invalid_Snapshot }
+		if u64(off) + u64(clen) > max_mem_bytes || u64(clen) > u64(reader_remaining(&r)) {
+			snapshot_destroy(&snap)
+			return {}, .Invalid_Snapshot
+		}
 		cb, cbe := read_bytes(&r, int(clen))
 		if cbe != .None { snapshot_destroy(&snap); return {}, .Invalid_Snapshot }
 		append(&snap.chunks, Snapshot_Chunk{offset = off, data = cb})
@@ -475,10 +480,87 @@ preinit_module :: proc(m: ^Module, opts: Preinit_Options, allocator := context.a
 	if rep.dropped_start && m.start_func >= m.n_func_imports {
 		sdi := int(m.start_func - m.n_func_imports)
 		if sdi >= 0 && sdi < len(new_codes) {
-			// Only neutralize start_func if it isn't exported or referenced elsewhere.
+			// Only neutralize start_func if it isn't exported or referenced anywhere in
+			// codes, elems, globals, or table initializers.
 			start_used := false
 			for ex in m.exports {
 				if ex.kind == .Func && ex.index == m.start_func { start_used = true; break }
+			}
+			if !start_used {
+				for body, di in new_codes {
+					if di == sdi { continue }
+					refs: Expr_Refs
+					serr_b := scan_code_body(body, &refs)
+					if serr_b != .None {
+						start_used = true
+					} else {
+						for c in refs.calls {
+							if c == m.start_func { start_used = true; break }
+						}
+						if !start_used {
+							for rf in refs.ref_funcs {
+								if rf == m.start_func { start_used = true; break }
+							}
+						}
+					}
+					expr_refs_destroy(&refs)
+					if start_used { break }
+				}
+			}
+			if !start_used {
+				for e in m.elems {
+					if e.flags <= 3 {
+						for fi in e.func_indices {
+							if fi == m.start_func { start_used = true; break }
+						}
+					} else {
+						for ex in e.exprs {
+							er := reader_init(ex)
+							refs: Expr_Refs
+							if walk_expr(&er, &refs) != .None {
+								start_used = true
+							} else {
+								for rf in refs.ref_funcs {
+									if rf == m.start_func { start_used = true; break }
+								}
+							}
+							expr_refs_destroy(&refs)
+							if start_used { break }
+						}
+					}
+					if start_used { break }
+				}
+			}
+			if !start_used {
+				for g in m.globals {
+					gr := reader_init(g.init_expr)
+					refs: Expr_Refs
+					if walk_expr(&gr, &refs) != .None {
+						start_used = true
+					} else {
+						for rf in refs.ref_funcs {
+							if rf == m.start_func { start_used = true; break }
+						}
+					}
+					expr_refs_destroy(&refs)
+					if start_used { break }
+				}
+			}
+			if !start_used {
+				for tbl in m.tables {
+					if !tbl.has_init { continue }
+					tr := reader_init(tbl.init_expr)
+					refs: Expr_Refs
+					if walk_expr(&tr, &refs) != .None {
+						start_used = true
+					} else {
+						for rf in refs.ref_funcs {
+							if rf == m.start_func { start_used = true; break }
+						}
+					}
+					expr_refs_destroy(&refs)
+					if start_used { break }
+				}
 			}
 			if !start_used {
 				ft := m.types[m.func_types[sdi]]

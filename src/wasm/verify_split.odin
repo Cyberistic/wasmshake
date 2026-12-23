@@ -63,7 +63,9 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	// none (only cold code uses it), as a new import of the merged module.
 	n_fi := p.n_func_imports
 	extra: [dynamic]Import // host imports only the secondary has
+	defer delete(extra)
 	sec_host_target := make([]u32, int(s.n_func_imports)) // secondary func import -> merged import idx
+	defer delete(sec_host_target)
 	{
 		fi: u32 = 0
 		for imp in s.imports {
@@ -87,10 +89,16 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	k := u32(len(extra))
 	shift :: proc(x, n_fi, k: u32) -> u32 { return x if x < n_fi else x + k }
 	sec_func_map := make([]u32, int(total_func_count(s)))
+	defer delete(sec_func_map)
 	sec_global_map := make([]u32, int(s.n_global_imports) + len(s.globals))
+	defer delete(sec_global_map)
 	sec_table_map := make([]u32, int(s.n_table_imports) + len(s.tables))
+	defer delete(sec_table_map)
 	sec_mem_map := make([]u32, int(s.n_memory_imports) + (1 if s.has_memory else 0))
-	if len(s.globals) > 0 || len(s.tables) > 0 || s.has_memory { return fail("secondary defines its own globals, tables or memory") }
+	defer delete(sec_mem_map)
+	sec_tag_map := make([]u32, int(s.n_tag_imports) + len(s.tags))
+	defer delete(sec_tag_map)
+	if len(s.globals) > 0 || len(s.tables) > 0 || s.has_memory || len(s.tags) > 0 { return fail("secondary defines its own globals, tables, memory or tags") }
 	{
 		counts: [5]u32
 		for imp in s.imports {
@@ -109,6 +117,7 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 				case .Global: sec_global_map[counts[1]] = e.index; counts[1] += 1
 				case .Table:  sec_table_map[counts[2]] = e.index; counts[2] += 1
 				case .Memory: sec_mem_map[counts[3]] = e.index; counts[3] += 1
+				case .Tag:    sec_tag_map[counts[4]] = e.index; counts[4] += 1
 				case:         return fail("secondary imports an unsupported kind (%v)", imp.kind)
 				}
 				break
@@ -133,6 +142,7 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 		if !ok { return fail("secondary start function is not `i32.const 1; global.set $__ws_loaded`") }
 	}
 	slot_func: [dynamic]u32 // cold table slot -> merged function index
+	defer delete(slot_func)
 	cold_seg := -1
 	for &e, i in s.elems {
 		if e.flags & 1 != 0 { continue }
@@ -166,6 +176,8 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	// Trampoline -> the secondary function its slot holds. Every reference to a trampoline becomes a
 	// reference to that function (calls, ref.func, exports, table slots, start).
 	prim_map := make([]u32, int(total_func_count(p)))
+	ok_ret := false
+	defer if !ok_ret { delete(prim_map) }
 	for &x, i in prim_map { x = shift(u32(i), n_fi, k) }
 	for body, j in p.codes {
 		r := reader_init(body)
@@ -212,10 +224,17 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	}
 	rep.alias = prim_map
 	prim_remap := Index_Remap{func_map = prim_map}
+	owned_bufs := make([dynamic][]u8)
+	defer {
+		for b in owned_bufs { delete(b) }
+		delete(owned_bufs)
+	}
 	codes := make([dynamic][]u8, 0, len(p.codes) + len(s.codes))
+	defer delete(codes)
 	for body in p.codes {
 		rw, err := rewrite_code_body(body, &prim_remap)
 		if err != .None { return fail("cannot rename a primary function body") }
+		append(&owned_bufs, rw)
 		append(&codes, rw)
 	}
 
@@ -225,8 +244,10 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	// Types: reuse the primary's identical signature when there is one (the secondary repeats the
 	// signatures it uses), so every signature has one index in the merged module.
 	m.types = make([dynamic]Func_Type, 0, len(p.types) + len(s.types))
+	defer delete(m.types)
 	append(&m.types, ..p.types[:])
 	sec_type_map := make([]u32, len(s.types))
+	defer delete(sec_type_map)
 	for st, i in s.types {
 		sec_type_map[i] = VERIFY_UNSET
 		for mt, j in m.types { if string(mt.raw) == string(st.raw) { sec_type_map[i] = u32(j); break } }
@@ -245,18 +266,33 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 		}
 		m.n_func_imports = n_fi + k
 	}
+	defer if k > 0 {
+		delete(m.imports)
+		delete(m.imp_func_types)
+	}
 	m.func_types = make([dynamic]u32, 0, len(p.func_types) + len(s.func_types))
+	defer delete(m.func_types)
 	append(&m.func_types, ..p.func_types[:])
 	for t in s.func_types { append(&m.func_types, sec_type_map[t]) }
 
 	sec_data_map := make([]u32, len(s.datas))
+	defer delete(sec_data_map)
 	m.datas = make([dynamic]Data_Segment, 0, len(p.datas) + len(s.datas))
+	defer delete(m.datas)
 	append(&m.datas, ..p.datas[:])
 	for d, i in s.datas { sec_data_map[i] = u32(len(m.datas)); append(&m.datas, d) }
 	if m.has_data_count || len(s.datas) > 0 { m.has_data_count = true; m.data_count = u32(len(m.datas)) }
 
 	sec_elem_map := make([]u32, len(s.elems))
+	defer delete(sec_elem_map)
 	m.elems = make([dynamic]Elem_Segment, 0, len(p.elems) + len(s.elems))
+	defer {
+		for &ne in m.elems {
+			delete(ne.func_indices)
+			delete(ne.exprs)
+		}
+		delete(m.elems)
+	}
 	for e in p.elems {
 		ne := e
 		ne.func_indices = make([dynamic]u32, 0, len(e.func_indices))
@@ -265,21 +301,24 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 		for x in e.exprs {
 			rx, err := rewrite_const_expr(x, &prim_remap)
 			if err != .None { return fail("cannot rename a primary element expression") }
+			append(&owned_bufs, rx)
 			append(&ne.exprs, rx)
 		}
 		append(&m.elems, ne)
 	}
 	m.globals = make([dynamic]Global_Def, 0, len(p.globals))
+	defer delete(m.globals)
 	for g in p.globals {
 		ng := g
 		rx, err := rewrite_const_expr(g.init_expr, &prim_remap)
 		if err != .None { return fail("cannot rename a primary global initializer") }
+		append(&owned_bufs, rx)
 		ng.init_expr = rx
 		append(&m.globals, ng)
 	}
 	if m.has_start { m.start_func = prim_map[m.start_func] }
 	remap := Index_Remap{func_map = sec_func_map, type_map = sec_type_map, global_map = sec_global_map,
-		table_map = sec_table_map, mem_map = sec_mem_map, data_map = sec_data_map, elem_map = sec_elem_map}
+		table_map = sec_table_map, mem_map = sec_mem_map, tag_map = sec_tag_map, data_map = sec_data_map, elem_map = sec_elem_map}
 	for e, i in s.elems {
 		if i == cold_seg { continue }
 		ne := e
@@ -289,6 +328,7 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 		for x in e.exprs {
 			rx, err := rewrite_const_expr(x, &remap)
 			if err != .None { return fail("cannot rename a secondary element expression") }
+			append(&owned_bufs, rx)
 			append(&ne.exprs, rx)
 		}
 		sec_elem_map[i] = u32(len(m.elems))
@@ -301,6 +341,7 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 		}
 		rw, err := rewrite_code_body(body, &remap)
 		if err != .None { return fail("cannot rename secondary function %d", j) }
+		append(&owned_bufs, rw)
 		append(&codes, rw)
 		rep.secondary_funcs += 1
 	}
@@ -308,8 +349,10 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 
 	// Drop the bridge table (now unused) and the __ws_* exports.
 	m.tables = make([dynamic]Table_Def, 0, len(p.tables))
+	defer delete(m.tables)
 	append(&m.tables, ..p.tables[:len(p.tables) - 1])
 	m.exports = make([dynamic]Export, 0, len(p.exports))
+	defer delete(m.exports)
 	for e in p.exports {
 		if len(e.name) >= 5 && e.name[:5] == "__ws_" { continue }
 		ne := e
@@ -318,5 +361,6 @@ merge_split_pair :: proc(p, s: ^Module, allocator := context.allocator) -> (merg
 	}
 	m.customs = {}
 
+	ok_ret = true
 	return encode_module(&m), rep, ""
 }

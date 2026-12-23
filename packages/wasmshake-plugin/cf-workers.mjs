@@ -160,10 +160,12 @@ export function patchEmscriptenForWorkers(jsSource) {
     '((function(){throw new Error("Dynamic WebAssembly.Module() disabled by wasmshake cf-workers patch; wire Module.__wsAddFunction")})())(',
   );
 
-  // 4. Rewrite `WebAssembly.instantiate(binary, imports)` -> use pre-compiled `Module.wasmModule` when provided!
+  // 4. Rewrite `WebAssembly.instantiate(binary, imports)` -> use pre-compiled `Module.wasmModule` when provided,
+  //    preserving the `{ instance, module }` return contract of `WebAssembly.instantiate(BufferSource, imports)`
+  //    that Emscripten's `receiveInstantiationResult` expects!
   out = out.replace(
     /\bWebAssembly\.instantiate\s*\(\s*([^,()]+?)\s*,\s*([^)]+?)\s*\)/g,
-    'WebAssembly.instantiate((typeof Module!=="undefined"&&Module.wasmModule)?Module.wasmModule:($1),$2)',
+    '((typeof Module!=="undefined"&&Module.wasmModule)?WebAssembly.instantiate(Module.wasmModule,$2).then(function(__i){return{instance:__i,module:Module.wasmModule};}):WebAssembly.instantiate($1,$2))',
   );
 
   // 5. Disable `WebAssembly.instantiateStreaming` when `Module.wasmModule` is present so workerd uses static module.

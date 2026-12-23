@@ -560,6 +560,7 @@ parse_param_tags :: proc(ft: Func_Type, allocator := context.allocator) -> ([]u8
 	r := reader_init(ft.raw[1:])
 	np, err := read_uleb32(&r)
 	if err != .None { return nil, err }
+	if u64(np) > u64(reader_remaining(&r)) { return nil, .Unexpected_EOF }
 	tags := make([]u8, int(np), allocator)
 	for i in 0 ..< int(np) {
 		if r.pos >= len(r.data) { delete(tags); return nil, .Unexpected_EOF }
@@ -1703,27 +1704,31 @@ find_json_subobject :: proc(src: string, key: string) -> (string, bool) {
 	return "", false
 }
 
+MAX_PROFILE_BLOCKS :: 1 << 20 // 1M blocks max (instrument_module caps at 262,144)
+MAX_PROFILE_SITES  :: 1 << 20 // 1M block sites max
+MAX_PROFILE_MASK   :: 1 << 22 // 4M entries hard ceiling for any profile mask
+
 @(private="file")
-parse_json_int_field :: proc(obj: string, key: string) -> (int, bool) {
+parse_json_int_field :: proc(obj: string, key: string) -> (val: int, found: bool, overflow: bool) {
 	ki := strings.index(obj, key)
-	if ki < 0 { return 0, false }
+	if ki < 0 { return 0, false, false }
 	rest := obj[ki + len(key):]
 	colon := strings.index_byte(rest, ':')
-	if colon < 0 { return 0, false }
+	if colon < 0 { return 0, false, false }
 	s := strings.trim_left(rest[colon + 1:], " \t\r\n")
-	if len(s) == 0 || s[0] < '0' || s[0] > '9' { return 0, false }
-	val := 0
+	if len(s) == 0 || s[0] < '0' || s[0] > '9' { return 0, false, false }
 	i := 0
 	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-		if val > 200_000_000 { return 0, false }
+		if val > 200_000_000 { return 0, true, true }
 		val = val * 10 + int(s[i] - '0')
 		i += 1
 	}
-	return val, true
+	return val, true, false
 }
 
 @(private="file")
 parse_json_int_array_into_mask :: proc(src: string, arr_start: int, mask_len: int, allocator := context.allocator) -> ([]bool, int, Error) {
+	if mask_len < 0 || mask_len > MAX_PROFILE_MASK { return nil, 0, .Invalid_Profile }
 	arr_end := strings.index_byte(src[arr_start:], ']')
 	if arr_end < 0 { return nil, 0, .Invalid_Profile }
 	inner := src[arr_start + 1 : arr_start + arr_end]
@@ -1812,10 +1817,14 @@ parse_profile_data :: proc(
 
 	// Optional v0.4.0 `data_trace` subobject.
 	if dobj, ok := find_json_subobject(src, `"data_trace"`); ok {
-		dmin, ok1 := parse_json_int_field(dobj, `"min"`)
-		dmax, ok2 := parse_json_int_field(dobj, `"max"`)
-		dbs, ok3 := parse_json_int_field(dobj, `"block_size"`)
-		dnb, ok4 := parse_json_int_field(dobj, `"num_blocks"`)
+		dmin, ok1, ov1 := parse_json_int_field(dobj, `"min"`)
+		dmax, ok2, ov2 := parse_json_int_field(dobj, `"max"`)
+		dbs, ok3, ov3 := parse_json_int_field(dobj, `"block_size"`)
+		dnb, ok4, ov4 := parse_json_int_field(dobj, `"num_blocks"`)
+		if ov1 || ov2 || ov3 || ov4 || (ok4 && dnb > MAX_PROFILE_BLOCKS) {
+			profile_data_destroy(&p)
+			return {}, .Invalid_Profile
+		}
 		darr := find_array_start_for_keys(dobj, []string{`"touched_blocks"`, `"touchedBlocks"`})
 		if ok1 && ok2 && ok3 && ok4 && dbs > 0 && dnb > 0 && darr >= 0 {
 			dmask, dcnt, derr := parse_json_int_array_into_mask(dobj, darr, dnb, allocator)
@@ -1834,9 +1843,13 @@ parse_profile_data :: proc(
 
 	// Optional v0.4.0 `block_trace` subobject.
 	if bobj, ok := find_json_subobject(src, `"block_trace"`); ok {
-		bmf, ok1 := parse_json_int_field(bobj, `"min_func"`)
-		bma, ok2 := parse_json_int_field(bobj, `"min_arm"`)
-		bns, ok3 := parse_json_int_field(bobj, `"num_sites"`)
+		bmf, ok1, ov1 := parse_json_int_field(bobj, `"min_func"`)
+		bma, ok2, ov2 := parse_json_int_field(bobj, `"min_arm"`)
+		bns, ok3, ov3 := parse_json_int_field(bobj, `"num_sites"`)
+		if ov1 || ov2 || ov3 || (ok3 && bns > MAX_PROFILE_SITES) {
+			profile_data_destroy(&p)
+			return {}, .Invalid_Profile
+		}
 		barr := find_array_start_for_keys(bobj, []string{`"executed_sites"`, `"executedSites"`})
 		if ok1 && ok2 && ok3 && bns > 0 && barr >= 0 {
 			bmask, bcnt, berr := parse_json_int_array_into_mask(bobj, barr, bns, allocator)
@@ -1854,8 +1867,12 @@ parse_profile_data :: proc(
 
 	// Optional v0.7.0 `mem_hwm` subobject.
 	if hobj, ok := find_json_subobject(src, `"mem_hwm"`); ok {
-		maddr, ok1 := parse_json_int_field(hobj, `"max_addr"`)
-		mpages, _ := parse_json_int_field(hobj, `"mem_pages"`)
+		maddr, ok1, ov1 := parse_json_int_field(hobj, `"max_addr"`)
+		mpages, _, ov2 := parse_json_int_field(hobj, `"mem_pages"`)
+		if ov1 || ov2 {
+			profile_data_destroy(&p)
+			return {}, .Invalid_Profile
+		}
 		if ok1 {
 			p.has_mem_hwm = true
 			p.mem_hwm_max_addr = u32(maddr)

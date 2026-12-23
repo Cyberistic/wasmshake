@@ -95,7 +95,7 @@ edge_output_destroy :: proc(o: ^Edge_Output) {
 	o^ = {}
 }
 
-// --- Compact Pure-Odin RFC 1952 Gzip Encoder (LZ77 + Fixed Huffman DEFLATE, zero deps) ---
+// --- Compact Pure-Odin RFC 1952 Gzip Encoder (LZ77 + Dynamic/Fixed Huffman DEFLATE, zero deps) ---
 
 @(private="file")
 Bit_Writer :: struct {
@@ -138,24 +138,280 @@ bw_emit_fixed_lit :: proc(bw: ^Bit_Writer, sym: u32) {
 }
 
 @(private="file")
-gzip_compress_fixed :: proc(data: []u8, allocator := context.allocator) -> []u8 {
-	len_base := [29]u32{
-		3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-		35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+DEFLATE_LEN_BASE := [29]u32{
+	3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+	35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+}
+
+@(private="file")
+DEFLATE_LEN_EXTRA := [29]u32{
+	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+	3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+}
+
+@(private="file")
+DEFLATE_DIST_BASE := [30]u32{
+	1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+	257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+}
+
+@(private="file")
+DEFLATE_DIST_EXTRA := [30]u32{
+	0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+	7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+}
+
+@(private="file")
+DEFLATE_CL_ORDER := [19]u8{
+	16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+}
+
+@(private="file")
+Lz_Token :: struct {
+	sym_or_len: u16, // literal byte (dist==0) or match length 3..258 (dist>0)
+	dist:       u16, // 0 = literal; 1..32768 = match distance
+}
+
+@(private="file")
+lz77_tokenize :: proc(data: []u8, tokens: ^[dynamic]Lz_Token) {
+	HASH_SIZE :: 1 << 14
+	HASH_MASK :: HASH_SIZE - 1
+	WIN_SIZE  :: 32768
+	WIN_MASK  :: WIN_SIZE - 1
+	MAX_CHAIN :: 8
+
+	head := make([]int, HASH_SIZE)
+	defer delete(head)
+	for i in 0 ..< HASH_SIZE { head[i] = -1 }
+
+	prev_link := make([]int, WIN_SIZE)
+	defer delete(prev_link)
+	for i in 0 ..< WIN_SIZE { prev_link[i] = -1 }
+
+	n := len(data)
+	pos := 0
+	for pos < n {
+		best_len := 0
+		best_dist := 0
+		if pos + 3 <= n {
+			h := (u32(data[pos]) * 2654435761 ~ u32(data[pos + 1]) * 40503 ~ u32(data[pos + 2]) * 12289) & HASH_MASK
+			cand := head[h]
+			prev_link[pos & WIN_MASK] = cand
+			head[h] = pos
+
+			max_l := min(258, n - pos)
+			steps := 0
+			for cand >= 0 && pos - cand <= WIN_SIZE && steps < MAX_CHAIN {
+				if best_len == 0 || data[cand + best_len] == data[pos + best_len] {
+					mlen := 0
+					for mlen < max_l && data[cand + mlen] == data[pos + mlen] {
+						mlen += 1
+					}
+					if mlen > best_len && mlen >= 3 {
+						best_len = mlen
+						best_dist = pos - cand
+						if best_len == max_l { break }
+					}
+				}
+				nxt := prev_link[cand & WIN_MASK]
+				if nxt >= cand { break }
+				cand = nxt
+				steps += 1
+			}
+		}
+
+		if best_len >= 3 {
+			append(tokens, Lz_Token{sym_or_len = u16(best_len), dist = u16(best_dist)})
+			limit := min(pos + best_len, n - 2)
+			for p := pos + 1; p < limit; p += 1 {
+				h := (u32(data[p]) * 2654435761 ~ u32(data[p + 1]) * 40503 ~ u32(data[p + 2]) * 12289) & HASH_MASK
+				prev_link[p & WIN_MASK] = head[h]
+				head[h] = p
+			}
+			pos += best_len
+		} else {
+			append(tokens, Lz_Token{sym_or_len = u16(data[pos]), dist = 0})
+			pos += 1
+		}
 	}
-	len_extra := [29]u32{
-		0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-		3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+}
+
+@(private="file")
+deflate_len_code :: proc(mlen: u32) -> (lcode: u32, extra_val: u32, extra_bits: u32) {
+	idx := 28
+	for i in 0 ..< 28 {
+		if mlen < DEFLATE_LEN_BASE[i + 1] {
+			idx = i
+			break
+		}
 	}
-	dist_base := [30]u32{
-		1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-		257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+	return u32(idx), mlen - DEFLATE_LEN_BASE[idx], DEFLATE_LEN_EXTRA[idx]
+}
+
+@(private="file")
+deflate_dist_code :: proc(dist: u32) -> (dcode: u32, extra_val: u32, extra_bits: u32) {
+	idx := 29
+	for i in 0 ..< 29 {
+		if dist < DEFLATE_DIST_BASE[i + 1] {
+			idx = i
+			break
+		}
 	}
-	dist_extra := [30]u32{
-		0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-		7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+	return u32(idx), dist - DEFLATE_DIST_BASE[idx], DEFLATE_DIST_EXTRA[idx]
+}
+
+// Build Kraft-exact canonical length-limited Huffman bit lengths (<= max_bits).
+@(private="file")
+build_huffman_lengths :: proc(freqs: []u32, max_bits: int, out_lens: []u8) {
+	for i in 0 ..< len(out_lens) { out_lens[i] = 0 }
+
+	Huff_Node :: struct {
+		freq:   u64,
+		parent: i16,
+		sym:    i16,
 	}
 
+	nodes: [600]Huff_Node
+	avail: [300]i16
+	depths: [300]int
+	k := 0
+	for f, s in freqs {
+		if f > 0 {
+			nodes[k] = Huff_Node{freq = u64(f), parent = -1, sym = i16(s)}
+			avail[k] = i16(k)
+			k += 1
+		}
+	}
+	if k == 0 { return }
+	if k == 1 {
+		out_lens[nodes[0].sym] = 1
+		return
+	}
+
+	// Build optimal unconstrained Huffman tree.
+	n_avail := k
+	next_node := k
+	for n_avail > 1 {
+		i1 := 0
+		i2 := 1
+		if nodes[avail[i2]].freq < nodes[avail[i1]].freq {
+			i1, i2 = i2, i1
+		}
+		for i in 2 ..< n_avail {
+			fi := nodes[avail[i]].freq
+			if fi < nodes[avail[i1]].freq {
+				i2 = i1
+				i1 = i
+			} else if fi < nodes[avail[i2]].freq {
+				i2 = i
+			}
+		}
+		if i1 > i2 { i1, i2 = i2, i1 }
+
+		n1 := avail[i1]
+		n2 := avail[i2]
+		p := i16(next_node)
+		next_node += 1
+		nodes[p] = Huff_Node{
+			freq   = nodes[n1].freq + nodes[n2].freq,
+			parent = -1,
+			sym    = -1,
+		}
+		nodes[n1].parent = p
+		nodes[n2].parent = p
+		avail[i1] = p
+		avail[i2] = avail[n_avail - 1]
+		n_avail -= 1
+	}
+
+	// Compute leaf depths and check if length limiting is required.
+	need_clamp := false
+	for i in 0 ..< k {
+		d := 0
+		cur := nodes[i].parent
+		for cur >= 0 {
+			d += 1
+			cur = nodes[cur].parent
+		}
+		if d > max_bits {
+			d = max_bits
+			need_clamp = true
+		}
+		depths[i] = d
+	}
+
+	// Restore exact Kraft equality sum(2^(max_bits - d[i])) == 2^max_bits when clamped.
+	if need_clamp {
+		target := u32(1) << u32(max_bits)
+		kraft: u32 = 0
+		for i in 0 ..< k {
+			kraft += u32(1) << u32(max_bits - depths[i])
+		}
+		// Phase 1: resolve oversubscription (kraft > target) by lengthening lowest-freq deepest < max_bits.
+		for kraft > target {
+			best_i := -1
+			for i in 0 ..< k {
+				if depths[i] >= max_bits { continue }
+				if best_i < 0 ||
+				   depths[i] > depths[best_i] ||
+				   (depths[i] == depths[best_i] && nodes[i].freq < nodes[best_i].freq) {
+					best_i = i
+				}
+			}
+			if best_i < 0 { break }
+			kraft -= u32(1) << u32(max_bits - depths[best_i])
+			depths[best_i] += 1
+			kraft += u32(1) << u32(max_bits - depths[best_i])
+		}
+		// Phase 2: resolve undersubscription (kraft < target) by shortening highest-freq eligible symbol.
+		for kraft < target {
+			deficit := target - kraft
+			best_i := -1
+			for i in 0 ..< k {
+				if depths[i] <= 1 { continue }
+				inc := u32(1) << u32(max_bits - depths[i])
+				if inc > deficit { continue }
+				if best_i < 0 ||
+				   depths[i] < depths[best_i] ||
+				   (depths[i] == depths[best_i] && nodes[i].freq > nodes[best_i].freq) {
+					best_i = i
+				}
+			}
+			if best_i < 0 { break }
+			kraft += u32(1) << u32(max_bits - depths[best_i])
+			depths[best_i] -= 1
+		}
+	}
+
+	for i in 0 ..< k {
+		out_lens[nodes[i].sym] = u8(depths[i])
+	}
+}
+
+@(private="file")
+build_canonical_codes :: proc(lens: []u8, max_bits: int, out_codes: []u32) {
+	bl_count: [16]u32
+	for l in lens {
+		if l > 0 { bl_count[l] += 1 }
+	}
+	next_code: [16]u32
+	code: u32 = 0
+	for b in 1 ..= max_bits {
+		code = (code + bl_count[b - 1]) << 1
+		next_code[b] = code
+	}
+	for l, s in lens {
+		if l > 0 {
+			out_codes[s] = next_code[l]
+			next_code[l] += 1
+		} else {
+			out_codes[s] = 0
+		}
+	}
+}
+
+@(private="file")
+gzip_emit_fixed_tokens :: proc(data: []u8, tokens: []Lz_Token, allocator := context.allocator) -> []u8 {
 	bw: Bit_Writer
 	bw.buf = make([dynamic]u8, 0, len(data) / 2 + 64, allocator)
 	// RFC 1952 Gzip header (10 bytes)
@@ -165,63 +421,17 @@ gzip_compress_fixed :: proc(data: []u8, allocator := context.allocator) -> []u8 
 	bw_put(&bw, 1, 1)
 	bw_put(&bw, 1, 2)
 
-	HASH_SIZE :: 1 << 14
-	HASH_MASK :: HASH_SIZE - 1
-	head := make([]int, HASH_SIZE)
-	defer delete(head)
-	for i in 0 ..< HASH_SIZE { head[i] = -1 }
+	for tok in tokens {
+		if tok.dist > 0 {
+			lcode, lextra, lebits := deflate_len_code(u32(tok.sym_or_len))
+			bw_emit_fixed_lit(&bw, 257 + lcode)
+			if lebits > 0 { bw_put(&bw, lextra, lebits) }
 
-	n := len(data)
-	pos := 0
-	for pos < n {
-		best_len := 0
-		best_dist := 0
-		if pos + 3 <= n {
-			h := (u32(data[pos]) * 2654435761 ~ u32(data[pos + 1]) * 40503 ~ u32(data[pos + 2]) * 12289) & HASH_MASK
-			prev := head[h]
-			head[h] = pos
-			if prev >= 0 && pos - prev <= 32768 {
-				mlen := 0
-				max_l := min(258, n - pos)
-				for mlen < max_l && data[prev + mlen] == data[pos + mlen] {
-					mlen += 1
-				}
-				if mlen >= 3 {
-					best_len = mlen
-					best_dist = pos - prev
-				}
-			}
-		}
-
-		if best_len >= 3 {
-			// Emit length code (257..285)
-			lcode := 28
-			for i in 0 ..< 28 {
-				if u32(best_len) < len_base[i + 1] { lcode = i; break }
-			}
-			bw_emit_fixed_lit(&bw, u32(257 + lcode))
-			if len_extra[lcode] > 0 {
-				bw_put(&bw, u32(best_len) - len_base[lcode], len_extra[lcode])
-			}
-			// Emit distance code (0..29, 5-bit reversed)
-			dcode := 29
-			for i in 0 ..< 29 {
-				if u32(best_dist) < dist_base[i + 1] { dcode = i; break }
-			}
-			bw_put_rev(&bw, u32(dcode), 5)
-			if dist_extra[dcode] > 0 {
-				bw_put(&bw, u32(best_dist) - dist_base[dcode], dist_extra[dcode])
-			}
-			// Insert skipped positions into hash table for better ratio
-			limit := min(pos + best_len, n - 2)
-			for p := pos + 1; p < limit; p += 1 {
-				h := (u32(data[p]) * 2654435761 ~ u32(data[p + 1]) * 40503 ~ u32(data[p + 2]) * 12289) & HASH_MASK
-				head[h] = p
-			}
-			pos += best_len
+			dcode, dextra, debits := deflate_dist_code(u32(tok.dist))
+			bw_put_rev(&bw, dcode, 5)
+			if debits > 0 { bw_put(&bw, dextra, debits) }
 		} else {
-			bw_emit_fixed_lit(&bw, u32(data[pos]))
-			pos += 1
+			bw_emit_fixed_lit(&bw, u32(tok.sym_or_len))
 		}
 	}
 
@@ -237,6 +447,225 @@ gzip_compress_fixed :: proc(data: []u8, allocator := context.allocator) -> []u8 
 	endian.put_u32(trailer[4:8], .Little, u32(len(data)))
 	append(&bw.buf, ..trailer[:])
 	return bw.buf[:]
+}
+
+@(private="file")
+gzip_emit_dynamic_tokens :: proc(data: []u8, tokens: []Lz_Token, allocator := context.allocator) -> []u8 {
+	lit_freq: [286]u32
+	dist_freq: [30]u32
+	lit_freq[256] = 1 // EOB
+
+	for tok in tokens {
+		if tok.dist > 0 {
+			lcode, _, _ := deflate_len_code(u32(tok.sym_or_len))
+			lit_freq[257 + lcode] += 1
+			dcode, _, _ := deflate_dist_code(u32(tok.dist))
+			dist_freq[dcode] += 1
+		} else {
+			lit_freq[tok.sym_or_len] += 1
+		}
+	}
+
+	lit_lens: [286]u8
+	dist_lens: [30]u8
+	build_huffman_lengths(lit_freq[:], 15, lit_lens[:])
+	build_huffman_lengths(dist_freq[:], 15, dist_lens[:])
+
+	num_lit := 257
+	for i := 285; i >= 257; i -= 1 {
+		if lit_lens[i] > 0 {
+			num_lit = i + 1
+			break
+		}
+	}
+
+	num_dist := 0
+	for i := 29; i >= 0; i -= 1 {
+		if dist_lens[i] > 0 {
+			num_dist = i + 1
+			break
+		}
+	}
+	if num_dist == 0 {
+		// All literals: emit 1 distance code of length 1 (universally accepted per RFC 1951 §3.2.7).
+		dist_lens[0] = 1
+		num_dist = 1
+	}
+
+	lit_codes: [286]u32
+	dist_codes: [30]u32
+	build_canonical_codes(lit_lens[:num_lit], 15, lit_codes[:num_lit])
+	build_canonical_codes(dist_lens[:num_dist], 15, dist_codes[:num_dist])
+
+	// Concatenate lit + dist code lengths and RLE-encode using code-length alphabet 0..18.
+	combined: [316]u8
+	comb_len := num_lit + num_dist
+	for i in 0 ..< num_lit { combined[i] = lit_lens[i] }
+	for i in 0 ..< num_dist { combined[num_lit + i] = dist_lens[i] }
+
+	Cl_Rle :: struct {
+		sym:   u8,
+		extra: u8,
+		ebits: u8,
+	}
+	rle: [316]Cl_Rle
+	rle_len := 0
+	cl_freq: [19]u32
+
+	idx := 0
+	for idx < comb_len {
+		val := combined[idx]
+		if val == 0 {
+			run := 0
+			for idx + run < comb_len && combined[idx + run] == 0 {
+				run += 1
+			}
+			idx += run
+			for run >= 11 {
+				take := min(run, 138)
+				rle[rle_len] = Cl_Rle{sym = 18, extra = u8(take - 11), ebits = 7}
+				rle_len += 1
+				cl_freq[18] += 1
+				run -= take
+			}
+			if run >= 3 {
+				rle[rle_len] = Cl_Rle{sym = 17, extra = u8(run - 3), ebits = 3}
+				rle_len += 1
+				cl_freq[17] += 1
+				run = 0
+			}
+			for run > 0 {
+				rle[rle_len] = Cl_Rle{sym = 0}
+				rle_len += 1
+				cl_freq[0] += 1
+				run -= 1
+			}
+		} else {
+			rle[rle_len] = Cl_Rle{sym = val}
+			rle_len += 1
+			cl_freq[val] += 1
+			idx += 1
+			run := 0
+			for idx + run < comb_len && combined[idx + run] == val {
+				run += 1
+			}
+			idx += run
+			for run >= 3 {
+				take := min(run, 6)
+				rle[rle_len] = Cl_Rle{sym = 16, extra = u8(take - 3), ebits = 2}
+				rle_len += 1
+				cl_freq[16] += 1
+				run -= take
+			}
+			for run > 0 {
+				rle[rle_len] = Cl_Rle{sym = val}
+				rle_len += 1
+				cl_freq[val] += 1
+				run -= 1
+			}
+		}
+	}
+
+	cl_lens: [19]u8
+	cl_codes: [19]u32
+	build_huffman_lengths(cl_freq[:], 7, cl_lens[:])
+	build_canonical_codes(cl_lens[:], 7, cl_codes[:])
+
+	num_cl := 4
+	for j := 18; j >= 4; j -= 1 {
+		if cl_lens[DEFLATE_CL_ORDER[j]] > 0 {
+			num_cl = j + 1
+			break
+		}
+	}
+
+	bw: Bit_Writer
+	bw.buf = make([dynamic]u8, 0, len(data) / 2 + 64, allocator)
+	// RFC 1952 Gzip header (10 bytes)
+	append(&bw.buf, 0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0xFF)
+
+	// Single final dynamic-Huffman DEFLATE block: BFINAL=1, BTYPE=10
+	bw_put(&bw, 1, 1)
+	bw_put(&bw, 2, 2)
+	bw_put(&bw, u32(num_lit - 257), 5)  // HLIT
+	bw_put(&bw, u32(num_dist - 1), 5)   // HDIST
+	bw_put(&bw, u32(num_cl - 4), 4)     // HCLEN
+
+	for j in 0 ..< num_cl {
+		bw_put(&bw, u32(cl_lens[DEFLATE_CL_ORDER[j]]), 3)
+	}
+	for i in 0 ..< rle_len {
+		item := rle[i]
+		bw_put_rev(&bw, cl_codes[item.sym], u32(cl_lens[item.sym]))
+		if item.ebits > 0 {
+			bw_put(&bw, u32(item.extra), u32(item.ebits))
+		}
+	}
+
+	// Emit LZ77 tokens using dynamic Huffman codes.
+	for tok in tokens {
+		if tok.dist > 0 {
+			lcode, lextra, lebits := deflate_len_code(u32(tok.sym_or_len))
+			lsym := 257 + lcode
+			bw_put_rev(&bw, lit_codes[lsym], u32(lit_lens[lsym]))
+			if lebits > 0 { bw_put(&bw, lextra, lebits) }
+
+			dcode, dextra, debits := deflate_dist_code(u32(tok.dist))
+			bw_put_rev(&bw, dist_codes[dcode], u32(dist_lens[dcode]))
+			if debits > 0 { bw_put(&bw, dextra, debits) }
+		} else {
+			sym := tok.sym_or_len
+			bw_put_rev(&bw, lit_codes[sym], u32(lit_lens[sym]))
+		}
+	}
+
+	// EOB (256)
+	bw_put_rev(&bw, lit_codes[256], u32(lit_lens[256]))
+	if bw.nbits > 0 {
+		append(&bw.buf, u8(bw.acc & 0xFF))
+	}
+
+	// RFC 1952 trailer: CRC32 + ISIZE (little-endian)
+	crc := hash.crc32(data)
+	trailer: [8]u8
+	endian.put_u32(trailer[0:4], .Little, crc)
+	endian.put_u32(trailer[4:8], .Little, u32(len(data)))
+	append(&bw.buf, ..trailer[:])
+	return bw.buf[:]
+}
+
+gzip_compress_fixed :: proc(data: []u8, allocator := context.allocator) -> []u8 {
+	tokens := make([dynamic]Lz_Token, 0, len(data) / 2 + 16)
+	defer delete(tokens)
+	lz77_tokenize(data, &tokens)
+	return gzip_emit_fixed_tokens(data, tokens[:], allocator)
+}
+
+gzip_compress_dynamic :: proc(data: []u8, allocator := context.allocator) -> []u8 {
+	tokens := make([dynamic]Lz_Token, 0, len(data) / 2 + 16)
+	defer delete(tokens)
+	lz77_tokenize(data, &tokens)
+	return gzip_emit_dynamic_tokens(data, tokens[:], allocator)
+}
+
+// RFC 1952 Gzip compression using dynamic Huffman (BTYPE=10) with fixed-Huffman fallback
+// for tiny or incompressible payloads so output is never larger than fixed Huffman.
+gzip_compress_bytes :: proc(data: []u8, allocator := context.allocator) -> []u8 {
+	tokens := make([dynamic]Lz_Token, 0, len(data) / 2 + 16)
+	defer delete(tokens)
+	lz77_tokenize(data, &tokens)
+
+	if len(data) < 64 {
+		return gzip_emit_fixed_tokens(data, tokens[:], allocator)
+	}
+	dyn := gzip_emit_dynamic_tokens(data, tokens[:], allocator)
+	fix := gzip_emit_fixed_tokens(data, tokens[:], allocator)
+	if len(dyn) <= len(fix) {
+		delete(fix)
+		return dyn
+	}
+	delete(dyn)
+	return fix
 }
 
 @(private="file")
@@ -261,14 +690,25 @@ ed_int :: proc(b: ^[dynamic]u8, v: int) {
 
 @(private="file")
 ed_quoted :: proc(b: ^[dynamic]u8, s: string) {
+	hex := "0123456789abcdef"
 	append(b, '"')
 	for i in 0 ..< len(s) {
 		ch := s[i]
 		switch ch {
 		case '"':  ed_str(b, `\"`)
 		case '\\': ed_str(b, `\\`)
+		case '\b': ed_str(b, `\b`)
+		case '\f': ed_str(b, `\f`)
 		case '\n': ed_str(b, `\n`)
-		case:      append(b, ch)
+		case '\r': ed_str(b, `\r`)
+		case '\t': ed_str(b, `\t`)
+		case:
+			if ch < 0x20 {
+				ed_str(b, `\u00`)
+				append(b, hex[ch >> 4], hex[ch & 0x0F])
+			} else {
+				append(b, ch)
+			}
 		}
 	}
 	append(b, '"')
@@ -307,7 +747,7 @@ generate_edge_worker_ts :: proc(m: ^Module, worker_name: string, trep: ^Cf_Tramp
 		}
 	}
 
-	ed_str(&b, "// Auto-generated by WasmShake v0.10.0 `wasmshake edge`\n")
+	ed_str(&b, "// Auto-generated by WasmShake v"); ed_str(&b, WASMSHAKE_VERSION); ed_str(&b, " `wasmshake edge`\n")
 	ed_str(&b, "// Cloudflare Workers Free-Tier compatible: static CompiledWasm import,\n")
 	ed_str(&b, "// ZERO runtime Wasm compilation, ZERO WebAssembly.Module(), ZERO Node.js polyfills.\n\n")
 	ed_str(&b, "import wasmModule from './shaken.wasm';\n")
@@ -490,7 +930,7 @@ generate_edge_wrangler_toml :: proc(worker_name: string, allocator := context.al
 generate_edge_manifest :: proc(rep: ^Edge_Report, trep: ^Cf_Trampoline_Report, worker_name: string, allocator := context.allocator) -> string {
 	b := make([dynamic]u8, 0, 768, allocator)
 	ed_str(&b, "{\n")
-	ed_str(&b, `  "version": "0.10.0",` + "\n")
+	ed_str(&b, `  "version": `); ed_quoted(&b, WASMSHAKE_VERSION); ed_str(&b, ",\n")
 	ed_str(&b, `  "target": "cloudflare-workers",` + "\n")
 	ed_str(&b, `  "workerName": `); ed_quoted(&b, worker_name); ed_str(&b, ",\n")
 	ed_str(&b, `  "origBytes": `); ed_int(&b, rep.orig_bytes); ed_str(&b, ",\n")
@@ -616,21 +1056,23 @@ edge_bundle_module :: proc(
 
 	// Step 3 (opt-in): lower memory[0].min. Not fail-stop: code that reads memory.size sees a
 	// different value, so it is off unless asked for.
-	sm, smerr := parse_module(shaken_bytes)
-	if opts.shrink_memory && smerr == .None {
-		defer module_destroy(&sm)
-		dopts := Defrag_Options{
-			shrink_memory_min = 0,
-			has_profile       = opts.has_mem_hwm && opts.profile_mem_hwm > 0,
-			profile_mem_hwm   = opts.profile_mem_hwm,
-		}
-		shrunk, drep, derr := defrag_module(&sm, dopts, allocator)
-		if derr == .None && drep.mem_min_shrunk {
-			delete(shaken_bytes)
-			shaken_bytes = shrunk
-			out.report.mem_min_shrunk = true
-		} else if derr == .None {
-			delete(shrunk)
+	if opts.shrink_memory {
+		sm, smerr := parse_module(shaken_bytes)
+		if smerr == .None {
+			defer module_destroy(&sm)
+			dopts := Defrag_Options{
+				shrink_memory_min = 0,
+				has_profile       = opts.has_mem_hwm && opts.profile_mem_hwm > 0,
+				profile_mem_hwm   = opts.profile_mem_hwm,
+			}
+			shrunk, drep, derr := defrag_module(&sm, dopts, allocator)
+			if derr == .None && drep.mem_min_shrunk {
+				delete(shaken_bytes)
+				shaken_bytes = shrunk
+				out.report.mem_min_shrunk = true
+			} else if derr == .None {
+				delete(shrunk)
+			}
 		}
 	}
 
@@ -688,9 +1130,9 @@ edge_bundle_module :: proc(
 	out.report.worker_ts_bytes = len(out.worker_ts)
 
 	// Step 5: Verify Cloudflare Workers static compatibility contract!
-	wasm_gz := gzip_compress_fixed(out.wasm_bytes)
+	wasm_gz := gzip_compress_bytes(out.wasm_bytes)
 	defer delete(wasm_gz)
-	ts_gz := gzip_compress_fixed(transmute([]u8)out.worker_ts)
+	ts_gz := gzip_compress_bytes(transmute([]u8)out.worker_ts)
 	defer delete(ts_gz)
 
 	out.report.shaken_wasm_gz_bytes = len(wasm_gz)

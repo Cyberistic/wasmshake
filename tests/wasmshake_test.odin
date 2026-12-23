@@ -3267,6 +3267,7 @@ test_verify_position_independent_segments :: proc(t: ^testing.T) {
 	defer wasm.module_destroy(&moved)
 	moved.datas[0].offset_expr = []u8{0x23, 0x00, 0x41, 0x04, 0x6A, 0x0B}
 	_, r1 := wasm.verify_shake(&m, &moved)
+	defer delete(r1)
 	testing.expect(t, r1 != "", "moved PIC data segment must be rejected")
 
 	// Placing the data relative to __table_base instead of __memory_base is a different base.
@@ -3274,5 +3275,567 @@ test_verify_position_independent_segments :: proc(t: ^testing.T) {
 	defer wasm.module_destroy(&swapped)
 	swapped.datas[0].offset_expr = []u8{0x23, 0x01, 0x0B}
 	_, r2 := wasm.verify_shake(&m, &swapped)
+	defer delete(r2)
 	testing.expect(t, r2 != "", "data placed at a different base import must be rejected")
+}
+
+@(test)
+test_verify_pair_tag_soundness :: proc(t: ^testing.T) {
+	// Module with 2 imported tags (env.tag_a, env.tag_b) and 2 defined tags (2, 3), all type (i32)->().
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x00}, params = []u8{0x7F}})
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+	append(&m.imports,
+		wasm.Import{module_name = "env", field_name = "tag_a", kind = .Tag, tag_attr = 0, type_idx = 0},
+		wasm.Import{module_name = "env", field_name = "tag_b", kind = .Tag, tag_attr = 0, type_idx = 0},
+	)
+	m.n_tag_imports = 2
+	append(&m.tags,
+		wasm.Tag_Def{attribute = 0, type_idx = 0},
+		wasm.Tag_Def{attribute = 0, type_idx = 0},
+	)
+	append(&m.func_types, 1, 1, 1, 1)
+	b0 := []u8{0x00, 0x41, 0x01, 0x08, 0x00, 0x0B} // throw 0 (tag_a)
+	b1 := []u8{0x00, 0x41, 0x02, 0x08, 0x01, 0x0B} // throw 1 (tag_b)
+	b2 := []u8{0x00, 0x41, 0x03, 0x08, 0x02, 0x0B} // throw 2 (def 0)
+	b3 := []u8{0x00, 0x41, 0x04, 0x08, 0x03, 0x0B} // throw 3 (def 1)
+	append(&m.codes, b0, b1, b2, b3)
+	append(&m.exports,
+		wasm.Export{name = "f0", kind = .Func, index = 0},
+		wasm.Export{name = "f1", kind = .Func, index = 1},
+		wasm.Export{name = "f2", kind = .Func, index = 2},
+		wasm.Export{name = "f3", kind = .Func, index = 3},
+	)
+
+	out, _, serr := wasm.shake_module(&m, wasm.Shake_Options{})
+	testing.expect_value(t, serr, wasm.Error.None)
+	defer delete(out)
+
+	// Positive: shaken module verifies cleanly.
+	b, perr := wasm.parse_module(out)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&b)
+	_, ok_r := wasm.verify_shake(&m, &b)
+	defer delete(ok_r)
+	testing.expect_value(t, ok_r, "")
+
+	// Negative A: merging two defined tags (f3 throws tag 2 instead of tag 3) must be rejected.
+	merged, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&merged)
+	merged.codes[3] = []u8{0x00, 0x41, 0x04, 0x08, 0x02, 0x0B}
+	_, r_merge := wasm.verify_shake(&m, &merged)
+	defer delete(r_merge)
+	testing.expect(t, r_merge != "", "pair_tag must reject two original tags mapped to one shaken tag")
+
+	// Negative B: swapping imported tags (env.tag_a <-> env.tag_b) must be rejected.
+	swapped, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&swapped)
+	swapped.imports[0].field_name = "tag_b"
+	swapped.imports[1].field_name = "tag_a"
+	_, r_swap := wasm.verify_shake(&m, &swapped)
+	defer delete(r_swap)
+	testing.expect(t, r_swap != "", "pair_tag must reject swapped imported tags")
+
+	// Negative C: changing an imported tag into a defined tag must be rejected.
+	imp_to_def, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&imp_to_def)
+	imp_to_def.n_tag_imports = 1
+	ordered_remove(&imp_to_def.imports, 1)
+	inject_at(&imp_to_def.tags, 0, wasm.Tag_Def{attribute = 0, type_idx = 0})
+	_, r_kind := wasm.verify_shake(&m, &imp_to_def)
+	defer delete(r_kind)
+	testing.expect(t, r_kind != "", "pair_tag must reject imported tag becoming a defined tag")
+
+	// Negative D: changing tag attribute on imported or defined tag must be rejected.
+	bad_imp_attr, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&bad_imp_attr)
+	bad_imp_attr.imports[0].tag_attr = 1
+	_, r_iattr := wasm.verify_shake(&m, &bad_imp_attr)
+	defer delete(r_iattr)
+	testing.expect(t, r_iattr != "", "pair_tag must reject imported tag attribute mismatch")
+
+	bad_def_attr, _ := wasm.parse_module(out)
+	defer wasm.module_destroy(&bad_def_attr)
+	bad_def_attr.tags[0].attribute = 1
+	_, r_dattr := wasm.verify_shake(&m, &bad_def_attr)
+	defer delete(r_dattr)
+	testing.expect(t, r_dattr != "", "pair_tag must reject defined tag attribute mismatch")
+}
+
+@(test)
+test_guarded_devirt_return_call_indirect_mismatched_block :: proc(t: ^testing.T) {
+	// return_call_indirect inside (block (result f64) ...) inside a function returning i32:
+	// guarded devirt must emit trailing `unreachable` (0x00) after `if (type $t) ... end`
+	// so the sequence stays stack-polymorphic inside the mismatched-result block.
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0, 0)
+	// f0: (x: i32) -> x + 1
+	b0 := []u8{0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B}
+	// f1: (x: i32) -> (block (result f64) local.get 0; i32.const 0; return_call_indirect 0 0 end) drop; i32.const 0
+	b1 := []u8{0x00, 0x02, 0x7C, 0x20, 0x00, 0x41, 0x00, 0x13, 0x00, 0x00, 0x0B, 0x1A, 0x41, 0x00, 0x0B}
+	append(&m.codes, b0, b1)
+	append(&m.tables, wasm.Table_Def{reftype = []u8{0x70}, flags = 0x00, min = 1, raw = []u8{0x70, 0x00, 0x01}})
+	eseg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x41, 0x00, 0x0B}}
+	append(&eseg.func_indices, 0)
+	append(&m.elems, eseg)
+	append(&m.exports, wasm.Export{name = "entry", kind = .Func, index = 1})
+
+	out, rep, err := wasm.shake_module(&m, wasm.Shake_Options{
+		devirt        = true,
+		closed_tables = true,
+	})
+	testing.expect_value(t, err, wasm.Error.None)
+	defer delete(out)
+	testing.expect_value(t, rep.devirt_sites, 1)
+
+	ms, perr := wasm.parse_module(out)
+	testing.expect_value(t, perr, wasm.Error.None)
+	defer wasm.module_destroy(&ms)
+
+	// Verify entry body has guarded if + return_call + else unreachable + end + trailing unreachable.
+	expected_seq := []u8{0x41, 0x00, 0x46, 0x04, 0x00, 0x12, 0x00, 0x05, 0x00, 0x0B, 0x00}
+	testing.expect(t, bytes.contains(ms.codes[1], expected_seq), "guarded return_call_indirect must emit trailing unreachable after end")
+}
+
+@(test)
+test_simd_explicit_allowlist :: proc(t: ^testing.T) {
+	// Valid Relaxed SIMD: 0xFD 0x100 (0x80 0x02) and 0xFD 0x113 (0x93 0x02)
+	ok_bodies := [?][]u8{
+		[]u8{0x00, 0xFD, 0x80, 0x02, 0x0B},
+		[]u8{0x00, 0xFD, 0x93, 0x02, 0x0B},
+	}
+	for body in ok_bodies {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.None)
+		r := wasm.reader_init(body[1:])
+		op, serr := wasm.step_instruction(&r)
+		testing.expect_value(t, serr, wasm.Error.None)
+		testing.expect_value(t, op, u8(0xFD))
+	}
+
+	// Unassigned / unknown holes: 0x9A (0x9A 0x01), 0xA2 (0xA2 0x01), 0x114 (0x94 0x02) must fail closed!
+	bad_bodies := [?][]u8{
+		[]u8{0x00, 0xFD, 0x9A, 0x01, 0x0B},
+		[]u8{0x00, 0xFD, 0xA2, 0x01, 0x0B},
+		[]u8{0x00, 0xFD, 0x94, 0x02, 0x0B},
+	}
+	for body in bad_bodies {
+		refs: wasm.Expr_Refs
+		defer wasm.expr_refs_destroy(&refs)
+		testing.expect_value(t, wasm.scan_code_body(body, &refs), wasm.Error.Unsupported_Opcode)
+		r := wasm.reader_init(body[1:])
+		_, serr := wasm.step_instruction(&r)
+		testing.expect_value(t, serr, wasm.Error.Unsupported_Opcode)
+	}
+}
+
+@(test)
+test_verify_guard_dylink_base_global :: proc(t: ^testing.T) {
+	// Test both spec.dmin == 0 (pruned block 0 at __memory_base -> no i64.add in guard prefix)
+	// and spec.dmin > 0 (pruned block 1 at __memory_base + 512 -> i64.add in guard prefix).
+	Case :: struct {
+		dmin_off:      u32,
+		hot_data:      [2]bool,
+		expected_dmin: u64,
+	}
+	cases := [?]Case{
+		{dmin_off = 0,   hot_data = {false, true}, expected_dmin = 0},
+		{dmin_off = 256, hot_data = {true, false}, expected_dmin = 512},
+	}
+	for tc in cases {
+		m: wasm.Module
+		defer wasm.module_destroy(&m)
+		append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x01, 0x7F, 0x01, 0x7F}, params = []u8{0x7F}, results = []u8{0x7F}})
+		append(&m.imports,
+			wasm.Import{module_name = "env", field_name = "__memory_base", kind = .Global, raw_desc = []u8{0x7F, 0x00}},
+			wasm.Import{module_name = "env", field_name = "__table_base", kind = .Global, raw_desc = []u8{0x7F, 0x00}},
+		)
+		m.n_global_imports = 2
+		append(&m.func_types, 0)
+		b_load := []u8{0x00, 0x20, 0x00, 0x28, 0x02, 0x04, 0x0B}
+		append(&m.codes, b_load)
+		m.has_memory = true
+		m.memory_raw = []u8{0x01, 0x00, 0x01}
+
+		data_buf := make([]u8, 512)
+		defer delete(data_buf)
+		for i in 0 ..< 512 { data_buf[i] = u8((i % 251) + 1) }
+
+		off_dyn := make([dynamic]u8)
+		defer delete(off_dyn)
+		wasm.write_byte(&off_dyn, 0x23); wasm.write_uleb32(&off_dyn, 0) // global.get 0 (__memory_base)
+		if tc.dmin_off != 0 {
+			wasm.write_byte(&off_dyn, 0x41); wasm.write_sleb32(&off_dyn, i32(tc.dmin_off))
+			wasm.write_byte(&off_dyn, 0x6A) // i32.add
+		}
+		wasm.write_byte(&off_dyn, 0x0B)
+		off_expr := off_dyn[:]
+
+		append(&m.datas, wasm.Data_Segment{flags = 0, offset_expr = off_expr, bytes = data_buf})
+		append(&m.exports,
+			wasm.Export{name = "memory", kind = .Memory, index = 0},
+			wasm.Export{name = "read", kind = .Func, index = 0},
+		)
+
+		hot_slice := tc.hot_data
+		shaken, srep, serr := wasm.shake_module(&m, wasm.Shake_Options{
+			has_profile             = true,
+			profile_hot_defs        = []bool{true},
+			cold_policy             = .Trap,
+			gc_data_profile         = true,
+			gc_data_profile_guarded = true,
+			profile_data_min        = tc.dmin_off,
+			profile_data_block      = 256,
+			profile_hot_data        = hot_slice[:],
+		})
+		testing.expect_value(t, serr, wasm.Error.None)
+		defer delete(shaken)
+		testing.expect_value(t, srep.profile_data_zeroed_bytes, 256)
+		testing.expect_value(t, srep.profile_data_guard_sites, 1)
+
+		ms, perr := wasm.parse_module(shaken)
+		testing.expect_value(t, perr, wasm.Error.None)
+		defer wasm.module_destroy(&ms)
+
+		spec, found, greason := wasm.detect_data_guard(&ms)
+		defer wasm.data_guard_spec_destroy(&spec)
+		testing.expect(t, found && greason == "", "dylink guard must be detected")
+		testing.expect(t, spec.has_base_global, "dylink guard must set has_base_global")
+		testing.expect_value(t, spec.base_gidx, u32(0))
+		testing.expect_value(t, spec.dmin, tc.expected_dmin)
+
+		vrep, vr := wasm.verify_shake(&m, &ms)
+		defer delete(vr)
+		testing.expect_value(t, vr, "")
+		testing.expect_value(t, vrep.pruned_bytes, 256)
+		testing.expect_value(t, vrep.guard_sites, 1)
+
+		// Negative: tampering base_gidx from __memory_base (0) to __table_base (1) must be rejected!
+		ms_bad_bg, _ := wasm.parse_module(shaken)
+		defer wasm.module_destroy(&ms_bad_bg)
+		append(&ms_bad_bg.imports, wasm.Import{module_name = "env", field_name = "__table_base", kind = .Global, raw_desc = []u8{0x7F, 0x00}})
+		ms_bad_bg.n_global_imports += 1
+		bad_load := wasm.emit_guard_load_fn(spec.dmin, spec.dmax, spec.shift, spec.n_blocks, spec.fn_guard_word, true, 1)
+		defer delete(bad_load)
+		ms_bad_bg.codes[spec.fn_guard_load - ms_bad_bg.n_func_imports] = bad_load
+		_, vr_bad := wasm.verify_shake(&m, &ms_bad_bg)
+		defer delete(vr_bad)
+		testing.expect(t, vr_bad != "", "dylink guard referencing wrong base global must be rejected")
+	}
+}
+
+@(test)
+test_bounded_parser_allocations_oom_bombs :: proc(t: ^testing.T) {
+	// 1. Core Wasm sections with cnt = 0xFFFFFFFF (5-byte uleb: FF FF FF FF 0F) in tiny payloads.
+	sec_bombs := [?][]u8{
+		// Function section (id=3): cnt=0xFFFFFFFF, 0 items
+		[]u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 3, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		// Tag section (id=13): cnt=0xFFFFFFFF, 0 items
+		[]u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 13, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		// Element section (id=9): 1 segment, flags=0, off=i32.const 0 end, n_items=0xFFFFFFFF
+		[]u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 9, 10, 1, 0, 0x41, 0, 0x0B, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		// Code section (id=10): cnt=0xFFFFFFFF, 0 items
+		[]u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 10, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+		// Data section (id=11): cnt=0xFFFFFFFF, 0 items
+		[]u8{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 11, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F},
+	}
+	for bomb in sec_bombs {
+		_, err := wasm.parse_module(bomb)
+		testing.expect(t, err != .None, "oversized section count bomb must return an error without OOM")
+	}
+
+	// 2. WSS1 snapshot bomb: huge num_globals / num_chunks in 16-byte buffer.
+	snap_bomb1 := []u8{
+		'W', 'S', 'S', '1',
+		1, 0, 0, 0,       // mem_pages = 1
+		0x3F, 0x42, 0x0F, 0, // num_globals = 999999
+		0, 0, 0, 0,       // num_chunks = 0
+	}
+	_, se1 := wasm.parse_snapshot(snap_bomb1)
+	testing.expect_value(t, se1, wasm.Error.Invalid_Snapshot)
+
+	snap_bomb2 := []u8{
+		'W', 'S', 'S', '1',
+		1, 0, 0, 0,          // mem_pages = 1
+		0, 0, 0, 0,          // num_globals = 0
+		0x7F, 0x96, 0x98, 0, // num_chunks = 9999999
+	}
+	_, se2 := wasm.parse_snapshot(snap_bomb2)
+	testing.expect_value(t, se2, wasm.Error.Invalid_Snapshot)
+
+	// 3. Component export section bomb: cnt = 0xFFFFFFFF in 5-byte section.
+	comp_bomb := []u8{
+		0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00,
+		11, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F,
+	}
+	cout, _, cerr := wasm.shake_component(comp_bomb, wasm.Component_Shake_Options{})
+	defer delete(cout)
+	testing.expect_value(t, cerr, wasm.Error.None)
+
+	// 4. Reloc linking symtab bomb: cnt = 0xFFFFFFFF.
+	reloc_mod: wasm.Module
+	defer wasm.module_destroy(&reloc_mod)
+	append(&reloc_mod.customs,
+		wasm.Custom_Section{name = "linking", payload = []u8{2, 8, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F}},
+		wasm.Custom_Section{name = "reloc.CODE", payload = []u8{10, 0}},
+	)
+	rg := wasm.parse_reloc_graph(&reloc_mod)
+	defer wasm.reloc_graph_destroy(&rg)
+	testing.expect(t, !rg.valid, "linking symtab count bomb must fail cleanly without OOM")
+
+	// 5. Trace JSON OOM bombs: huge num_blocks / num_sites.
+	prof_bombs := [?]string{
+		`{"executed_funcs":[],"data_trace":{"min":0,"max":1,"block_size":1,"num_blocks":999999999,"touched_blocks":[]}}`,
+		`{"executed_funcs":[],"data_trace":{"min":0,"max":1,"block_size":1,"num_blocks":2000000,"touched_blocks":[]}}`,
+		`{"executed_funcs":[],"block_trace":{"min_func":256,"min_arm":24,"num_sites":999999999,"executed_sites":[]}}`,
+		`{"executed_funcs":[],"block_trace":{"min_func":256,"min_arm":24,"num_sites":2000000,"executed_sites":[]}}`,
+	}
+	for pb in prof_bombs {
+		_, pe := wasm.parse_profile_data(transmute([]u8)pb, 4)
+		testing.expect_value(t, pe, wasm.Error.Invalid_Profile)
+	}
+}
+
+@(test)
+test_component_depth_cap_and_bounds_safety :: proc(t: ^testing.T) {
+	// Helper: wrap a component binary inside N nested COMP_SEC_COMPONENT (id=4) layers.
+	wrap_nested :: proc(depth: int) -> []u8 {
+		cur := make([dynamic]u8)
+		wasm.write_bytes(&cur, []u8{0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00})
+		for _ in 0 ..< depth {
+			next := make([dynamic]u8, 0, len(cur) + 16)
+			wasm.write_bytes(&next, []u8{0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00})
+			wasm.write_byte(&next, wasm.COMP_SEC_COMPONENT)
+			wasm.write_uleb32(&next, u32(len(cur)))
+			wasm.write_bytes(&next, cur[:])
+			delete(cur)
+			cur = next
+		}
+		return cur[:]
+	}
+
+	// Shallow nesting (5) succeeds.
+	shallow := wrap_nested(5)
+	defer delete(shallow)
+	out5, rep5, err5 := wasm.shake_component(shallow, wasm.Component_Shake_Options{})
+	defer delete(out5)
+	testing.expect_value(t, err5, wasm.Error.None)
+	testing.expect_value(t, rep5.nested_components, 1)
+
+	// Deep nesting (40 > MAX_COMPONENT_DEPTH=32) fails closed cleanly.
+	deep := wrap_nested(40)
+	defer delete(deep)
+	out40, _, err40 := wasm.shake_component(deep, wasm.Component_Shake_Options{})
+	defer delete(out40)
+	testing.expect_value(t, err40, wasm.Error.Unsupported_Section)
+
+	// Malformed component with canon lift referencing OOB core_func_idx=99 must not panic.
+	oob_comp := make([dynamic]u8)
+	defer delete(oob_comp)
+	wasm.write_bytes(&oob_comp, []u8{0x00, 0x61, 0x73, 0x6D, 0x0D, 0x00, 0x01, 0x00})
+	// COMP_SEC_CANON (8): 1 entry: canon lift (0x00, 0x00), core_func=99, 0 opts, type=0
+	canon_sec := []u8{1, 0x00, 0x00, 99, 0, 0}
+	wasm.write_byte(&oob_comp, wasm.COMP_SEC_CANON)
+	wasm.write_uleb32(&oob_comp, u32(len(canon_sec)))
+	wasm.write_bytes(&oob_comp, canon_sec)
+	// COMP_SEC_EXPORT (11): 1 entry: disc=0, name="f", sort=0x01 (func), idx=0, has_desc=0
+	exp_sec := []u8{1, 0x00, 1, 'f', 0x01, 0, 0}
+	wasm.write_byte(&oob_comp, wasm.COMP_SEC_EXPORT)
+	wasm.write_uleb32(&oob_comp, u32(len(exp_sec)))
+	wasm.write_bytes(&oob_comp, exp_sec)
+
+	oob_out, _, oob_err := wasm.shake_component(oob_comp[:], wasm.Component_Shake_Options{exports = []string{"f"}})
+	defer delete(oob_out)
+	testing.expect_value(t, oob_err, wasm.Error.None)
+}
+
+@(test)
+test_edge_quoted_control_escaping :: proc(t: ^testing.T) {
+	m: wasm.Module
+	defer wasm.module_destroy(&m)
+	append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x01, 0x7F}, results = []u8{0x7F}})
+	append(&m.func_types, 0)
+	append(&m.codes, []u8{0x00, 0x41, 0x2A, 0x0B})
+	append(&m.exports, wasm.Export{name = "answer", kind = .Func, index = 0})
+
+	tricky := "w\r\n\t\x01\x1f\"\\"
+	eo, err := wasm.edge_bundle_module(&m, wasm.Edge_Options{
+		worker_name       = tricky,
+		no_cf_trampolines = true,
+	})
+	defer wasm.edge_output_destroy(&eo)
+	testing.expect_value(t, err, wasm.Error.None)
+
+	want := `"w\r\n\t\u0001\u001f\"\\"`
+	testing.expect(t, strings.contains(eo.manifest_json, want), "edge manifest must escape CR/LF/TAB/control chars")
+	testing.expect(t, strings.contains(eo.wrangler_toml, want), "wrangler.toml must escape CR/LF/TAB/control chars")
+	testing.expect(t, strings.contains(eo.worker_ts, want), "worker.ts must escape CR/LF/TAB/control chars")
+	testing.expect(t, !strings.contains_any(eo.manifest_json, "\r\x01\x1f"), "manifest must not contain raw control chars")
+}
+
+@(test)
+test_preinit_oob_snapshot_and_start_func_refs :: proc(t: ^testing.T) {
+	// Helper: build a WSS1 snapshot with 0 globals and 1 chunk.
+	make_snap :: proc(pages, off, clen: u32, payload: []u8) -> []u8 {
+		buf := make([dynamic]u8, 0, 24 + len(payload))
+		append(&buf, 'W', 'S', 'S', '1')
+		put_le32 :: proc(b: ^[dynamic]u8, v: u32) {
+			append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
+		}
+		put_le32(&buf, pages)
+		put_le32(&buf, 0) // num_globals
+		put_le32(&buf, 1) // num_chunks
+		put_le32(&buf, off)
+		put_le32(&buf, clen)
+		append(&buf, ..payload)
+		return buf[:]
+	}
+
+	// 1. Out-of-bounds snapshot chunks rejected.
+	oob1 := make_snap(1, 65530, 10, []u8{1, 2, 3, 4, 5, 6, 7, 8, 9, 10})
+	defer delete(oob1)
+	_, e1 := wasm.parse_snapshot(oob1)
+	testing.expect_value(t, e1, wasm.Error.Invalid_Snapshot)
+
+	oob2 := make_snap(0, 0, 4, []u8{1, 2, 3, 4})
+	defer delete(oob2)
+	_, e2 := wasm.parse_snapshot(oob2)
+	testing.expect_value(t, e2, wasm.Error.Invalid_Snapshot)
+
+	// Exact page boundary accepted.
+	ok_snap := make_snap(1, 65532, 4, []u8{1, 2, 3, 4})
+	defer delete(ok_snap)
+	s_ok, e_ok := wasm.parse_snapshot(ok_snap)
+	defer wasm.snapshot_destroy(&s_ok)
+	testing.expect_value(t, e_ok, wasm.Error.None)
+
+	// 2. --drop-start preserves start_func body when called by another function.
+	start_body := []u8{0x00, 0x41, 0x00, 0x41, 0x2A, 0x36, 0x02, 0x00, 0x0B} // i32.store(0, 42)
+	caller_body := []u8{0x00, 0x10, 0x00, 0x0B}                              // call 0 (start_func)
+	empty_snap := []u8{'W', 'S', 'S', '1', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	{
+		m: wasm.Module
+		defer wasm.module_destroy(&m)
+		append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+		append(&m.func_types, 0, 0)
+		append(&m.codes, start_body, caller_body)
+		m.has_memory = true
+		m.memory_raw = []u8{0x01, 0x00, 0x01}
+		m.has_start = true
+		m.start_func = 0
+		append(&m.exports, wasm.Export{name = "run", kind = .Func, index = 1})
+
+		out, rep, err := wasm.preinit_module(&m, wasm.Preinit_Options{
+			snapshot_bytes = empty_snap,
+			drop_start     = true,
+		})
+		testing.expect_value(t, err, wasm.Error.None)
+		defer delete(out)
+		testing.expect(t, rep.dropped_start, "start section must be dropped")
+
+		pm, perr := wasm.parse_module(out)
+		testing.expect_value(t, perr, wasm.Error.None)
+		defer wasm.module_destroy(&pm)
+		testing.expect(t, !pm.has_start, "start section must be removed")
+		testing.expect(t, bytes.equal(pm.codes[0], start_body), "called start_func body must be preserved")
+	}
+
+	// 3. --drop-start preserves start_func body when referenced in elems.
+	{
+		m: wasm.Module
+		defer wasm.module_destroy(&m)
+		append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+		append(&m.func_types, 0)
+		append(&m.codes, start_body)
+		m.has_memory = true
+		m.memory_raw = []u8{0x01, 0x00, 0x01}
+		append(&m.tables, wasm.Table_Def{reftype = []u8{0x70}, flags = 0x00, min = 1, raw = []u8{0x70, 0x00, 0x01}})
+		eseg := wasm.Elem_Segment{flags = 0, table_idx = 0, offset_expr = []u8{0x41, 0x00, 0x0B}}
+		append(&eseg.func_indices, 0)
+		append(&m.elems, eseg)
+		m.has_start = true
+		m.start_func = 0
+
+		out, _, err := wasm.preinit_module(&m, wasm.Preinit_Options{
+			snapshot_bytes = empty_snap,
+			drop_start     = true,
+		})
+		testing.expect_value(t, err, wasm.Error.None)
+		defer delete(out)
+		pm, _ := wasm.parse_module(out)
+		defer wasm.module_destroy(&pm)
+		testing.expect(t, !pm.has_start)
+		testing.expect(t, bytes.equal(pm.codes[0], start_body), "elem-referenced start_func body must be preserved")
+	}
+
+	// 4. --drop-start neutralizes start_func body when completely unreferenced.
+	{
+		m: wasm.Module
+		defer wasm.module_destroy(&m)
+		append(&m.types, wasm.Func_Type{raw = []u8{0x60, 0x00, 0x00}})
+		append(&m.func_types, 0)
+		append(&m.codes, start_body)
+		m.has_memory = true
+		m.memory_raw = []u8{0x01, 0x00, 0x01}
+		m.has_start = true
+		m.start_func = 0
+
+		out, _, err := wasm.preinit_module(&m, wasm.Preinit_Options{
+			snapshot_bytes = empty_snap,
+			drop_start     = true,
+		})
+		testing.expect_value(t, err, wasm.Error.None)
+		defer delete(out)
+		pm, _ := wasm.parse_module(out)
+		defer wasm.module_destroy(&pm)
+		testing.expect(t, !pm.has_start)
+		testing.expect(t, bytes.equal(pm.codes[0], []u8{0x00, 0x0B}), "unreferenced start_func should be neutralized to no-op")
+	}
+}
+
+@(test)
+test_synthetic_shake_idempotence :: proc(t: ^testing.T) {
+	// Self-contained shake(shake(m)) == shake(m) idempotence check (never skipped in CI).
+	raw := build_synthetic_module()
+	defer delete(raw)
+	m, err := wasm.parse_module(raw)
+	testing.expect_value(t, err, wasm.Error.None)
+	defer wasm.module_destroy(&m)
+
+	opt_sets := [?]wasm.Shake_Options{
+		{
+			exports               = []string{"run"},
+			prune_indirect_by_sig = true,
+			trim_data_zeros       = true,
+		},
+		{
+			exports               = []string{"run"},
+			prune_indirect_by_sig = true,
+			closed_tables         = true,
+			trim_data_zeros       = true,
+			icf_mode              = .Safe,
+			opt                   = true,
+			strip_custom          = true,
+		},
+	}
+
+	for sopts in opt_sets {
+		out1, _, e1 := wasm.shake_module(&m, sopts)
+		testing.expect_value(t, e1, wasm.Error.None)
+		defer delete(out1)
+
+		m1, pe1 := wasm.parse_module(out1)
+		testing.expect_value(t, pe1, wasm.Error.None)
+		defer wasm.module_destroy(&m1)
+
+		out2, _, e2 := wasm.shake_module(&m1, sopts)
+		testing.expect_value(t, e2, wasm.Error.None)
+		defer delete(out2)
+
+		testing.expect(t, bytes.equal(out1, out2), "shake(shake(m)) must be byte-for-byte identical to shake(m)")
+	}
 }

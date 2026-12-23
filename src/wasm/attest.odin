@@ -13,7 +13,6 @@ import "core:encoding/json"
 import "core:strings"
 
 ATTEST_SCHEMA_V1 :: "wasmshake/attest/v1"
-WASMSHAKE_VERSION :: "0.9.0"
 
 Attest_Extra :: struct {
 	profile_bytes:         []u8,

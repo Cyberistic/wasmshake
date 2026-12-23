@@ -56,13 +56,26 @@ function skipConstExpr(bytes, state) {
   }
 }
 
-/**
- * Parse the exact valtypes of all globals (imported + defined) from a `.wasm` binary.
- * Returns a Map<globalIdx, valtypeByte>.
- */
-export function parseGlobalValtypes(wasmBytes) {
+function valtypeName(vt) {
+  if (vt === 0x7f) return 'i32';
+  if (vt === 0x7e) return 'i64';
+  if (vt === 0x7d) return 'f32';
+  if (vt === 0x7c) return 'f64';
+  if (vt === 0x7b) return 'v128';
+  if (vt === 0x70) return 'funcref';
+  if (vt === 0x6f) return 'externref';
+  if (vt === 0x63 || vt === 0x64) return 'typed ref';
+  return `ref/unknown (0x${vt.toString(16)})`;
+}
+
+function isSupportedScalarValtype(vt) {
+  return vt === 0x7f || vt === 0x7e || vt === 0x7d || vt === 0x7c;
+}
+
+function parseGlobalInfo(wasmBytes) {
   const bytes = wasmBytes instanceof Uint8Array ? wasmBytes : new Uint8Array(wasmBytes);
-  const map = new Map();
+  const valtypes = new Map();
+  const mutableUnsupported = [];
   const state = { pos: 8 };
   let globalIdx = 0;
 
@@ -88,7 +101,7 @@ export function parseGlobalValtypes(wasmBytes) {
         } else if (kind === 3) {
           const vt = readValtype(bytes, state);
           state.pos += 1; // mutability
-          map.set(globalIdx++, vt);
+          valtypes.set(globalIdx++, vt);
         } else if (kind === 4) {
           state.pos += 1; // attr
           readUleb32(bytes, state);
@@ -99,15 +112,27 @@ export function parseGlobalValtypes(wasmBytes) {
       const cnt = readUleb32(bytes, state);
       for (let i = 0; i < cnt; i++) {
         const vt = readValtype(bytes, state);
-        state.pos += 1; // mutability
-        map.set(globalIdx++, vt);
+        const mut = bytes[state.pos++];
+        const idx = globalIdx++;
+        valtypes.set(idx, vt);
+        if (mut === 1 && !isSupportedScalarValtype(vt)) {
+          mutableUnsupported.push({ idx, vt });
+        }
         skipConstExpr(bytes, state);
       }
       break;
     }
     state.pos = secEnd;
   }
-  return map;
+  return { valtypes, mutableUnsupported };
+}
+
+/**
+ * Parse the exact valtypes of all globals (imported + defined) from a `.wasm` binary.
+ * Returns a Map<globalIdx, valtypeByte>.
+ */
+export function parseGlobalValtypes(wasmBytes) {
+  return parseGlobalInfo(wasmBytes).valtypes;
 }
 
 /**
@@ -127,7 +152,14 @@ export function captureSnapshotFromInstance(instance, options = {}) {
     throw new Error('wasmshake preinit: no linear memory found (export __ws_mem via expose-globals or pass options.memory)');
   }
 
-  const valtypeMap = options.wasmBytes ? parseGlobalValtypes(options.wasmBytes) : null;
+  const globalInfo = options.wasmBytes ? parseGlobalInfo(options.wasmBytes) : null;
+  if (globalInfo && globalInfo.mutableUnsupported.length > 0) {
+    const first = globalInfo.mutableUnsupported[0];
+    throw new Error(
+      `wasmshake preinit: unsupported mutable ${valtypeName(first.vt)} global #${first.idx} cannot be snapshotted (only scalar i32/i64/f32/f64 mutable globals are supported)`,
+    );
+  }
+  const valtypeMap = globalInfo ? globalInfo.valtypes : null;
 
   // Collect all `__ws_g_<idx>` globals sorted by global index.
   const globals = [];
@@ -135,14 +167,28 @@ export function captureSnapshotFromInstance(instance, options = {}) {
     if (!name.startsWith('__ws_g_')) continue;
     const idx = Number(name.slice(7));
     if (!Number.isInteger(idx) || idx < 0) continue;
-    const rawVal = val instanceof WebAssembly.Global ? val.value : val;
     let vt = valtypeMap ? valtypeMap.get(idx) : undefined;
+    if (vt !== undefined && !isSupportedScalarValtype(vt)) {
+      throw new Error(
+        `wasmshake preinit: unsupported mutable ${valtypeName(vt)} global #${idx} cannot be snapshotted (only scalar i32/i64/f32/f64 mutable globals are supported)`,
+      );
+    }
+    const rawVal = val instanceof WebAssembly.Global ? val.value : val;
     if (vt === undefined) {
       if (typeof rawVal === 'bigint') vt = 0x7e;
-      else if (Number.isInteger(rawVal) && rawVal >= -2147483648 && rawVal <= 4294967295) vt = 0x7f;
-      else vt = 0x7c;
+      else if (typeof rawVal === 'number') {
+        vt = (Number.isInteger(rawVal) && rawVal >= -2147483648 && rawVal <= 4294967295) ? 0x7f : 0x7c;
+      } else {
+        throw new Error(
+          `wasmshake preinit: unsupported mutable ref/non-scalar global #${idx} (got ${typeof rawVal}) cannot be snapshotted`,
+        );
+      }
     }
-    if (vt !== 0x7f && vt !== 0x7e && vt !== 0x7d && vt !== 0x7c) continue;
+    if (!isSupportedScalarValtype(vt)) {
+      throw new Error(
+        `wasmshake preinit: unsupported mutable ${valtypeName(vt)} global #${idx} cannot be snapshotted (only scalar i32/i64/f32/f64 mutable globals are supported)`,
+      );
+    }
     globals.push({ idx, vt, val: rawVal });
   }
   globals.sort((a, b) => a.idx - b.idx);
@@ -220,20 +266,82 @@ export function captureSnapshotFromInstance(instance, options = {}) {
   return out;
 }
 
+function patchProperty(obj, key, replacement) {
+  if (!obj) return () => {};
+  const hadOwn = Object.prototype.hasOwnProperty.call(obj, key);
+  const prevDesc = hadOwn ? Object.getOwnPropertyDescriptor(obj, key) : undefined;
+  Object.defineProperty(obj, key, {
+    value: replacement,
+    writable: true,
+    configurable: true,
+    enumerable: prevDesc ? prevDesc.enumerable : false,
+  });
+  return () => {
+    if (hadOwn && prevDesc) {
+      Object.defineProperty(obj, key, prevDesc);
+    } else {
+      delete obj[key];
+    }
+  };
+}
+
+async function withDeterministicHost(enabled, fn) {
+  if (!enabled) return await fn();
+  // Seeded mulberry32 PRNG: 100% deterministic across runs while never stalling rejection loops.
+  let seed = 0x6d2b79f5;
+  const nextU32 = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+
+  const restorers = [];
+  try {
+    restorers.push(patchProperty(Date, 'now', () => 0));
+    if (typeof globalThis.performance === 'object' && globalThis.performance !== null) {
+      restorers.push(patchProperty(globalThis.performance, 'now', () => 0));
+    }
+    restorers.push(patchProperty(Math, 'random', () => nextU32() / 4294967296));
+    if (typeof globalThis.crypto === 'object' && globalThis.crypto !== null && typeof globalThis.crypto.getRandomValues === 'function') {
+      restorers.push(patchProperty(globalThis.crypto, 'getRandomValues', (typedArray) => {
+        if (!ArrayBuffer.isView(typedArray)) {
+          throw new TypeError('crypto.getRandomValues expects a TypedArray');
+        }
+        const bytes = new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength);
+        for (let i = 0; i < bytes.length; i++) {
+          bytes[i] = nextU32() & 0xff;
+        }
+        return typedArray;
+      }));
+    }
+    return await fn();
+  } finally {
+    for (let i = restorers.length - 1; i >= 0; i--) {
+      restorers[i]();
+    }
+  }
+}
+
 /**
  * End-to-end Wizer-style pre-initialization in one call:
  *   1. Exposes internal mutable globals & memory via `wasmshake.wasm`
  *   2. Calls `runInit(exposedWasmBytes)` which must return `{ instance, memory?, result? }`
+ *      (with `Date.now`, `performance.now`, `Math.random`, and `crypto.getRandomValues`
+ *      temporarily frozen by default unless `allowNondeterministic: true` or `deterministicHost: false`)
  *   3. Snapshots exact post-init globals + sparse non-zero linear memory (`WSS1`)
  *   4. Rewrites the original `.wasm` with pre-initialized memory/globals + neutralized init functions!
  *
  * @param {Uint8Array} wasmBytes
  * @param {(exposedBytes: Uint8Array) => Promise<{ instance: WebAssembly.Instance, memory?: WebAssembly.Memory, result?: unknown }> | { instance: WebAssembly.Instance, memory?: WebAssembly.Memory, result?: unknown }} runInit
- * @param {{ noopFuncs?: string[], dropStart?: boolean }} [options]
+ * @param {{ noopFuncs?: string[], dropStart?: boolean, deterministicHost?: boolean, allowNondeterministic?: boolean }} [options]
  */
 export async function preinitWasm(wasmBytes, runInit, options = {}) {
   const { bytes: exposedBytes } = exposeGlobalsInProcess(wasmBytes);
-  const initOut = await runInit(exposedBytes);
+  const deterministicHost = options.allowNondeterministic
+    ? false
+    : (options.deterministicHost ?? true);
+  const initOut = await withDeterministicHost(deterministicHost, () => runInit(exposedBytes));
   if (!initOut || !initOut.instance) {
     throw new Error('wasmshake preinitWasm: runInit callback must return { instance, memory?, result? }');
   }

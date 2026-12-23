@@ -365,11 +365,12 @@ export interface ShakeWasmInProcessResult {
   engine: 'wasm';
 }
 
-export interface ShakeWasmOptions extends ShakeWasmInProcessOptions {
+export interface ShakeWasmOptions extends Omit<ShakeWasmInProcessOptions, 'cfTrampolines'> {
   wasmPath: string;
   binPath?: string | null;
   engine?: WasmshakeEngine;
   cacheDir?: string;
+  cfTrampolines?: boolean | string;
 }
 
 export interface ShakeWasmResult {
@@ -451,16 +452,6 @@ export function gpuLiftInProcess(
   wasmBytes: Uint8Array,
   funcName: string,
 ): { wgsl: string; ts: string; report: GpuLiftReport; engine: 'wasm' };
-export function parseGlobalValtypes(wasmBytes: Uint8Array): Map<number, number>;
-export function captureSnapshotFromInstance(
-  instance: WebAssembly.Instance,
-  options?: CaptureSnapshotOptions,
-): Uint8Array;
-export function preinitWasm<T = unknown>(
-  wasmBytes: Uint8Array,
-  runInit: (exposedBytes: Uint8Array) => Promise<PreinitInitCallbackResult<T>> | PreinitInitCallbackResult<T>,
-  options?: PreinitOptions,
-): Promise<PreinitWasmResult<T>>;
 export function extractTraceFromInstance(instance: WebAssembly.Instance): WasmshakeTrace;
 export function resetTraceOnInstance(instance: WebAssembly.Instance): void;
 export function isSplitPrimaryModule(mod: WebAssembly.Module): boolean;
@@ -468,13 +459,6 @@ export function isSplitPrimaryModule(mod: WebAssembly.Module): boolean;
 export interface SplitInstanceOptions {
   onColdLoad?: (stack: string | undefined) => void;
 }
-/** Split pair from precompiled modules only (no runtime compilation; Cloudflare Workers). */
-export function instantiateSplitModulesSync(
-  primaryModule: WebAssembly.Module,
-  secondaryModule: WebAssembly.Module,
-  baseImports?: WebAssembly.Imports,
-  options?: SplitInstanceOptions,
-): { instance: WebAssembly.Instance };
 export function instantiateSplitWasmSync(
   primarySource: BufferSource | WebAssembly.Module,
   loadSecondarySource: () => BufferSource | WebAssembly.Module,
@@ -510,79 +494,6 @@ export function wasmshakeVitePlugin(options: WasmshakePluginOptions): {
   configResolved(config: { command: string }): void;
   generateBundle(outputOptions: unknown, bundle: Record<string, unknown>): void;
 };
-export interface AutoOptions {
-  wasm: string;
-  run: string;
-  out: string;
-  split?: boolean;
-  preinit?: boolean;
-  binPath?: string;
-}
-
-export interface AutoReport {
-  version: string;
-  engine: 'native' | 'wasm';
-  wasmInput: string;
-  workload: string;
-  outDir: string;
-  preinitRequested: boolean;
-  origBytes: number;
-  shakenBytes: number;
-  origBrotli: number;
-  shakenBrotli: number;
-  origFuncs: number;
-  keptFuncs: number;
-  hotFuncs: number;
-  origMemPages: number;
-  shakenMemPages: number;
-  memHwmBytes: number;
-  profileDataZeroedBytes: number;
-  profilePrunedBlocks: number;
-  icfFoldedFuncs: number;
-  dtsBytes: number;
-  split: {
-    primaryPath: string;
-    secondaryPath: string;
-    primaryBytes: number;
-    secondaryBytes: number;
-  } | null;
-  parityPassed: boolean;
-  origRunMs: number;
-  shakenRunMs: number;
-  origStdoutHash: string;
-  shakenStdoutHash: string;
-  elapsedMs: number;
-}
-
-export function runAuto(options: AutoOptions): { report: AutoReport; markdown: string };
-export function formatAutoMarkdown(report: AutoReport): string;
-
-export interface BisectOptions {
-  wasm: string;
-  profile: string;
-  test: string;
-  mode?: 'funcs' | 'blocks' | 'data';
-  out?: string;
-  bin?: string;
-  extraFlags?: string[];
-  timeoutMs?: number;
-  verbose?: boolean;
-}
-
-export interface BisectResult {
-  mode: 'funcs' | 'blocks' | 'data';
-  culprits: number[];
-  steps: number;
-  coldPoolSize: number;
-  keepFuncsFlag: string;
-  patchedTrace: WasmshakeTrace;
-  outPath?: string | null;
-  verifiedPass: boolean;
-  alreadyPassing: boolean;
-  elapsedMs: number;
-}
-
-export function runBisect(options: BisectOptions): BisectResult;
 
 export interface CfTrampolineSigRange {
   readonly baseSlot: number;

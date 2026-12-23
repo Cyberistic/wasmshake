@@ -694,6 +694,8 @@ ws_split :: proc "c" (in_len: i32, exports_len: i32, profile_len: i32, flags: u3
 	append_kv_int(&g_rep_buf, "deadFuncs", srep.dead_funcs)
 	append_kv_int(&g_rep_buf, "hotExportsForSecondary", srep.hot_exports_sec)
 	append_kv_int(&g_rep_buf, "coldDataMovedBytes", srep.cold_data_moved_bytes)
+	append_kv_int(&g_rep_buf, "outlinedRegions", srep.outlined_regions)
+	append_kv_int(&g_rep_buf, "outlinedBytes", srep.outlined_bytes)
 	append(&g_rep_buf, '}')
 	return 0
 }

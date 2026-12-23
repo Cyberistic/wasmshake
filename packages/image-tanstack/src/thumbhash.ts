@@ -40,12 +40,13 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function thumbHashToApproximateAspectRatio(hash: Uint8Array): number {
+  if (hash.length < 5) return 1;
   const header = hash[3] ?? 0;
   const hasAlpha = ((hash[2] ?? 0) & 0x80) !== 0;
-  const isLandscape = (header & 0x80) !== 0;
-  const lx = isLandscape ? (hasAlpha ? 5 : 7) : header & 7;
-  const ly = isLandscape ? header & 7 : (hasAlpha ? 5 : 7);
-  return lx / Math.max(1, ly);
+  const isLandscape = ((hash[4] ?? 0) & 0x80) !== 0;
+  const lx = Math.max(3, isLandscape ? (hasAlpha ? 5 : 7) : header & 7);
+  const ly = Math.max(3, isLandscape ? header & 7 : (hasAlpha ? 5 : 7));
+  return lx / ly;
 }
 
 export function thumbHashToRGBA(hash: Uint8Array): {
@@ -93,40 +94,88 @@ export function thumbHashToRGBA(hash: Uint8Array): {
   const w = round(ratio > 1 ? 32 : 32 * ratio);
   const h = round(ratio > 1 ? 32 / ratio : 32);
   const rgba = new Uint8Array(w * h * 4);
-  const fx = new Float32Array(max(lx, 5));
-  const fy = new Float32Array(max(ly, 5));
+
+  const nxMax = max(lx, hasAlpha ? 5 : 3);
+  const nyMax = max(ly, hasAlpha ? 5 : 3);
+  const cosX = new Float32Array(w * nxMax);
+  const cosY = new Float32Array(h * nyMax);
+  const piOverW = PI / w;
+  const piOverH = PI / h;
+  for (let x = 0; x < w; x++) {
+    const base = x * nxMax;
+    const angle = piOverW * (x + 0.5);
+    for (let cx = 0; cx < nxMax; cx++) cosX[base + cx] = cos(angle * cx);
+  }
+  for (let y = 0; y < h; y++) {
+    const base = y * nyMax;
+    const angle = piOverH * (y + 0.5);
+    for (let cy = 0; cy < nyMax; cy++) cosY[base + cy] = cos(angle * cy);
+  }
+
+  const rowL = new Float64Array(lx);
+  const rowP = new Float64Array(3);
+  const rowQ = new Float64Array(3);
+  const rowA = hasAlpha ? new Float64Array(5) : null;
 
   for (let y = 0, i = 0; y < h; y++) {
-    for (let x = 0; x < w; x++, i += 4) {
-      let l = lDc;
-      let p = pDc;
-      let q = qDc;
-      let a = aDc;
-      for (let cx = 0; cx < max(lx, 5); cx++) fx[cx] = cos((PI / w) * (x + 0.5) * cx);
-      for (let cy = 0; cy < max(ly, 5); cy++) fy[cy] = cos((PI / h) * (y + 0.5) * cy);
+    const yBase = y * nyMax;
+    rowL.fill(0);
+    for (let cy = 0, j = 0; cy < ly; cy++) {
+      const fy2 = (cosY[yBase + cy] ?? 0) * 2;
+      for (let cx = cy > 0 ? 0 : 1; cx * ly < lx * (ly - cy); cx++, j++) {
+        rowL[cx] = (rowL[cx] ?? 0) + (lAc[j] ?? 0) * fy2;
+      }
+    }
+    rowP[0] = 0;
+    rowP[1] = 0;
+    rowP[2] = 0;
+    rowQ[0] = 0;
+    rowQ[1] = 0;
+    rowQ[2] = 0;
+    for (let cy = 0, j = 0; cy < 3; cy++) {
+      const fy2 = (cosY[yBase + cy] ?? 0) * 2;
+      for (let cx = cy > 0 ? 0 : 1; cx < 3 - cy; cx++, j++) {
+        rowP[cx] = (rowP[cx] ?? 0) + (pAc[j] ?? 0) * fy2;
+        rowQ[cx] = (rowQ[cx] ?? 0) + (qAc[j] ?? 0) * fy2;
+      }
+    }
+    if (rowA !== null) {
+      rowA.fill(0);
+      for (let cy = 0, j = 0; cy < 5; cy++) {
+        const fy2 = (cosY[yBase + cy] ?? 0) * 2;
+        for (let cx = cy > 0 ? 0 : 1; cx < 5 - cy; cx++, j++) {
+          rowA[cx] = (rowA[cx] ?? 0) + (aAc[j] ?? 0) * fy2;
+        }
+      }
+    }
 
-      for (let cy = 0, j = 0; cy < ly; cy++) {
-        const fy2 = (fy[cy] ?? 0) * 2;
-        for (let cx = cy > 0 ? 0 : 1; cx * ly < lx * (ly - cy); cx++, j++) {
-          l += (lAc[j] ?? 0) * (fx[cx] ?? 0) * fy2;
-        }
+    const rl0 = lDc + (rowL[0] ?? 0);
+    const rp0 = pDc + (rowP[0] ?? 0);
+    const rp1 = rowP[1] ?? 0;
+    const rp2 = rowP[2] ?? 0;
+    const rq0 = qDc + (rowQ[0] ?? 0);
+    const rq1 = rowQ[1] ?? 0;
+    const rq2 = rowQ[2] ?? 0;
+    const ra0 = rowA !== null ? aDc + (rowA[0] ?? 0) : aDc;
+    const ra1 = rowA !== null ? (rowA[1] ?? 0) : 0;
+    const ra2 = rowA !== null ? (rowA[2] ?? 0) : 0;
+    const ra3 = rowA !== null ? (rowA[3] ?? 0) : 0;
+    const ra4 = rowA !== null ? (rowA[4] ?? 0) : 0;
+
+    for (let x = 0; x < w; x++, i += 4) {
+      const xBase = x * nxMax;
+      let l = rl0;
+      for (let cx = 1; cx < lx; cx++) {
+        l += (rowL[cx] ?? 0) * (cosX[xBase + cx] ?? 0);
       }
-      for (let cy = 0, j = 0; cy < 3; cy++) {
-        const fy2 = (fy[cy] ?? 0) * 2;
-        for (let cx = cy > 0 ? 0 : 1; cx * 3 < 3 * (3 - cy); cx++, j++) {
-          const f = (fx[cx] ?? 0) * fy2;
-          p += (pAc[j] ?? 0) * f;
-          q += (qAc[j] ?? 0) * f;
-        }
-      }
-      if (hasAlpha) {
-        for (let cy = 0, j = 0; cy < 5; cy++) {
-          const fy2 = (fy[cy] ?? 0) * 2;
-          for (let cx = cy > 0 ? 0 : 1; cx * 5 < 5 * (5 - cy); cx++, j++) {
-            a += (aAc[j] ?? 0) * (fx[cx] ?? 0) * fy2;
-          }
-        }
-      }
+      const fx1 = cosX[xBase + 1] ?? 0;
+      const fx2 = cosX[xBase + 2] ?? 0;
+      const p = rp0 + rp1 * fx1 + rp2 * fx2;
+      const q = rq0 + rq1 * fx1 + rq2 * fx2;
+      const a =
+        rowA !== null
+          ? ra0 + ra1 * fx1 + ra2 * fx2 + ra3 * (cosX[xBase + 3] ?? 0) + ra4 * (cosX[xBase + 4] ?? 0)
+          : aDc;
 
       const b = l - (2 / 3) * p;
       const r = (3 * l - b + q) / 2;
@@ -140,8 +189,19 @@ export function thumbHashToRGBA(hash: Uint8Array): {
   return { w, h, rgba };
 }
 
-function rgbaToPngDataURL(w: number, h: number, rgba: Uint8Array): string {
-  const row = w * 4 + 1;
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function rgbaToPngDataURL(w: number, h: number, rgba: Uint8Array, hasAlpha = true): string {
+  const bpp = hasAlpha ? 4 : 3;
+  const row = w * bpp + 1;
   const idat = 6 + h * (5 + row);
   const bytes = new Uint8Array(8 + 25 + 12 + idat + 12);
   const view = new DataView(bytes.buffer);
@@ -153,7 +213,7 @@ function rgbaToPngDataURL(w: number, h: number, rgba: Uint8Array): string {
   write32(16, w);
   write32(20, h);
   bytes[24] = 8;
-  bytes[25] = 6; // RGBA
+  bytes[25] = hasAlpha ? 6 : 2; // 6 = RGBA, 2 = compact RGB (-25% size for opaque ThumbHashes!)
 
   write32(33, idat);
   bytes.set([73, 68, 65, 84], 37); // IDAT
@@ -170,13 +230,31 @@ function rgbaToPngDataURL(w: number, h: number, rgba: Uint8Array): string {
     bytes[p++] = ~row & 255;
     bytes[p++] = (~row >> 8) & 255;
     bytes[p++] = 0; // filter None
-    s1 = (s1 + 0) % 65521;
     s2 = (s2 + s1) % 65521;
-    for (let x = 0; x < w * 4; x++) {
-      const v = rgba[y * w * 4 + x] ?? 0;
-      bytes[p++] = v;
-      s1 = (s1 + v) % 65521;
-      s2 = (s2 + s1) % 65521;
+    const rowSrc = y * w * 4;
+    if (hasAlpha) {
+      for (let x = 0; x < w * 4; x++) {
+        const v = rgba[rowSrc + x] ?? 0;
+        bytes[p++] = v;
+        s1 = (s1 + v) % 65521;
+        s2 = (s2 + s1) % 65521;
+      }
+    } else {
+      for (let x = 0; x < w; x++) {
+        const idx = rowSrc + x * 4;
+        const r = rgba[idx] ?? 0;
+        const g = rgba[idx + 1] ?? 0;
+        const b = rgba[idx + 2] ?? 0;
+        bytes[p++] = r;
+        s1 = (s1 + r) % 65521;
+        s2 = (s2 + s1) % 65521;
+        bytes[p++] = g;
+        s1 = (s1 + g) % 65521;
+        s2 = (s2 + s1) % 65521;
+        bytes[p++] = b;
+        s1 = (s1 + b) % 65521;
+        s2 = (s2 + s1) % 65521;
+      }
     }
   }
   write32(p, ((s2 << 16) | s1) >>> 0);
@@ -186,8 +264,7 @@ function rgbaToPngDataURL(w: number, h: number, rgba: Uint8Array): string {
   const crc = (start: number, len: number): number => {
     let c = 0xffffffff;
     for (let i = start; i < start + len; i++) {
-      c ^= bytes[i] ?? 0;
-      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+      c = (CRC32_TABLE[(c ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
     }
     return (c ^ 0xffffffff) >>> 0;
   };
@@ -209,8 +286,9 @@ export function thumbHashToDataURL(thumbhashB64: string): string {
   const hit = dataUrlCache.get(thumbhashB64);
   if (hit !== undefined) return hit;
   const bytes = base64ToBytes(thumbhashB64);
+  const hasAlpha = ((bytes[2] ?? 0) & 0x80) !== 0;
   const { w, h, rgba } = thumbHashToRGBA(bytes);
-  const uri = rgbaToPngDataURL(w, h, rgba);
+  const uri = rgbaToPngDataURL(w, h, rgba, hasAlpha);
   if (dataUrlCache.size > 512) dataUrlCache.clear();
   dataUrlCache.set(thumbhashB64, uri);
   return uri;

@@ -80,20 +80,39 @@ function applyRestoredIds(baseTrace, mode, restoredIds) {
   return t;
 }
 
+function parseExtraFlagsToOptions(extraFlags) {
+  const parsed = {};
+  for (const flag of extraFlags) {
+    if (flag === '--prune-indirect-by-sig') parsed.pruneIndirectBySig = true;
+    else if (flag === '--closed-tables') parsed.closedTables = true;
+    else if (flag === '--trim-data-zeros') parsed.trimDataZeros = true;
+    else if (flag === '--gc-relocs' || flag === '--gc-data-relocs') parsed.gcDataRelocs = true;
+    else if (flag === '--icf' || flag === '--icf=safe') parsed.icf = 'safe';
+    else if (flag === '--icf=all') parsed.icf = 'all';
+    else if (flag === '--devirt') parsed.devirt = true;
+    else if (flag === '--devirt-unchecked') parsed.devirtUnchecked = true;
+    else if (flag === '--trap-stub') parsed.trapStub = true;
+    else if (flag === '--strip-custom') parsed.stripCustom = true;
+    else if (flag === '--keep-imports') parsed.keepImports = true;
+    else if (flag === '--strict-exports') parsed.strictExports = true;
+    else if (flag === '--gc-data-profile') parsed.gcDataProfile = true;
+    else if (flag === '--prune-cold-blocks') parsed.pruneColdBlocks = true;
+    else if (flag === '--opt') parsed.opt = true;
+    else if (flag === '--superopt') parsed.superopt = true;
+    else if (flag === '--inline-imports') parsed.inlineImports = true;
+    else if (flag === '--cf-trampolines' || flag.startsWith('--cf-trampolines=')) parsed.cfTrampolines = true;
+    else if (flag === '--reorder-funcs') parsed.reorderFuncs = true;
+    else if (flag.startsWith('--exports=')) {
+      parsed.exportsList = flag.slice(10).split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  return parsed;
+}
+
 /**
  * Run automatic O(log N) binary bisection over pruned cold items.
  *
- * @param {{
- *   wasm: string,
- *   profile: string,
- *   test: string,
- *   mode?: 'funcs' | 'blocks' | 'data',
- *   out?: string,
- *   bin?: string,
- *   extraFlags?: string[],
- *   timeoutMs?: number,
- *   verbose?: boolean,
- * }} opts
+ * @param {import('./bisect.d.mts').BisectOptions} opts
  */
 export function runBisect(opts) {
   const t0 = performance.now();
@@ -107,7 +126,30 @@ export function runBisect(opts) {
   const testPath = resolve(opts.test);
   const timeoutMs = opts.timeoutMs ?? 15000;
   const extraFlags = opts.extraFlags || [];
-  const nativeBin = findNativeBin(opts.bin);
+  const parsedExtra = parseExtraFlagsToOptions(extraFlags);
+  const nativeBin = opts.bin === null ? null : findNativeBin(opts.bin);
+
+  const shakeOpts = {
+    exportsList: opts.exportsList ?? parsedExtra.exportsList ?? [],
+    pruneIndirectBySig: opts.pruneIndirectBySig ?? parsedExtra.pruneIndirectBySig ?? true,
+    closedTables: opts.closedTables ?? parsedExtra.closedTables ?? false,
+    trimDataZeros: opts.trimDataZeros ?? parsedExtra.trimDataZeros ?? true,
+    gcDataRelocs: opts.gcDataRelocs ?? parsedExtra.gcDataRelocs ?? false,
+    icf: opts.icf ?? parsedExtra.icf ?? false,
+    devirt: opts.devirt ?? parsedExtra.devirt ?? false,
+    devirtUnchecked: opts.devirtUnchecked ?? parsedExtra.devirtUnchecked ?? false,
+    trapStub: opts.trapStub ?? parsedExtra.trapStub ?? false,
+    stripCustom: opts.stripCustom ?? parsedExtra.stripCustom ?? false,
+    keepImports: opts.keepImports ?? parsedExtra.keepImports ?? false,
+    strictExports: opts.strictExports ?? parsedExtra.strictExports ?? false,
+    gcDataProfile: opts.gcDataProfile ?? parsedExtra.gcDataProfile,
+    pruneColdBlocks: opts.pruneColdBlocks ?? parsedExtra.pruneColdBlocks,
+    opt: opts.opt ?? parsedExtra.opt ?? false,
+    superopt: opts.superopt ?? parsedExtra.superopt ?? false,
+    inlineImports: opts.inlineImports ?? parsedExtra.inlineImports ?? false,
+    cfTrampolines: opts.cfTrampolines ?? parsedExtra.cfTrampolines ?? false,
+    reorderFuncs: opts.reorderFuncs ?? parsedExtra.reorderFuncs ?? false,
+  };
 
   const wasmBytes = readFileSync(wasmPath);
   const baseTrace = JSON.parse(readFileSync(profilePath, 'utf8'));
@@ -123,8 +165,8 @@ export function runBisect(opts) {
     const outWasm = join(tmpDir, 'trial.wasm');
     writeFileSync(traceFile, JSON.stringify(trialTrace), 'utf8');
 
-    const useDataGc = mode === 'data' || Boolean(trialTrace.data_trace);
-    const useBlockPrune = mode === 'blocks' || Boolean(trialTrace.block_trace);
+    const useDataGc = shakeOpts.gcDataProfile ?? (mode === 'data' || Boolean(trialTrace.data_trace));
+    const useBlockPrune = shakeOpts.pruneColdBlocks ?? (mode === 'blocks' || Boolean(trialTrace.block_trace));
 
     if (nativeBin) {
       const args = [
@@ -134,24 +176,47 @@ export function runBisect(opts) {
         outWasm,
         `--profile=${traceFile}`,
         '--on-cold=trap',
-        '--prune-indirect-by-sig',
-        '--trim-data-zeros',
         '--quiet',
-        ...extraFlags,
       ];
-      if (useDataGc && !extraFlags.includes('--gc-data-profile')) args.push('--gc-data-profile');
-      if (useBlockPrune && !extraFlags.includes('--prune-cold-blocks')) args.push('--prune-cold-blocks');
+      const pushUnique = (flag) => {
+        if (!args.includes(flag)) args.push(flag);
+      };
+      if (shakeOpts.exportsList && shakeOpts.exportsList.length > 0) {
+        pushUnique(`--exports=${[...new Set(shakeOpts.exportsList)].sort().join(',')}`);
+      }
+      if (shakeOpts.pruneIndirectBySig) pushUnique('--prune-indirect-by-sig');
+      if (shakeOpts.closedTables) pushUnique('--closed-tables');
+      if (shakeOpts.trimDataZeros) pushUnique('--trim-data-zeros');
+      if (shakeOpts.gcDataRelocs) pushUnique('--gc-data-relocs');
+      if (shakeOpts.icf === 'all') pushUnique('--icf=all');
+      else if (shakeOpts.icf === true || shakeOpts.icf === 'safe') pushUnique('--icf=safe');
+      if (shakeOpts.devirt) pushUnique('--devirt');
+      if (shakeOpts.devirtUnchecked) pushUnique('--devirt-unchecked');
+      if (shakeOpts.trapStub) pushUnique('--trap-stub');
+      if (shakeOpts.stripCustom) pushUnique('--strip-custom');
+      if (shakeOpts.keepImports) pushUnique('--keep-imports');
+      if (shakeOpts.strictExports) pushUnique('--strict-exports');
+      if (useDataGc) pushUnique('--gc-data-profile');
+      if (useBlockPrune) pushUnique('--prune-cold-blocks');
+      if (shakeOpts.opt) pushUnique('--opt');
+      if (shakeOpts.superopt) pushUnique('--superopt');
+      if (shakeOpts.inlineImports) pushUnique('--inline-imports');
+      if (shakeOpts.cfTrampolines) {
+        pushUnique(typeof shakeOpts.cfTrampolines === 'string' ? `--cf-trampolines=${shakeOpts.cfTrampolines}` : '--cf-trampolines');
+      }
+      if (shakeOpts.reorderFuncs) pushUnique('--reorder-funcs');
+      for (const f of extraFlags) pushUnique(f);
       const sp = spawnSync(nativeBin, args, { encoding: 'utf8', timeout: timeoutMs });
       if (sp.status !== 0) {
         throw new Error(`wasmshake shake failed during bisect step ${steps}: ${sp.stderr || sp.stdout}`);
       }
     } else {
       const res = shakeWasmInProcess(wasmBytes, {
+        ...shakeOpts,
         profile: trialTrace,
-        pruneIndirectBySig: true,
-        trimDataZeros: true,
         gcDataProfile: useDataGc,
         pruneColdBlocks: useBlockPrune,
+        cfTrampolines: Boolean(shakeOpts.cfTrampolines),
       });
       writeFileSync(outWasm, res.bytes);
     }

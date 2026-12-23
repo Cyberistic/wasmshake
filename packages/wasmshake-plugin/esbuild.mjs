@@ -35,6 +35,15 @@ export function wasmshakeEsbuildPlugin(options) {
     trapStub = false,
     stripCustom = true,
     keepImports = false,
+    strictExports = false,
+    profile = undefined,
+    gcDataProfile = false,
+    pruneColdBlocks = false,
+    opt = false,
+    superopt = false,
+    inlineImports = false,
+    cfTrampolines = false,
+    reorderFuncs = false,
     stripDeadImportStubs = false,
     emitDts = false,
     onReport = null,
@@ -101,6 +110,15 @@ export function wasmshakeEsbuildPlugin(options) {
           trapStub,
           stripCustom,
           keepImports,
+          strictExports,
+          profile,
+          gcDataProfile,
+          pruneColdBlocks,
+          opt,
+          superopt,
+          inlineImports,
+          cfTrampolines,
+          reorderFuncs,
         });
 
         let strippedStubs = 0;
@@ -109,7 +127,11 @@ export function wasmshakeEsbuildPlugin(options) {
             const s = stripDeadWasmImportStubs(out.code, shakeRes.prunedImports);
             if (s.strippedCount > 0) {
               strippedStubs += s.strippedCount;
-              if (!out.inMemory) writeFileSync(out.path, s.code, 'utf8');
+              if (out.inMemory) {
+                out.inMemory.contents = Buffer.from(s.code, 'utf8');
+              } else {
+                writeFileSync(out.path, s.code, 'utf8');
+              }
             }
           }
         }

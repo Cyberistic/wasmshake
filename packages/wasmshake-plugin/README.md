@@ -1,4 +1,4 @@
-# `wasmshake-plugin`
+# `wasmshake`
 
 Post-AST-tree-shaking WebAssembly tree-shaker plugin for **Vite**, **Rollup**, **Rolldown**, and **esbuild** — **with a bundled self-hosted `wasmshake.wasm` engine (zero native binary installation required!)**.
 
@@ -7,10 +7,10 @@ Runs **after** your JS/TS bundler has eliminated dead JavaScript/TypeScript code
 ## Install
 
 ```bash
-npm install -D wasmshake-plugin
+npm install -D wasmshake
 ```
 
-Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (byte-for-byte identical output to the native Odin CLI — including v0.7 `defragInProcess`, `toJsInProcess`, `bridgeInProcess`, `gpuLiftInProcess`, and `traceMemHwm`, plus v0.6 `generateDtsInProcess`, `emitDts`, `wasmshake-plugin/client`, `instantiateMultiSplitWasm`, and v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
+Works **out of the box** on macOS, Linux, Windows, WebContainers, and CI with **zero native binary setup** via the bundled self-hosted `wasmshake.wasm` (byte-for-byte identical output to the native Odin CLI — including v0.7 `defragInProcess`, `toJsInProcess`, `bridgeInProcess`, `gpuLiftInProcess`, and `traceMemHwm`, plus v0.6 `generateDtsInProcess`, `emitDts`, `wasmshake/client`, `instantiateMultiSplitWasm`, and v0.5 `exposeGlobalsInProcess`, `preinitWasmInProcess`, `--opt`, `--reorder-funcs`, `--gc-data-profile`, `--prune-cold-blocks`, and `--on-cold=split`!).
 
 If the native `wasmshake` binary is also installed on your `PATH` (or passed via `binPath`), `engine: 'auto'` (the default) uses it automatically as a native fast-path; set `engine: 'wasm'` (or `binPath: null`) to force pure in-process Wasm execution.
 
@@ -21,7 +21,7 @@ If the native `wasmshake` binary is also installed on your `PATH` (or passed via
 ```ts
 // vite.config.ts
 import { defineConfig } from 'vite';
-import { wasmshakeVitePlugin } from 'wasmshake-plugin/vite';
+import { wasmshakeVitePlugin } from 'wasmshake/vite';
 
 export default defineConfig({
   plugins: [
@@ -39,16 +39,16 @@ export default defineConfig({
 });
 ```
 
-### v0.10.0 Highlights: Default Cloudflare Workers Zero-`WebAssembly.Module()` Trampolines (`wasmshake-plugin/cf-workers`) & Production 5-Codec Edge Image Worker
+### v0.10.0 Highlights: Default Cloudflare Workers Zero-`WebAssembly.Module()` Trampolines (`wasmshake/cf-workers`) & Production 5-Codec Edge Image Worker
 
-- **Eliminates the `dot-do/pglite` Cloudflare Workers Blocker With Zero Source Forks (`wasmshake-plugin/cf-workers`)**:
+- **Eliminates the `dot-do/pglite` Cloudflare Workers Blocker With Zero Source Forks (`wasmshake/cf-workers`)**:
   - `wasmshake edge` now injects a compact pre-compiled callback trampoline pool (`--cf-trampolines`, opt-out with `--no-cf-trampolines`) **by default** whenever a module has an indirect `funcref` table (`table 0`) — growing `table.min` at the end with **0 slot shifts** (`+454 B` raw / `+227 B` gz for 22 slots across `v`, `vi`, `vii`, `viii`, `ii`, `iii`, `iiii`).
   - `createCfTrampolineRuntime(manifest)` provides `{ imports: { __ws_cb }, addFunction(fn, sig), removeFunction(slot), activeSlots() }` with **ZERO `WebAssembly.Module()` / `WebAssembly.compile()` / `eval` / `new Function` calls!**
   - `patchEmscriptenForWorkers(jsSource)` automatically rewrites unmodified Emscripten JS glue (`addFunction`, `removeFunction`, `convertJsFunctionToWasm`, `WebAssembly.instantiate(bytes, imports)`) to delegate to `Module.__wsAddFunction` / `Module.__wsRemoveFunction` and static `Module.wasmModule`.
   ```js
   import wasmModule from './shaken.wasm';
   import manifest from './edge-manifest.json';
-  import { createCfTrampolineRuntime } from 'wasmshake-plugin/cf-workers';
+  import { createCfTrampolineRuntime } from 'wasmshake/cf-workers';
 
   const rt = createCfTrampolineRuntime(manifest);
   const inst = await WebAssembly.instantiate(wasmModule, rt.imports);
@@ -61,7 +61,7 @@ export default defineConfig({
 
 ### v0.9.0 Highlights: `npx wasmshake bisect`, `--superopt`, `--inline-imports`, `edge`, `component`, & `attest`
 
-- **Automatic `O(log N)` Binary Bisector (`npx wasmshake bisect`, `wasmshake-plugin/bisect`)**:
+- **Automatic `O(log N)` Binary Bisector (`npx wasmshake bisect`, `wasmshake/bisect`)**:
   ```bash
   npx wasmshake bisect --wasm=./app.wasm --profile=./trace.json --test=./check.mjs --mode=funcs --out=./patched.json
   ```
@@ -75,7 +75,7 @@ export default defineConfig({
   ```bash
   npx wasmshake auto --wasm=./app.wasm --run=./train.mjs --check=./unseen.mjs --out=./dist/shaken --split --markdown
   ```
-  Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake-plugin/auto`).
+  Automatically instruments your `.wasm` (`--trace-data --trace-blocks --trace-mem-hwm`), captures the live execution trace via a zero-boilerplate `WebAssembly` preload hook (your `workload.mjs` only reads `process.env.WASMSHAKE_WASM_PATH`!), shakes + emits strict `shaken.d.ts` + optional `--split`, re-runs `workload.mjs` on BOTH original and shaken binaries to **prove 100% live differential parity**, and prints a PR-ready Markdown report (`runAuto` is also exported from `wasmshake/auto`).
 - **Unified `wasmshake` Bin**: Also exposes `npx wasmshake inspect`, `bloat`, `dts`, `shake`, and `tier` (transparently using native `wasmshake` when installed or falling back to bundled `wasmshake.wasm` in-process).
 
 ### v0.7.0 Highlights: RAM Defragmentation, Pure-JS Compiler, Zero-Copy Bridges, & WebGPU WGSL Lifting
@@ -88,14 +88,14 @@ export default defineConfig({
 ### v0.6.0 Highlights: Strict `.d.ts` Emission, `*.wasm?shake`, & Multi-Chunk Lazy Splitting
 
 - **Strict `.d.ts` Generation (`generateDtsInProcess` / `emitDts: true | string`)**: Generates `strict: true` + `noUncheckedIndexedAccess: true` + `exactOptionalPropertyTypes: true` TypeScript declarations directly from shaken/split `.wasm` binaries (calling any pruned export becomes a compile-time TypeScript error!).
-- **Ambient `?shake` Module Typing (`wasmshake-plugin/client`)**: Add `/// <reference types="wasmshake-plugin/client" />` for `*.wasm?shake` imports.
+- **Ambient `?shake` Module Typing (`wasmshake/client`)**: Add `/// <reference types="wasmshake/client" />` for `*.wasm?shake` imports.
 - **Multi-Chunk Synchronous Lazy Splitting (`instantiateMultiSplitWasm` / `instantiateMultiSplitWasmSync`)**: Co-executes `primary.wasm` + `K` feature-clustered lazy chunks (`chunk_*.wasm` + `manifest.json`) with synchronous on-demand chunk loading and async `prefetchChunk(chunkName)` pre-compilation (`@imagemagick/magick-wasm`: `14.92 MiB → 706.1 KiB` primary + `39.0 KiB` `chunk_blur` + `4.0 KiB` `chunk_rotate`!).
 
 ### Rollup / Rolldown
 
 ```js
 // rollup.config.mjs (or rolldown.config.mjs)
-import { wasmshakeVitePlugin } from 'wasmshake-plugin/vite';
+import { wasmshakeVitePlugin } from 'wasmshake/vite';
 
 export default {
   input: 'src/index.js',
@@ -118,7 +118,7 @@ export default {
 ```js
 // build.mjs
 import * as esbuild from 'esbuild';
-import { wasmshakeEsbuildPlugin } from 'wasmshake-plugin/esbuild';
+import { wasmshakeEsbuildPlugin } from 'wasmshake/esbuild';
 
 await esbuild.build({
   entryPoints: ['src/index.ts'],
@@ -144,7 +144,7 @@ await esbuild.build({
 
 ```js
 import { readFileSync } from 'node:fs';
-import { shakeWasmInProcess } from 'wasmshake-plugin';
+import { shakeWasmInProcess } from 'wasmshake';
 
 const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
   exportsList: ['memory', 'decode', '__wbindgen_malloc', '__wbindgen_free'],
@@ -155,18 +155,18 @@ const { bytes, report } = shakeWasmInProcess(readFileSync('./module.wasm'), {
 });
 ```
 
-## v0.5.0 Highlights: Wizer-Style Pre-Initialization (`wasmshake-plugin/preinit`), `--opt`, `--reorder-funcs` & 32B/64B `.data` Tracing
+## v0.5.0 Highlights: Wizer-Style Pre-Initialization (`wasmshake/preinit`), `--opt`, `--reorder-funcs` & 32B/64B `.data` Tracing
 
 Eliminate one-shot C++/Rust startup constructors (`__wasm_call_ctors`, `OrtInit`, frozen `OrtCreateSession` / ONNX protobuf parsing!) at build time — purely `.wasm → .wasm` with zero source code:
 
 ```ts
 import { readFileSync } from 'node:fs';
-import { preinitWasm } from 'wasmshake-plugin/preinit';
+import { preinitWasm } from 'wasmshake/preinit';
 import {
   instrumentWasmInProcess,
   extractTraceFromInstance,
   shakeWasmInProcess,
-} from 'wasmshake-plugin';
+} from 'wasmshake';
 
 // 1. Pre-initialize startup state & snapshot post-init globals + sparse linear memory
 const { bytes: preinitBytes } = await preinitWasm(
@@ -228,7 +228,7 @@ import {
   instrumentWasmInProcess,
   extractTraceFromInstance,
   shakeWasmInProcess,
-} from 'wasmshake-plugin';
+} from 'wasmshake';
 
 // 1. Instrument with function + .data + block tracing
 const { bytes: instBytes } = instrumentWasmInProcess(readFileSync('./magick.wasm'), {
@@ -255,7 +255,7 @@ const { bytes: tinyWasm } = shakeWasmInProcess(readFileSync('./magick.wasm'), {
 
 - **In-Process Binary Instrumentation (`instrumentWasmInProcess`)** & **Trace Extraction (`extractTraceFromInstance`)**: Instruments any `.wasm` binary with packed `i64` bitmask globals (zero linear-memory collision, works on `onnxruntime-web`, `tfjs-backend-wasm`, `magick-wasm`, `@swc/wasm-web`).
 - **Profile-Guided Shaking (`shakeWasmInProcess(bytes, { profile })`)**: Shrinks `onnxruntime-web` (`14.16 MiB → 4.64 MiB`, **-67.23%** / Brotli-11 **-68.88%**), `@tensorflow/tfjs-backend-wasm` (**-83.04%**), `@imagemagick/magick-wasm` (`14.92 MiB → 3.05 MiB`, **-79.58%**), and `@swc/wasm-web` (`17.73 MiB → 2.97 MiB`, **-83.26%**) with **100% exact output parity**.
-- **True Synchronous Lazy Module Splitting (`splitWasmInProcess` + `wasmshake-plugin/split`)**:
+- **True Synchronous Lazy Module Splitting (`splitWasmInProcess` + `wasmshake/split`)**:
 
 ```ts
 import { readFileSync } from 'node:fs';
@@ -264,7 +264,7 @@ import {
   extractTraceFromInstance,
   splitWasmInProcess,
   instantiateSplitWasm,
-} from 'wasmshake-plugin';
+} from 'wasmshake';
 
 // 1. Offline: instrument, run representative workload, capture trace
 const { bytes: instBytes } = instrumentWasmInProcess(readFileSync('./ort-wasm.wasm'));

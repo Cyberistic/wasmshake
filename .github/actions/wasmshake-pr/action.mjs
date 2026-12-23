@@ -38,6 +38,16 @@ function fmtDelta(baseVal, headVal) {
   return `${sign}${fmtSize(diff)} (${pctSign}${pct}%)`;
 }
 
+export function escapeMarkdownCell(s) {
+  return String(s)
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/`/g, '&#96;')
+    .replace(/\|/g, '\\|')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function parseInspectOutput(text) {
   const funcsM = text.match(/Functions:\s+(\d+)\s+defined\s+\((\d+)\s+code bytes\)/);
   const dataM = text.match(/Data:\s+(\d+)\s+segments\s+\([^)]*payload=(\d+)\s+B/);
@@ -136,7 +146,7 @@ export function compareWasmFiles({ basePath, headPath, binPath = defaultBinPath(
   const md = [
     `## ${statusEmoji} WasmShake PR Size & Bloat Diff`,
     '',
-    `Comparing \`${baseInfo.name}\` (base) → \`${headInfo.name}\` (PR):`,
+    `Comparing \`${escapeMarkdownCell(baseInfo.name)}\` (base) → \`${escapeMarkdownCell(headInfo.name)}\` (PR):`,
     '',
     '| Metric | Base | PR | Delta |',
     '| :--- | ---: | ---: | ---: |',
@@ -152,14 +162,14 @@ export function compareWasmFiles({ basePath, headPath, binPath = defaultBinPath(
     md.push('| # | Retained | Share | Shallow | Item | Retainer Chain |');
     md.push('| ---: | ---: | ---: | ---: | :--- | :--- |');
     for (const r of retainers) {
-      md.push(`| ${r.rank} | ${fmtSize(r.retainedBytes)} (${r.retainedBytes} B) | ${r.sharePct.toFixed(2)}% | ${r.shallowBytes} B | \`${r.item}\` | \`${r.chain}\` |`);
+      md.push(`| ${r.rank} | ${fmtSize(r.retainedBytes)} (${r.retainedBytes} B) | ${r.sharePct.toFixed(2)}% | ${r.shallowBytes} B | \`${escapeMarkdownCell(r.item)}\` | \`${escapeMarkdownCell(r.chain)}\` |`);
     }
   }
 
   if (recommendations.length > 0) {
     md.push('', '### Actionable Optimization Suggestions', '');
     for (const rec of recommendations) {
-      md.push(`- \`${rec.flag}\` — ${rec.detail}`);
+      md.push(`- \`${escapeMarkdownCell(rec.flag)}\` — ${escapeMarkdownCell(rec.detail)}`);
     }
   } else {
     md.push('', '### Actionable Optimization Suggestions', '', '- Binary is already well-shaken for the selected exports & flags.');

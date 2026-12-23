@@ -356,11 +356,12 @@ export function runAuto(options) {
         stripCustom: true,
       });
     };
-    const compressed = (b) => [gzipSync(b, { level: 9 }).length, brotliCompressSync(b, { params: { [zconst.BROTLI_PARAM_QUALITY]: 11 } }).length];
+    const compressed = (b) => [gzipSync(b, { level: 9 }).length, brotliSize(b)];
     const plain = shakeOnce(false), reordered = shakeOnce(true);
     const [pg, pb] = compressed(plain.bytes), [rg, rb] = compressed(reordered.bytes);
     const reorderKept = rg <= pg && rb <= pb;
     const chosen = reorderKept ? reordered : plain;
+    const chosenBrotli = reorderKept ? rb : pb;
     writeFileSync(shakenPath, chosen.bytes);
     const shakeReport = chosen.report;
     const reorder = { kept: reorderKept, gzip: [pg, rg], brotli: [pb, rb] };
@@ -481,7 +482,7 @@ export function runAuto(options) {
       origBytes: origBytes.length,
       shakenBytes: shakenBytes.length,
       origBrotli: brotliSize(origBytes),
-      shakenBrotli: brotliSize(shakenBytes),
+      shakenBrotli: chosenBrotli,
       origFuncs: shakeReport.origFuncs ?? trace.definedFuncs ?? 0,
       keptFuncs: shakeReport.keptFuncs ?? 0,
       hotFuncs: (trace.executed_funcs || []).length,

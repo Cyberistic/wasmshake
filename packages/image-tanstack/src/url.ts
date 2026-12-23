@@ -5,6 +5,8 @@ export type ImageFit = "cover" | "contain" | "scale-down";
 export type ImageFormat = "auto" | "avif" | "webp" | "png" | "jpeg";
 
 export const DEFAULT_CDN_URL = "https://wasmshake-img.sudokw.com";
+export const DEFAULT_META_WIDTH = 120;
+export const DEFAULT_META_QUALITY = 70;
 export const DEFAULT_BREAKPOINTS: readonly number[] = [320, 480, 640, 750, 828, 960, 1080, 1280, 1600, 1920];
 
 export interface EdgeImageUrlOptions {
@@ -41,7 +43,7 @@ export interface ResolvedImageAttrs {
   readonly width?: number | undefined;
   readonly height?: number | undefined;
   readonly loading: "eager" | "lazy";
-  readonly decoding: "sync" | "async";
+  readonly decoding: "sync" | "async" | "auto";
   readonly fetchPriority?: "high" | "auto" | undefined;
   readonly style: CSSProperties;
 }
@@ -65,8 +67,8 @@ export function buildEdgeMetaUrl(
 ): string {
   return buildEdgeImageUrl(remoteSrc, {
     ...opts,
-    width: opts.width ?? 160,
-    quality: opts.quality ?? 75,
+    width: opts.width ?? DEFAULT_META_WIDTH,
+    quality: opts.quality ?? DEFAULT_META_QUALITY,
     meta: true,
   });
 }
@@ -114,7 +116,6 @@ export function resolveResponsiveImage(input: ResponsiveImageInput): ResolvedIma
       fit,
       quality: input.quality,
       format: input.format,
-      thumbhash: true,
     });
     return `${url} ${bp}w`;
   });
@@ -128,7 +129,6 @@ export function resolveResponsiveImage(input: ResponsiveImageInput): ResolvedIma
     fit,
     quality: input.quality,
     format: input.format,
-    thumbhash: true,
   });
 
   const sizes =
@@ -170,7 +170,7 @@ export function resolveResponsiveImage(input: ResponsiveImageInput): ResolvedIma
     width: w,
     height: h,
     loading: input.priority ? "eager" : "lazy",
-    decoding: input.priority ? "sync" : "async",
+    decoding: input.priority ? "auto" : "async",
     fetchPriority: input.priority ? "high" : "auto",
     style,
   };
