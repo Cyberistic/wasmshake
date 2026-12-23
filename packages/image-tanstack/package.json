@@ -1,6 +1,6 @@
 {
   "name": "@wasmshake/image-transform-tanstack",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Zero-CLS responsive <Image> component with built-in ThumbHash blur-up, opacity blending, and TanStack Query SSR prefetching for Cloudflare Edge Image Transform",
   "license": "MIT",
   "publishConfig": {

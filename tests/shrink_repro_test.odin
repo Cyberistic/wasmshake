@@ -128,7 +128,7 @@ build_multi_func_data_module :: proc(
 @(test)
 test_version_constant :: proc(t: ^testing.T) {
 	testing.expect(t, len(wasm.WASMSHAKE_VERSION) > 0, "WASMSHAKE_VERSION must be non-empty")
-	testing.expect_value(t, wasm.WASMSHAKE_VERSION, "0.10.3")
+	testing.expect_value(t, wasm.WASMSHAKE_VERSION, "0.10.4")
 }
 
 @(test)

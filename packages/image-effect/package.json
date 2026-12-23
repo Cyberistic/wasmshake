@@ -1,6 +1,6 @@
 {
   "name": "@wasmshake/image-transform-effect",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Effect v4 & effect/ui (Html.component) Elm-Architecture responsive Image service, Schema, Layer, ThumbHash blur-up, and optional React adapter for Cloudflare Edge Image Transform",
   "license": "MIT",
   "publishConfig": {
