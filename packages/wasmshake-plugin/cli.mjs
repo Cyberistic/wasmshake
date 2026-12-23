@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // `npx wasmshake` — Unified CLI for `wasmshake-plugin` (v0.10.3)
 // Supports:
-//   wasmshake auto    --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
+//   wasmshake auto    --wasm=<in.wasm> --run=<train.mjs> [--run=<more.mjs> ...] --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
 //   wasmshake bisect  --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
 //   wasmshake edge    <in.wasm> -o <out_dir> [--profile=<trace.json>] [--budget-kb=1024] [...]
 //   wasmshake component <in.wasm> -o <out.wasm> [--exports=a,b] [...]
@@ -37,7 +37,7 @@ function printHelp() {
   console.log(`wasmshake (v0.10.3) — Autonomous WebAssembly Tree-Shaker CLI
 
 Usage:
-  wasmshake auto          --wasm=<in.wasm> --run=<train.mjs> --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
+  wasmshake auto          --wasm=<in.wasm> --run=<train.mjs> [--run=<more.mjs> ...] --out=<out_dir> [--check=<unseen.mjs> ...] [--host-table-calls] [--split] [--preinit] [--markdown] [--json]
   wasmshake bisect        --wasm=<in.wasm> --profile=<trace.json> --test=<check.mjs> [--mode=funcs|blocks|data] [--out=<patched.json>] [--json]
   wasmshake edge          <in.wasm> -o <out_dir> [--profile=<trace.json>] [--preinit-snap=<snap.bin>] [--exports=a,b] [--worker-name=<name>] [--budget-kb=1024] [--cf-trampolines[=spec]] [--no-cf-trampolines]
   wasmshake component     <in.wasm> -o <out.wasm> [--exports=a,b] [--opt] [--superopt] [--icf=safe] [--trim-data-zeros] [--reorder-funcs]
@@ -91,8 +91,8 @@ function parseAutoArgs(args) {
     };
     if (a.startsWith('--wasm=')) opts.wasm = a.slice(7);
     else if (a === '--wasm') opts.wasm = next();
-    else if (a.startsWith('--run=')) opts.run = a.slice(6);
-    else if (a === '--run') opts.run = next();
+    else if (a.startsWith('--run=')) opts.run = [...(opts.run || []), a.slice(6)];
+    else if (a === '--run') opts.run = [...(opts.run || []), next()];
     else if (a.startsWith('--out=')) opts.out = a.slice(6);
     else if (a === '--out' || a === '-o') opts.out = next();
     else if (a.startsWith('--check=')) opts.check.push(a.slice(8));

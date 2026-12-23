@@ -210,6 +210,27 @@ function runWorkload(workloadPath, wasmPath, extraEnv = {}, preloadHook = null, 
   };
 }
 
+// Union of several traces of the same instrumented binary: numeric arrays (executed functions,
+// touched data blocks, executed branch sites) merge as sets, `max*` numbers take the maximum, and
+// everything else must agree (it describes the binary, not the run).
+export function mergeTraces(traces) {
+  const merge = (a, b, key = '') => {
+    if (Array.isArray(a) && Array.isArray(b)) return [...new Set([...a, ...b])].sort((x, y) => x - y);
+    if (typeof a === 'number' && typeof b === 'number') {
+      if (/max/i.test(key)) return Math.max(a, b);
+      if (a !== b) throw new Error(`traces disagree on ${key} (${a} vs ${b}): were they captured from the same instrumented binary?`);
+      return a;
+    }
+    if (a && b && typeof a === 'object' && typeof b === 'object') {
+      const out = { ...a };
+      for (const k of Object.keys(b)) out[k] = k in a ? merge(a[k], b[k], k) : b[k];
+      return out;
+    }
+    return a ?? b;
+  };
+  return traces.reduce((acc, t) => merge(acc, t));
+}
+
 export function formatAutoMarkdown(report) {
   const lines = [
     '### WasmShake Auto Report',
@@ -249,7 +270,10 @@ export function formatAutoMarkdown(report) {
 export function runAuto(options) {
   const t0 = performance.now();
   const wasmPath = resolve(options.wasm);
-  const runPath = resolve(options.run);
+  // Several training workloads: each runs on the instrumented binary in its own process and the
+  // traces merge (union of executed functions, data blocks and branch sites).
+  const runPaths = [].concat(options.run || []).map((p) => resolve(p));
+  const runPath = runPaths[0];
   const outDir = resolve(options.out);
   const split = Boolean(options.split);
   const preinit = Boolean(options.preinit);
@@ -260,7 +284,7 @@ export function runAuto(options) {
   const engine = binPath ? 'native' : 'wasm';
 
   if (!existsSync(wasmPath)) throw new Error(`Input wasm not found: ${wasmPath}`);
-  if (!existsSync(runPath)) throw new Error(`Workload script not found: ${runPath}`);
+  for (const p of runPaths) if (!existsSync(p)) throw new Error(`Workload script not found: ${p}`);
   mkdirSync(outDir, { recursive: true });
 
   const origBytes = readFileSync(wasmPath);
@@ -289,18 +313,23 @@ export function runAuto(options) {
       writeFileSync(instPath, ins.bytes);
     }
 
-    // Step 2: Run `<workload.mjs>` on instrumented binary to capture real live trace automatically.
-    rmSync(tracePath, { force: true });
-    const traceRun = runWorkload(runPath, instPath, { WASMSHAKE_TRACE_OUT: tracePath }, hookPath);
-    if (traceRun.status !== 0) {
-      throw new Error(`Instrumented workload failed (exit ${traceRun.status}):\n${traceRun.stderr || traceRun.stdout}`);
+    // Step 2: Run each training workload on the instrumented binary and merge the traces.
+    const traces = [];
+    for (const [i, p] of runPaths.entries()) {
+      const one = join(tmpDir, `trace.${i}.json`);
+      const traceRun = runWorkload(p, instPath, { WASMSHAKE_TRACE_OUT: one }, hookPath);
+      if (traceRun.status !== 0) {
+        throw new Error(`Instrumented workload ${p} failed (exit ${traceRun.status}):\n${traceRun.stderr || traceRun.stdout}`);
+      }
+      if (!existsSync(one)) {
+        throw new Error(
+          `No WasmShake trace captured from ${p}. Ensure the workload loads process.env.WASMSHAKE_WASM_PATH via WebAssembly.Instance / WebAssembly.instantiate.`,
+        );
+      }
+      traces.push(JSON.parse(readFileSync(one, 'utf8')));
     }
-    if (!existsSync(tracePath)) {
-      throw new Error(
-        `No WasmShake trace captured from ${runPath}. Ensure the workload loads process.env.WASMSHAKE_WASM_PATH via WebAssembly.Instance / WebAssembly.instantiate.`,
-      );
-    }
-    const trace = JSON.parse(readFileSync(tracePath, 'utf8'));
+    const trace = mergeTraces(traces);
+    writeFileSync(tracePath, JSON.stringify(trace));
 
     // Step 3: Shake `<in.wasm>` with captured trace (+ optional memory HWM tightening + split + strict `.d.ts`).
     // Function reordering shrinks the raw file but can grow the gzipped one (it moves similar code
@@ -337,6 +366,11 @@ export function runAuto(options) {
     const reorder = { kept: reorderKept, gzip: [pg, rg], brotli: [pb, rb] };
 
     // Step 4: Live differential parity check (orig vs shaken), plus safe memory-HWM tightening check.
+    for (const p of runPaths.slice(1)) {
+      const a = runWorkload(p, wasmPath), b = runWorkload(p, shakenPath);
+      if (a.status !== 0) throw new Error(`Original workload ${p} failed (exit ${a.status}):\n${a.stderr || a.stdout}`);
+      if (b.status !== 0 || a.stdout !== b.stdout) throw new Error(`Training parity FAILED on ${p}: shaken exit=${b.status}\n  ${b.stderr.slice(0, 300)}`);
+    }
     const origRun = runWorkload(runPath, wasmPath);
     if (origRun.status !== 0) {
       throw new Error(`Original workload failed (exit ${origRun.status}):\n${origRun.stderr || origRun.stdout}`);
@@ -441,7 +475,7 @@ export function runAuto(options) {
       version: '0.8.0',
       engine,
       wasmInput: wasmPath,
-      workload: runPath,
+      workload: runPaths.join(','),
       outDir,
       preinitRequested: preinit,
       origBytes: origBytes.length,
