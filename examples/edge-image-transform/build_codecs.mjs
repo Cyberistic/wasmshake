@@ -6,10 +6,10 @@
 //        - `webp_enc.wasm`     (LibWebP encoder with quality control)
 //        - `libheif.wasm`      (Apple `.heic` / H.265 HEVC decoder incl. tiled 2048x1536 HEIC!)
 //        - `avif_enc.wasm`     (libaom AV1 / AVIF encoder)
-//   2. Shakes the codecs fail-stop only (`--profile --on-cold=trap --prune-indirect-by-sig
-//      --trim-data-zeros --reorder-funcs --strip-custom`) and refuses to ship any build that
-//      `wasmshake verify-shake` does not prove fail-stop. Profile-shaken codecs also get a
-//      statically shaken `*_full.wasm` that the worker switches to after a trap.
+//   2. Shakes the codecs fail-stop only and refuses to ship any build that `wasmshake verify-shake`
+//      does not prove fail-stop. Profile-shaken codecs are split (`--on-cold=split`): the code the
+//      training used plus a `*_cold.wasm` with the rest, loaded on first use; static codecs use
+//      `--static-only`.
 //   3. Emits workerd-native ESM glue in `vendor/` (ZERO Node built-ins, ZERO WebAssembly.compile, ZERO WebAssembly.Module)
 
 import { execFileSync } from 'node:child_process';
@@ -39,7 +39,32 @@ function shakeVerified(origPath, outPath, extra = []) {
     throw new Error(`refusing to ship ${path.basename(outPath)}: ${String(e.stdout || e.message).trim()}`);
   }
 }
-const fullPath = (p) => p.replace(/\.wasm$/, '_full.wasm');
+// Profile-shaken codecs are split (--on-cold=split): <codec>.wasm holds the code the training
+// used, <codec>_cold.wasm the rest, loaded synchronously on first use. The pair must pass
+// verify-shake --secondary (linked back together, proven fail-stop) or the build fails.
+const coldPath = (p) => p.replace(/\.wasm$/, '_cold.wasm');
+function splitVerified(origPath, outPath, extra = []) {
+  execFileSync(BIN, ['shake', origPath, '-o', outPath, ...extra, '--on-cold=split', `--split-out=${coldPath(outPath)}`,
+    '--trim-data-zeros', '--reorder-funcs', '--strip-custom', '--quiet']);
+  try {
+    execFileSync(BIN, ['verify-shake', origPath, outPath, `--secondary=${coldPath(outPath)}`, '--host-table-calls'], { stdio: 'pipe' });
+  } catch (e) {
+    throw new Error(`refusing to ship ${path.basename(outPath)} + ${path.basename(coldPath(outPath))}: ${String(e.stdout || e.message).trim()}`);
+  }
+}
+
+// Self-healing: heal/<codec>.trace.json holds functions that production traps showed are needed
+// (written by `npm run heal`). Merge them into the fresh training trace so they stay kept.
+const HEAL_DIR = path.join(__dirname, 'heal');
+function withHeal(name, tracePath) {
+  const healed = path.join(HEAL_DIR, `${name}.trace.json`);
+  if (!fs.existsSync(healed)) return tracePath;
+  const t = JSON.parse(fs.readFileSync(tracePath, 'utf8'));
+  const h = JSON.parse(fs.readFileSync(healed, 'utf8'));
+  t.executed_funcs = [...new Set([...(t.executed_funcs || []), ...(h.executed_funcs || [])])].sort((a, b) => a - b);
+  fs.writeFileSync(tracePath, JSON.stringify(t));
+  return tracePath;
+}
 const WASM_OUT = path.join(__dirname, 'wasm');
 const VENDOR_OUT = path.join(__dirname, 'vendor');
 const TMP = path.join(ROOT, 'out/edge-image-build');
@@ -399,8 +424,7 @@ const PHOTON_EXPORTS = [
   'photonimage_get_width', 'photonimage_get_height',
   'photonimage_get_raw_pixels', 'photonimage_get_bytes', 'photonimage_get_bytes_jpeg',
 ].join(',');
-shakeVerified(photonOrigPath, photonOutPath, [`--exports=${PHOTON_EXPORTS}`, `--profile=${photonTracePath}`, '--on-cold=trap', '--closed-tables']);
-shakeVerified(photonOrigPath, fullPath(photonOutPath), [`--exports=${PHOTON_EXPORTS}`, '--closed-tables', '--static-only']);
+splitVerified(photonOrigPath, photonOutPath, [`--exports=${PHOTON_EXPORTS}`, `--profile=${withHeal('photon', photonTracePath)}`, '--closed-tables']);
 
 // --- 2. Static-shake mozjpeg_dec.wasm (162.6 KiB -> 62.5 KiB gz, ZERO PGO traps on any internet JPEG!) ---
 // Untrusted internet JPEGs span 50+ modes (progressive SOF2, restart markers, 4:2:2/4:4:0/4:1:1,
@@ -470,8 +494,7 @@ execFileSync(BIN, ['instrument', webpEncOrigPath, '-o', webpInstPath, '--trace-d
   }
   fs.writeFileSync(webpTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }
-shakeVerified(webpEncOrigPath, webpOutPath, [`--profile=${webpTracePath}`, '--on-cold=trap']);
-shakeVerified(webpEncOrigPath, fullPath(webpOutPath), ['--static-only']);
+splitVerified(webpEncOrigPath, webpOutPath, [`--profile=${withHeal('webp_enc', webpTracePath)}`]);
 
 // --- 4. Static-shake libheif.wasm (Apple .heic / H.265 HEVC decoder) ---
 // Statically shaken, like MozJPEG: HEIC photos come from many encoders and sizes, and a profiled
@@ -523,8 +546,7 @@ execFileSync(BIN, ['instrument', avifOrigPath, '-o', avifInstPath, '--trace-data
   }
   fs.writeFileSync(avifTracePath, JSON.stringify(extractTraceFromInstance(capturedInst)));
 }
-shakeVerified(avifOrigPath, avifOutPath, [`--profile=${avifTracePath}`, '--on-cold=trap']);
-shakeVerified(avifOrigPath, fullPath(avifOutPath), ['--static-only']);
+splitVerified(avifOrigPath, avifOutPath, [`--profile=${withHeal('avif_enc', avifTracePath)}`]);
 
 // --- 6. Emit workerd-native ESM vendor glue (ZERO Node built-ins, ZERO WebAssembly.compile, ZERO WebAssembly.Module) ---
 fs.writeFileSync(path.join(VENDOR_OUT, 'webp_enc.mjs'), sanitizeWorkerdEsm(fs.readFileSync(webpEncJsOrig, 'utf8')), 'utf8');
@@ -548,9 +570,9 @@ for (const [name, origP, outP] of [
   ['webp_enc.wasm', webpEncOrigPath, webpOutPath],
   ['libheif.wasm', heifOrigPath, heifOutPath],
   ['avif_enc.wasm', avifOrigPath, avifOutPath],
-  ['photon_full.wasm', photonOrigPath, fullPath(photonOutPath)],
-  ['webp_enc_full.wasm', webpEncOrigPath, fullPath(webpOutPath)],
-  ['avif_enc_full.wasm', avifOrigPath, fullPath(avifOutPath)],
+  ['photon_cold.wasm', photonOrigPath, coldPath(photonOutPath)],
+  ['webp_enc_cold.wasm', webpEncOrigPath, coldPath(webpOutPath)],
+  ['avif_enc_cold.wasm', avifOrigPath, coldPath(avifOutPath)],
 ]) {
   const ob = fs.readFileSync(origP);
   const sb = fs.readFileSync(outP);
@@ -562,7 +584,7 @@ for (const [name, origP, outP] of [
   sumBr += br;
   report.push({ name, origBytes: ob.length, shakenBytes: sb.length, gzBytes: gz, brBytes: br });
 }
-console.log('Built, shaken & verify-shake-proven fail-stop edge codecs (+ static *_full fallbacks):');
+console.log('Built, shaken & verify-shake-proven fail-stop edge codecs (split pairs: <codec> + <codec>_cold):');
 for (const r of report) {
   console.log(`  ${r.name.padEnd(18)} ${(r.origBytes / 1024).toFixed(1).padStart(7)} -> ${(r.shakenBytes / 1024).toFixed(1).padStart(6)} KiB raw | ${(r.gzBytes / 1024).toFixed(1).padStart(6)} KiB gz | ${(r.brBytes / 1024).toFixed(1).padStart(6)} KiB br`);
 }

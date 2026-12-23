@@ -10,6 +10,9 @@ export const EdgeImageWorker = Cloudflare.Worker("EdgeImageWorker", {
   domain: "wasmshake-img.sudokw.com",
   workersDev: { enabled: false, previewsEnabled: false },
   compatibility: { date: "2026-01-01", flags: [] },
+  // Workers Logs keep the worker's `wasmshake.cold_trap` lines, which `npm run heal` turns into
+  // profile additions (the self-healing loop).
+  observability: { enabled: true },
   env: {
     ALLOWED_REMOTE_DOMAINS:
       "images.unsplash.com,upload.wikimedia.org,raw.githubusercontent.com,picsum.photos,fastly.picsum.photos,cdn.example.com,wasmshake-tanstack.sudokw.com,wasmshake-effect.sudokw.com,wasmshake.sudokw.com",

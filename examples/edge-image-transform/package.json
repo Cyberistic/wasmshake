@@ -7,7 +7,8 @@
     "build": "node verify_edge_worker.mjs && mkdir -p dist/wasm && cp ../../out/edge-worker-dist/worker.mjs dist/worker.mjs && cp wasm/*.wasm dist/wasm/",
     "dev": "alchemy dev alchemy.run.ts",
     "deploy": "npm run build && alchemy deploy alchemy.run.ts --stage prod --yes --adopt",
-    "verify": "node verify_edge_worker.mjs"
+    "verify": "node verify_edge_worker.mjs",
+    "heal": "node heal.mjs"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "^2.0.0-beta.88",

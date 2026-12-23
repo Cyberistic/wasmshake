@@ -12,10 +12,11 @@ import mozjpegDecWasm from './wasm/mozjpeg_dec.wasm';
 import webpEncWasm from './wasm/webp_enc.wasm';
 import libheifWasm from './wasm/libheif.wasm';
 import avifEncWasm from './wasm/avif_enc.wasm';
-// Statically shaken builds of the profile-shaken codecs (photon, WebP, AVIF): used after a trap.
-import photonFullWasm from './wasm/photon_full.wasm';
-import webpEncFullWasm from './wasm/webp_enc_full.wasm';
-import avifEncFullWasm from './wasm/avif_enc_full.wasm';
+// Cold halves of the split (profile-shaken) codecs: loaded synchronously on first use.
+import photonColdWasm from './wasm/photon_cold.wasm';
+import webpEncColdWasm from './wasm/webp_enc_cold.wasm';
+import avifEncColdWasm from './wasm/avif_enc_cold.wasm';
+import { instantiateSplitModulesSync } from '../../packages/wasmshake-plugin/split-runtime.mjs';
 import createMozJpegDec, { type MozJpegDecModule } from './vendor/mozjpeg_dec.mjs';
 import createWebpEnc, { type WebpEncModule, type WebpEncodeOptions } from './vendor/webp_enc.mjs';
 import createLibHeif, { type LibHeifModule } from './vendor/libheif.mjs';
@@ -95,29 +96,19 @@ let webpMemoryRef: WebAssembly.Memory | null = null;
 let heifMemoryRef: WebAssembly.Memory | null = null;
 let avifMemoryRef: WebAssembly.Memory | null = null;
 
-// The profile-shaken codecs are proven fail-stop (`wasmshake verify-shake`): on a path the
-// training images never reached they hit `unreachable` instead of returning a wrong image.
-// After the first such trap this isolate drops every instance (a trapped instance's stack and
-// heap are not trusted) and uses the statically shaken builds for the rest of its life.
-let fullCodecs = false;
-
-export function isColdTrap(err: unknown): boolean {
-  return err instanceof WebAssembly.RuntimeError && /unreachable/.test(err.message);
+// photon, WebP and AVIF are profile-shaken and split (`--on-cold=split`, proven fail-stop by
+// `wasmshake verify-shake --secondary`): code the training used is in <codec>.wasm, the rest in
+// <codec>_cold.wasm, which loads synchronously the first time any of it is needed. Nothing traps
+// on unusual inputs; the first one per isolate just pays the cold load, which is logged with the
+// stack so `npm run heal` can move that code into the hot half on the next build.
+function onColdLoad(codec: string) {
+  return (stack: string | undefined): void => {
+    console.error(JSON.stringify({ event: 'wasmshake.cold_load', codec, stack: stack ?? '' }));
+  };
 }
 
-export function usingFullCodecs(): boolean {
-  return fullCodecs;
-}
-
-export function switchToFullCodecs(): void {
-  fullCodecs = true;
-  photonPromise = null;
-  jpegFastPromise = null;
-  mozjpegPromise = null;
-  webpEncPromise = null;
-  avifEncPromise = null;
-  libheifInstance = null;
-  mozjpegMemoryRef = webpMemoryRef = heifMemoryRef = avifMemoryRef = null;
+function splitInstance(codec: string, hot: WebAssembly.Module, cold: WebAssembly.Module, imports: WebAssembly.Imports): WebAssembly.Instance {
+  return instantiateSplitModulesSync(hot, cold, imports, { onColdLoad: onColdLoad(codec) }).instance;
 }
 
 function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Imports): WebAssembly.Memory | null {
@@ -139,10 +130,10 @@ function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Impo
 // photon's wasm-bindgen imports only report a Rust panic (Error, .stack, console.error, throw).
 // The profile-shaken build drops them; the full build keeps them. A call means photon already
 // panicked, so fail loudly with a plain Error (not a cold trap: the worker won't retry it).
-function panicImports(mod: WebAssembly.Module): WebAssembly.Imports {
+function panicImports(...mods: WebAssembly.Module[]): WebAssembly.Imports {
   const imports: Record<string, Record<string, () => never>> = {};
-  for (const imp of WebAssembly.Module.imports(mod)) {
-    if (imp.kind !== 'function') continue;
+  for (const imp of mods.flatMap((m) => WebAssembly.Module.imports(m))) {
+    if (imp.kind !== 'function' || imp.module.startsWith('__ws_')) continue; // split bridge: provided by the runtime
     (imports[imp.module] ??= {})[imp.name] = () => {
       throw new Error(`photon panicked (${imp.module}.${imp.name})`);
     };
@@ -152,10 +143,8 @@ function panicImports(mod: WebAssembly.Module): WebAssembly.Imports {
 
 async function getPhoton(): Promise<PhotonExports> {
   if (photonPromise === null) {
-    const mod = fullCodecs ? photonFullWasm : photonWasm;
-    photonPromise = WebAssembly.instantiate(mod, panicImports(mod)).then(
-      (inst) => inst.exports as unknown as PhotonExports,
-    );
+    const inst = splitInstance('photon', photonWasm, photonColdWasm, panicImports(photonWasm, photonColdWasm));
+    photonPromise = Promise.resolve(inst.exports as unknown as PhotonExports);
   }
   return photonPromise;
 }
@@ -186,14 +175,12 @@ async function getMozJpegDec(): Promise<MozJpegDecModule> {
 
 async function getWebpEnc(): Promise<WebpEncModule> {
   if (webpEncPromise === null) {
-    const mod = fullCodecs ? webpEncFullWasm : webpEncWasm;
     webpEncPromise = createWebpEnc({
       instantiateWasm(imports, receiveInstance) {
-        WebAssembly.instantiate(mod, imports).then((inst) => {
-          webpMemoryRef = findMemoryExport(inst, imports);
-          receiveInstance(inst, mod);
-        });
-        return {};
+        const inst = splitInstance('webp_enc', webpEncWasm, webpEncColdWasm, imports);
+        webpMemoryRef = findMemoryExport(inst, imports);
+        receiveInstance(inst, webpEncWasm);
+        return inst.exports as Record<string, unknown>;
       },
     });
   }
@@ -202,14 +189,12 @@ async function getWebpEnc(): Promise<WebpEncModule> {
 
 async function getAvifEnc(): Promise<AvifEncModule> {
   if (avifEncPromise === null) {
-    const mod = fullCodecs ? avifEncFullWasm : avifEncWasm;
     avifEncPromise = createAvifEnc({
       instantiateWasm(imports, receiveInstance) {
-        WebAssembly.instantiate(mod, imports).then((inst) => {
-          avifMemoryRef = findMemoryExport(inst, imports);
-          receiveInstance(inst, mod);
-        });
-        return {};
+        const inst = splitInstance('avif_enc', avifEncWasm, avifEncColdWasm, imports);
+        avifMemoryRef = findMemoryExport(inst, imports);
+        receiveInstance(inst, avifEncWasm);
+        return inst.exports as Record<string, unknown>;
       },
     });
   }
@@ -218,7 +203,7 @@ async function getAvifEnc(): Promise<AvifEncModule> {
 
 function getLibHeif(): LibHeifModule {
   if (libheifInstance === null) {
-    const mod = libheifWasm; // statically shaken: no profile, so no separate full build
+    const mod = libheifWasm; // statically shaken: no profile, nothing cold
     libheifInstance = createLibHeif({
       instantiateWasm(imports, receiveInstance) {
         const inst = new WebAssembly.Instance(mod, imports);

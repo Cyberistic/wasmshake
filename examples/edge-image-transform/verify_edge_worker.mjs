@@ -5,7 +5,7 @@
 //   2. Bundles `worker.ts` with `esbuild` targeting Cloudflare Workers (`platform: 'neutral'`,
 //      `conditions: ['workerd', 'worker']`, `.wasm` kept as external CompiledWasm imports)
 //      and asserts ZERO Node built-ins, ZERO `WebAssembly.compile`, ZERO `WebAssembly.Module()`!
-//   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all shaken codecs + *_full fallbacks:
+//   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all shaken codecs + *_cold split halves:
 //      `photon.wasm` + `mozjpeg_dec.wasm` + `webp_enc.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
 //   4. Executes the bundled Worker inside a STRICT `workerd`-faithful lockdown sandbox (BLOCKS
 //      `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`,
@@ -44,9 +44,9 @@ const requiredFiles = [
   'wasm/webp_enc.wasm',
   'wasm/libheif.wasm',
   'wasm/avif_enc.wasm',
-  'wasm/photon_full.wasm',
-  'wasm/webp_enc_full.wasm',
-  'wasm/avif_enc_full.wasm',
+  'wasm/photon_cold.wasm',
+  'wasm/webp_enc_cold.wasm',
+  'wasm/avif_enc_cold.wasm',
   'vendor/mozjpeg_dec.mjs',
   'vendor/webp_enc.mjs',
   'vendor/libheif.mjs',
@@ -94,11 +94,11 @@ for (const forbidden of [
 }
 console.log(`[PASS] esbuild Cloudflare Workers bundle clean (0 Node built-ins, 0 WebAssembly.compile/Module): ${bundledJs.length} B raw`);
 
-// Copy shaken .wasm files (plus the static *_full fallbacks used after a trap) alongside the bundle.
+// Copy shaken .wasm files (plus the *_cold halves of the split codecs) alongside the bundle.
 const wasmDir = path.join(DIST, 'wasm');
 fs.mkdirSync(wasmDir, { recursive: true });
 const wasmFiles = ['photon.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm',
-  'photon_full.wasm', 'webp_enc_full.wasm', 'avif_enc_full.wasm'];
+  'photon_cold.wasm', 'webp_enc_cold.wasm', 'avif_enc_cold.wasm'];
 const sizeBreakdown = [];
 let totalRaw = Buffer.byteLength(bundledJs);
 let totalGz = gzipSync(bundledJs, { level: 9 }).length;
@@ -214,8 +214,20 @@ function injectExifOrientation(jpegBuf, orientation, bigEndian = false) {
 
 // Generate 4-quadrant JPEG (Red=TL, Green=TR, Blue=BL, Yellow=BR) for EXIF pixel-orientation verification!
 const phHelperMod = new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon.wasm')));
+// photon is a split pair (hot + cold half): instantiate it the way codecs.ts does.
+const phHelperCold = new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, 'photon_cold.wasm')));
+const { instantiateSplitModulesSync } = await import(pathToFileURL(path.join(ROOT, 'packages/wasmshake-plugin/split-runtime.mjs')).href);
+function photonHelperExports() {
+  const imports = {};
+  for (const m of [phHelperMod, phHelperCold]) {
+    for (const i of WebAssembly.Module.imports(m)) {
+      if (i.kind === 'function' && !i.module.startsWith('__ws_')) (imports[i.module] ??= {})[i.name] = () => { throw new Error('photon panicked'); };
+    }
+  }
+  return instantiateSplitModulesSync(phHelperMod, phHelperCold, imports).instance.exports;
+}
 function encodeJpegWithPhoton(rgba, w, h, q = 95) {
-  const ph = new WebAssembly.Instance(phHelperMod, {}).exports;
+  const ph = photonHelperExports();
   const ptr = ph.__wbindgen_malloc(rgba.length, 1) >>> 0;
   new Uint8Array(ph.memory.buffer, ptr, rgba.length).set(rgba);
   const handle = ph.photonimage_new(ptr, rgba.length, w, h) >>> 0;
@@ -226,7 +238,7 @@ function encodeJpegWithPhoton(rgba, w, h, q = 95) {
   return out;
 }
 function decodePngRgbaWithPhoton(pngBuf) {
-  const ph = new WebAssembly.Instance(phHelperMod, {}).exports;
+  const ph = photonHelperExports();
   const ptr = ph.__wbindgen_malloc(pngBuf.length, 1) >>> 0;
   new Uint8Array(ph.memory.buffer, ptr, pngBuf.length).set(pngBuf);
   const handle = ph.photonimage_new_from_byteslice(ptr, pngBuf.length) >>> 0;
@@ -305,11 +317,20 @@ const precompiledModules = Object.fromEntries(wasmFiles.map((wf) =>
 
 // A photon whose every function is a cold-trap stub (profile with nothing executed): the first
 // call through it hits `unreachable`, exactly like a real input outside the training profile.
-const coldTrapPath = path.join(DIST, 'photon_coldtrap.wasm');
+const PHOTON_ORIG = path.join(ROOT, 'corpus/real-world/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm');
+const PHOTON_EXPORTS = 'memory,__wbindgen_malloc,__wbindgen_realloc,__wbindgen_free,__wbindgen_add_to_stack_pointer,__wbg_photonimage_free,photonimage_new,photonimage_new_from_byteslice,photonimage_get_width,photonimage_get_height,photonimage_get_raw_pixels,photonimage_get_bytes,photonimage_get_bytes_jpeg';
 const emptyProfilePath = path.join(DIST, 'empty_profile.json');
 fs.writeFileSync(emptyProfilePath, JSON.stringify({ executed_funcs: [] }));
-execFileSync(path.join(ROOT, 'wasmshake'), ['shake', path.join(wasmDir, 'photon_full.wasm'), '-o', coldTrapPath,
-  `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
+const WS = path.join(ROOT, 'wasmshake');
+// All-cold split pair: every photon function lives in the cold half, so any call loads it.
+const allColdPath = path.join(DIST, 'photon_allcold.wasm');
+execFileSync(WS, ['shake', PHOTON_ORIG, '-o', allColdPath, `--exports=${PHOTON_EXPORTS}`, `--profile=${emptyProfilePath}`,
+  '--on-cold=split', `--split-out=${allColdPath.replace(/\.wasm$/, '_cold.wasm')}`, '--quiet']);
+precompiledModules.photon_allcold = new WebAssembly.Module(fs.readFileSync(allColdPath));
+precompiledModules.photon_allcold_cold = new WebAssembly.Module(fs.readFileSync(allColdPath.replace(/\.wasm$/, '_cold.wasm')));
+// All-stubs trap build: every photon export traps, like a real codec failure.
+const coldTrapPath = path.join(DIST, 'photon_coldtrap.wasm');
+execFileSync(WS, ['shake', PHOTON_ORIG, '-o', coldTrapPath, `--exports=${PHOTON_EXPORTS}`, `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
 precompiledModules.photon_coldtrap = new WebAssembly.Module(fs.readFileSync(coldTrapPath));
 
 globalThis.__WORKERD_COMPILED_WASM__ = precompiledModules;
@@ -319,7 +340,11 @@ const sandboxJs = bundledJs.replace(
 );
 const sandboxEntry = path.join(DIST, 'worker.workerd-sandbox.mjs');
 fs.writeFileSync(sandboxEntry, sandboxJs, 'utf8');
-// Second, independent worker instance whose shaken photon traps on every call.
+// Independent worker instances: one whose photon is entirely cold (split), one whose photon traps.
+const coldLoadSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldload.mjs');
+fs.writeFileSync(coldLoadSandboxEntry, sandboxJs
+  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.photon;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_allcold;')
+  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.photon_cold;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_allcold_cold;'), 'utf8');
 const trapSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldtrap.mjs');
 fs.writeFileSync(trapSandboxEntry, sandboxJs.replace(
   /globalThis\.__WORKERD_COMPILED_WASM__\.photon;/, 'globalThis.__WORKERD_COMPILED_WASM__.photon_coldtrap;'), 'utf8');
@@ -796,35 +821,47 @@ try {
   const peakMiB = peakLinearMemBytes / (1024 * 1024);
   const CF_RAM_CAP_BYTES = 128 * 1024 * 1024;
   assert.ok(peakLinearMemBytes < CF_RAM_CAP_BYTES, `Peak Wasm linear memory ${peakMiB.toFixed(2)} MiB exceeds 128 MiB cap!`);
-  // Test 11: cold-trap recovery. The shaken photon traps; the worker must log it, switch the
-  // isolate to the static *_full codecs, and still return the correct image.
+  // Test 11: split cold load. Photon is entirely in its cold half: the first call loads it,
+  // the worker logs wasmshake.cold_load, and the image is still correct.
   {
-    const trapWorker = (await import(pathToFileURL(trapSandboxEntry).href)).default;
+    const coldWorker = (await import(pathToFileURL(coldLoadSandboxEntry).href)).default;
     const logged = [];
     const origError = console.error;
     console.error = (msg) => logged.push(String(msg));
-    let r0, r1, r2;
+    let r;
     try {
-      // Opt-out first: WASMSHAKE_ON_TRAP=error must fail hard and must NOT switch codecs.
-      r0 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=24&format=png'),
+      r = await coldWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=png&v=cold'), env, ctx);
+      await Promise.all(pendingWaitUntil.splice(0));
+    } finally {
+      console.error = origError;
+    }
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('x-image-width'), '20');
+    assert.ok(logged.some((l) => l.includes('wasmshake.cold_load') && l.includes('"codec":"photon"')), 'cold load was not logged');
+    console.log(`[PASS] Split cold load: all-cold photon loaded its cold half on first use, logged wasmshake.cold_load, correct 20px PNG`);
+  }
+
+  // Test 12: a real trap. Default: serve the original image uncached; WASMSHAKE_ON_TRAP=error: 500.
+  {
+    const trapWorker = (await import(pathToFileURL(trapSandboxEntry).href)).default;
+    const origError = console.error;
+    console.error = () => {};
+    let r0, r1;
+    try {
+      r0 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=24&format=png&v=t0'),
         { ...env, WASMSHAKE_ON_TRAP: 'error' }, ctx);
-      r1 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=png'), env, ctx);
-      r2 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=12&format=png'), env, ctx);
+      r1 = await trapWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=24&format=png&v=t1'), env, ctx);
       await Promise.all(pendingWaitUntil.splice(0));
     } finally {
       console.error = origError;
     }
     assert.equal(r0.status, 500, 'WASMSHAKE_ON_TRAP=error did not fail hard');
     assert.equal(r0.headers.get('cache-control'), 'no-store');
-    assert.equal((await r0.json()).error, 'Cold Trap');
     assert.equal(r1.status, 200);
-    assert.equal(r1.headers.get('x-wasmshake-codecs'), 'full', 'trap did not switch to the full codecs');
-    assert.equal(r1.headers.get('x-image-width'), '20');
-    assert.ok(logged.some((l) => l.includes('wasmshake.cold_trap')), 'cold trap was not logged');
-    assert.equal(r2.status, 200);
-    assert.equal(r2.headers.get('x-wasmshake-codecs'), 'full', 'isolate did not stay on the full codecs');
-    assert.equal(r2.headers.get('x-image-width'), '12');
-    console.log(`[PASS] Cold-trap opt-out (WASMSHAKE_ON_TRAP=error -> 500, no-store) and recovery: logged, switched to *_full codecs, correct 20px + 12px PNGs (${logged.length} log lines)`);
+    assert.equal(r1.headers.get('x-wasmshake-fallback'), 'original');
+    assert.equal(r1.headers.get('cache-control'), 'no-store');
+    assert.equal(r1.headers.get('content-type'), 'image/png');
+    console.log('[PASS] Real trap: WASMSHAKE_ON_TRAP=error -> 500 no-store; default -> original image, uncached, x-wasmshake-fallback: original');
   }
 
   console.log(`[PASS] Peak Wasm linear memory across ALL 5 codecs (after 12 MP JPEG + 2K HEIC + AVIF + WebP + PNG): ${peakMiB.toFixed(2)} MiB / 128.00 MiB (${trackedMemories.size} memories)`);

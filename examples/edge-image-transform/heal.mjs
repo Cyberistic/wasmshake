@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// Self-healing loop for the edge image worker.
+//
+//   npm run heal -- --logs=<file>              # any text containing the worker's cold-trap lines
+//   npm run heal -- --from-cloudflare[=24]     # query Workers Logs for the last N hours (needs .env)
+//   npm run heal -- ... --rebuild              # then rebuild the codecs (then `npm run deploy`)
+//
+// The profile-shaken codecs are split: when an input needs code the training never covered, the
+// cold half loads (once per isolate) and the worker logs `wasmshake.cold_load` with the stack.
+// This maps each logged load back to the original function behind the trampoline (`wasmshake heal
+// --secondary`, via verify-shake on the linked pair) and records it, plus everything it calls, in
+// heal/<codec>.trace.json. build_codecs.mjs merges those traces, so the next deploy keeps that
+// code in the hot half and the same input no longer needs the cold load.
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '../..');
+const BIN = path.join(ROOT, 'wasmshake');
+const HEAL = path.join(HERE, 'heal');
+const CODECS = [
+  ['photon', 'corpus/real-world/node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm'],
+  ['webp_enc', 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc_simd.wasm'],
+  ['avif_enc', 'out/edge-image-deps/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm'],
+];
+
+const args = process.argv.slice(2);
+const opt = (name) => args.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+const val = (name, dflt) => { const a = opt(name); return a && a.includes('=') ? a.slice(a.indexOf('=') + 1) : dflt; };
+
+async function cloudflareLogs(hours) {
+  const { CLOUDFLARE_API_TOKEN: token, CLOUDFLARE_ACCOUNT_ID: account } = process.env;
+  if (!token || !account) throw new Error('--from-cloudflare needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (source the repo .env)');
+  const to = Date.now(), from = to - hours * 3600_000;
+  const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/observability/telemetry/query`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      queryId: 'wasmshake-cold-traps',
+      timeframe: { from, to },
+      view: 'events',
+      limit: 2000,
+      parameters: {
+        filters: [
+          { key: '$metadata.service', operation: 'eq', type: 'string', value: 'wasmshake-edge-image-transform' },
+          { key: '$metadata.message', operation: 'includes', type: 'string', value: 'wasmshake.cold_load' },
+        ],
+      },
+    }),
+  });
+  const body = await res.json();
+  if (!res.ok || body.success === false) throw new Error(`Workers Logs query failed (${res.status}): ${JSON.stringify(body.errors ?? body).slice(0, 400)}`);
+  // Keep it simple and robust to the response shape: every string containing a wasm stack.
+  const lines = [];
+  JSON.stringify(body, (k, v) => { if (typeof v === 'string' && v.includes('wasm-function[')) lines.push(v.replace(/\n/g, ' ')); return v; });
+  return lines.join('\n');
+}
+
+let logs;
+if (opt('logs')) logs = fs.readFileSync(val('logs'), 'utf8');
+else if (opt('from-cloudflare')) logs = await cloudflareLogs(Number(val('from-cloudflare', '24')));
+else { console.error('usage: npm run heal -- --logs=<file> | --from-cloudflare[=hours] [--rebuild]'); process.exit(2); }
+
+const logFile = path.join(os.tmpdir(), `wasmshake-heal-${process.pid}.log`);
+fs.writeFileSync(logFile, logs);
+fs.mkdirSync(HEAL, { recursive: true });
+let changed = 0;
+for (const [name, orig] of CODECS) {
+  const healed = path.join(HEAL, `${name}.trace.json`);
+  const trace = fs.existsSync(healed) ? healed : path.join(ROOT, 'out/edge-image-build', `${name}.trace.json`);
+  const out = execFileSync(BIN, ['heal', path.join(ROOT, orig), path.join(HERE, 'wasm', `${name}.wasm`),
+    `--secondary=${path.join(HERE, 'wasm', `${name}_cold.wasm`)}`, `--trace=${trace}`, `--logs=${logFile}`, '-o', healed,
+    '--host-table-calls'], { encoding: 'utf8' });
+  const lines = out.trim().split('\n').filter((l) => !/not a site in this binary/.test(l));
+  console.log(`${name}:\n  ${lines.join('\n  ')}`);
+  if (/\+[1-9]\d* function/.test(out)) changed++;
+}
+fs.rmSync(logFile, { force: true });
+
+if (!changed) { console.log('\nnothing to heal'); process.exit(0); }
+if (opt('rebuild')) {
+  execFileSync(process.execPath, [path.join(HERE, 'build_codecs.mjs')], { stdio: 'inherit' });
+  console.log('\nrebuilt with the healed traces; deploy with `npm run deploy`');
+} else {
+  console.log('\nhealed traces written to heal/; rebuild with `node build_codecs.mjs` (or rerun with --rebuild), then `npm run deploy`');
+}

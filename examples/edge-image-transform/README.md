@@ -2,8 +2,9 @@
 
 Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`coollabsio/next-image-transformation`) with a zero-Docker Cloudflare Workers image transformer powered by **WasmShake v0.10.0**. Needs the Workers Paid plan: the Free plan caps CPU at 10 ms per request.
 
-- **Correct images or no image, never a wrong one.** Every codec build must pass `wasmshake verify-shake` (proven fail-stop) or the build fails. No `--gc-data-profile`, no optimizer rewrites. On an input the training profile never covered, a shaken codec hits `unreachable`; the Worker logs it (`wasmshake.cold_trap`), switches that isolate to the statically shaken `*_full.wasm` codecs and retries. If even those fail, it serves the original image with `cache-control: no-store`. Responses carry `x-wasmshake-codecs: shaken|full`. To opt out of recovery, set `WASMSHAKE_ON_TRAP=error` in the Worker's env: a trap then returns `500 {"error":"Cold Trap"}` (never cached) and nothing else; any value other than `recover`/`error` is rejected.
-- **Bundle**: 9.3 MiB raw / 3.3 MiB gzipped including the fallbacks, well inside the 64 MiB Workers limit.
+- **Correct images or no image, never a wrong one.** Every codec build must pass `wasmshake verify-shake` (proven fail-stop) or the build fails. No `--gc-data-profile`, no optimizer rewrites. photon, WebP and AVIF are profile-shaken and **split** (`--on-cold=split`, verified with `--secondary`): the code the training used is in `<codec>.wasm`, the rest in `<codec>_cold.wasm`, loaded synchronously (from precompiled modules, no runtime compile) the first time an input needs it. HEIC, MozJPEG and the Odin JPEG decoder are statically shaken. A trap now means a real failure: the Worker serves the original image uncached, or returns 500 with `WASMSHAKE_ON_TRAP=error`.
+- **Self-healing:** each cold load is logged as `wasmshake.cold_load` (Workers Logs are enabled). `npm run heal -- --from-cloudflare --rebuild` (or `--logs=<file>`) maps each load to the original function behind it and keeps it in the hot half on the next build; then `npm run deploy`.
+- **Bundle**: 6.8 MiB raw / 2.3 MiB gzipped, well inside the 64 MiB Workers limit.
 - **Peak Wasm linear RAM**: **`76.75 MiB` / `128 MiB`** across **ALL codecs simultaneously**, even after live-transforming a real **4000×3000 (12 MP) JPEG** (`43.3 ms`!) + **2048×1536 tiled Apple `.heic`** (`94.7 ms`!)!
 - **Inputs**: PNG, **12 MP JPEG** (via shaken `mozjpeg_dec.wasm`, `24.1 KiB` gz, `82 ms` / `47.4 MiB` RAM), WebP, and **tiled Apple `.heic`** (real H.265/HEVC via shaken `libheif-js`)
 - **Outputs**: **AVIF** (real libaom AV1 via shaken `@jsquash/avif`!), **WebP**, **PNG**, and **JPEG** (`quality=1..100`)
@@ -22,15 +23,13 @@ Replace a **200+ MB Docker (`sharp` / `libvips`)** image optimization server (`c
 
 | Asset | Original Raw | Shaken Raw | Gzip | Brotli | Role |
 |---|---:|---:|---:|---:|---|
-| `worker.mjs` (bundled + minified) | — | 171.8 KiB | 57.8 KiB | 45.6 KiB | Worker + EXIF + resize + fit + HMAC + ThumbHash + vendor glue |
-| `wasm/photon.wasm` | 1,837.5 KiB | 579.9 KiB | 259.3 KiB | 206.7 KiB | PNG + WebP decode, PNG + JPEG encode (profile-shaken, verified) |
+| `wasm/photon.wasm` + `photon_cold.wasm` | 1,837.5 KiB | 629.6 + 755.1 KiB | 273.2 + 242.9 KiB | 218.8 + 184.9 KiB | PNG + WebP decode, PNG + JPEG encode (split, verified, healed for 17 PNG formats) |
 | `wasm/jpeg_fast.wasm` | 12.0 KiB | 11.5 KiB | 4.7 KiB | 4.2 KiB | Pure-Odin Wasm SIMD128 baseline JPEG shrink-on-load (static, verified) |
 | `wasm/mozjpeg_dec.wasm` | 162.6 KiB | 162.6 KiB | 62.5 KiB | 51.4 KiB | MozJPEG decoder, every mode (static, verified) |
-| `wasm/webp_enc.wasm` | 337.5 KiB | 226.3 KiB | 92.5 KiB | 76.6 KiB | Wasm SIMD128 LibWebP encoder (profile-shaken, verified) |
-| `wasm/libheif.wasm` | 1,422.7 KiB | 512.3 KiB | 182.6 KiB | 145.2 KiB | Apple `.heic` / H.265 decoder (profile-shaken, verified) |
-| `wasm/avif_enc.wasm` | 3,404.2 KiB | 1,317.8 KiB | 552.4 KiB | 463.1 KiB | libaom AVIF encoder (profile-shaken, verified) |
-| `wasm/*_full.wasm` (4) | 7,001.9 KiB | 6,520.0 KiB | 2,173.6 KiB | 1,667.1 KiB | Static fallbacks for the 4 profile-shaken codecs, used after a trap |
-| **Total** | | **9,502.1 KiB** | **3,385.4 KiB** | **2,659.9 KiB** | 64 MiB Workers limit |
+| `wasm/webp_enc.wasm` + `webp_enc_cold.wasm` | 337.5 KiB | 240.5 + 101.0 KiB | 97.7 + 29.6 KiB | 80.7 + 23.9 KiB | Wasm SIMD128 LibWebP encoder (split, verified) |
+| `wasm/libheif.wasm` | 1,422.7 KiB | 1,423.1 KiB | 472.8 KiB | 354.0 KiB | Apple `.heic` / H.265 decoder (static, verified) |
+| `wasm/avif_enc.wasm` + `avif_enc_cold.wasm` | 3,404.2 KiB | 1,456.1 + 2,010.4 KiB | 595.5 + 516.2 KiB | 495.3 + 351.9 KiB | libaom AVIF encoder (split, verified) |
+| **Total Wasm** | | **6,789.9 KiB** | **2,295.1 KiB** | **1,765.1 KiB** | 64 MiB Workers limit |
 
 ## Live Multi-Size Benchmarks (Strict `workerd` Lockdown Sandbox, Warm Medians)
 

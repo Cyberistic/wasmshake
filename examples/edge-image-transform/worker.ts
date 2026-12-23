@@ -18,10 +18,7 @@
 import {
   decodeAndTransformImage,
   detectInputFormat,
-  isColdTrap,
   PayloadTooLargeError,
-  switchToFullCodecs,
-  usingFullCodecs,
   type FitMode,
   type InputFormat,
   type OutputFormat,
@@ -31,9 +28,9 @@ import { bytesToBase64, rgbaToThumbHash } from './thumbhash';
 export interface Env {
   readonly ALLOWED_REMOTE_DOMAINS?: string | undefined;
   readonly SIGNING_SECRET?: string | undefined;
-  // What to do when a profile-shaken codec traps on an input outside its profile:
-  //   "recover" (default): switch to the static *_full codecs and retry, then pass the original through
-  //   "error": fail hard with 500 and nothing else (no fallback codec, no passthrough, never cached)
+  // What to do when a codec traps (split codecs load cold code instead, so this means a real failure):
+  //   "recover" (default): serve the original image, uncached
+  //   "error": fail hard with 500 and nothing else (never cached)
   readonly WASMSHAKE_ON_TRAP?: string | undefined;
 }
 
@@ -512,31 +509,23 @@ export default {
           headers: { 'content-type': 'application/json; charset=utf-8' },
         });
       }
-      if (!isColdTrap(err)) throw err;
-      // A profile-shaken codec reached code the training images never ran. Log it (the stack
-      // names the wasm function, which feeds the next profile), switch to the full codecs and
-      // retry once. The recovered result is correct, so it is cached like any other.
+      if (!(err instanceof WebAssembly.RuntimeError)) throw err;
+      // Split codecs load cold code instead of trapping, so a trap here is a real failure (for
+      // example an input even the original codec rejects). Log it and serve the original image
+      // uncached, or fail hard with WASMSHAKE_ON_TRAP=error.
       console.error(JSON.stringify({
-        event: 'wasmshake.cold_trap',
-        fullCodecs: usingFullCodecs(),
+        event: 'wasmshake.trap',
         source: String(check.url),
         format: neg.format,
-        stack: String((err as Error).stack ?? err),
+        stack: String(err.stack ?? err),
       }));
       if (env.WASMSHAKE_ON_TRAP === 'error') {
-        return new Response(JSON.stringify({ error: 'Cold Trap', reason: 'codec reached code outside its profile (WASMSHAKE_ON_TRAP=error)' }), {
+        return new Response(JSON.stringify({ error: 'Trap', reason: 'codec trapped on this input (WASMSHAKE_ON_TRAP=error)' }), {
           status: 500,
           headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })),
         });
       }
-      if (usingFullCodecs()) return passthroughOriginal(upstreamBytes, metaOnly);
-      switchToFullCodecs();
-      try {
-        result = await transform();
-      } catch (retryErr: unknown) {
-        console.error(JSON.stringify({ event: 'wasmshake.full_codec_failed', source: String(check.url), error: String(retryErr) }));
-        return passthroughOriginal(upstreamBytes, metaOnly);
-      }
+      return passthroughOriginal(upstreamBytes, metaOnly);
     }
 
     let thumbhashB64 = '';
@@ -596,7 +585,6 @@ export default {
       response = new Response(bodySlice, { status: 200, headers });
     }
 
-    response.headers.set('x-wasmshake-codecs', usingFullCodecs() ? 'full' : 'shaken');
     if (cache !== null) {
       ctx.waitUntil(cache.put(cacheKey, response.clone()));
     }
