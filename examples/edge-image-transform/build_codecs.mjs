@@ -436,7 +436,7 @@ const jpegDecJsOrig = path.join(EDGE_DEPS, '@jsquash/jpeg/codec/dec/mozjpeg_dec.
 const jpegOutPath = path.join(WASM_OUT, 'mozjpeg_dec.wasm');
 shakeVerified(jpegDecOrigPath, jpegOutPath, ['--static-only']);
 
-// --- 2b. Build & shake pure-Odin freestanding Wasm SIMD128 DCT shrink-on-load JPEG decoder (4.7 KiB gz!) ---
+// --- 2b. Build & shake pure-Odin freestanding Wasm SIMD128 JPEG (1/1..1/8) + Lanczos3/Box Resizer + EXIF 1..8 (~10 KiB gz!) ---
 const jpegFastRawPath = path.join(TMP, 'jpeg_fast.raw.wasm');
 const jpegFastOutPath = path.join(WASM_OUT, 'jpeg_fast.wasm');
 {
@@ -452,7 +452,7 @@ const jpegFastOutPath = path.join(WASM_OUT, 'jpeg_fast.wasm');
   execFileSync('odin', [
     'build', path.join(__dirname, 'odin_jpeg_fast'),
     '-target:freestanding_wasm32', '-no-entry-point', '-target-features:simd128',
-    '-o:speed', '-disable-assert', '-no-bounds-check', '-no-type-assert', '-vet',
+    '-o:size', '-disable-assert', '-no-bounds-check', '-no-type-assert', '-vet',
     `-out:${jpegFastRawPath}`,
   ], { env: { ...process.env, PATH: lldBin + (process.env.PATH || '') }, stdio: 'pipe' });
   shakeVerified(jpegFastRawPath, jpegFastOutPath, ['--static-only']);

@@ -19,6 +19,7 @@ import {
   decodeAndTransformImage,
   detectInputFormat,
   PayloadTooLargeError,
+  resolveAutoOutputFormat,
   type FitMode,
   type InputFormat,
   type OutputFormat,
@@ -58,35 +59,144 @@ const IMAGE_ROUTE_PREFIX = '/image/';
 const MAX_TARGET_DIM = 4096;
 export const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MiB input cap
 const MAX_REDIRECT_HOPS = 5;
+const FETCH_HOP_TIMEOUT_MS = 10_000;
 
 function getEdgeCache(): CfCache | null {
   const g = globalThis as unknown as { caches?: { default?: CfCache } };
   return g.caches?.default ?? null;
 }
 
-function isPrivateOrBlockedHost(hostname: string): boolean {
+function isPrivateIPv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return true;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIPv4Octets(addr: string): readonly [number, number, number, number] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
+  if (m === null) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
+  return [a, b, c, d];
+}
+
+function parseIPv6Hextets(raw: string): Uint16Array | null {
+  const zoneIdx = raw.indexOf('%');
+  const addr = zoneIdx >= 0 ? raw.slice(0, zoneIdx) : raw;
+  if (addr.length === 0) return null;
+
+  const doubleColonParts = addr.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSide = (part: string, allowIpv4Tail: boolean): number[] | null => {
+    if (part.length === 0) return [];
+    const tokens = part.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i] ?? '';
+      if (allowIpv4Tail && i === tokens.length - 1 && tok.includes('.')) {
+        const octets = parseIPv4Octets(tok);
+        if (octets === null) return null;
+        out.push(((octets[0] << 8) | octets[1]) >>> 0);
+        out.push(((octets[2] << 8) | octets[3]) >>> 0);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(Number.parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  const hasCompression = doubleColonParts.length === 2;
+  const left = parseSide(doubleColonParts[0] ?? '', !hasCompression);
+  if (left === null) return null;
+
+  if (!hasCompression) {
+    if (left.length !== 8) return null;
+    return Uint16Array.from(left);
+  }
+
+  const right = parseSide(doubleColonParts[1] ?? '', true);
+  if (right === null) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+
+  const out = new Uint16Array(8);
+  for (let i = 0; i < left.length; i += 1) out[i] = left[i] ?? 0;
+  for (let i = 0; i < right.length; i += 1) out[left.length + missing + i] = right[i] ?? 0;
+  return out;
+}
+
+export function isPrivateOrBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h.length === 0) return true;
+
+  // Distinguish IPv6 literals (contain ':') from DNS hostnames so valid hostnames starting
+  // with 'fc'/'fd' (e.g. fcdn.example.com) are not falsely blocked.
+  if (h.includes(':')) {
+    const g = parseIPv6Hextets(h);
+    // Fail closed on any malformed IPv6 literal.
+    if (g === null) return true;
+    const g0 = g[0] ?? 0;
+    const g1 = g[1] ?? 0;
+    const g2 = g[2] ?? 0;
+    const g3 = g[3] ?? 0;
+    const g4 = g[4] ?? 0;
+    const g5 = g[5] ?? 0;
+    const g6 = g[6] ?? 0;
+    const g7 = g[7] ?? 0;
+
+    // :: (unspecified) and ::1 (loopback)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0 && g6 === 0 && (g7 === 0 || g7 === 1)) {
+      return true;
+    }
+    // ::ffff:0:0/96 (IPv4-mapped IPv6 — block unconditionally, incl. any embedded IPv4)
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+      return true;
+    }
+    // ::/96 (deprecated IPv4-compatible IPv6) — check embedded IPv4
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+      if (isPrivateIPv4Octets(g6 >>> 8, g6 & 0xff, g7 >>> 8, g7 & 0xff)) return true;
+    }
+    // ::ffff:0:0:0/96 (SIIT IPv4-translated) — check embedded IPv4
+    if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) {
+      if (isPrivateIPv4Octets(g6 >>> 8, g6 & 0xff, g7 >>> 8, g7 & 0xff)) return true;
+    }
+    // fe80::/10 (link-local: fe80..febf)
+    if ((g0 & 0xffc0) === 0xfe80) return true;
+    // fc00::/7 (unique local address: fc00..fdff)
+    if ((g0 & 0xfe00) === 0xfc00) return true;
+    // 64:ff9b::/96 (NAT64 well-known prefix) & 64:ff9b:1::/48 (local-use NAT64)
+    if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)) {
+      return true;
+    }
+    // ff00::/8 (multicast)
+    if ((g0 & 0xff00) === 0xff00) return true;
+    return false;
+  }
+
+  const cleanHost = h.replace(/\.+$/, '');
   if (
-    h === 'localhost' ||
-    h === '::1' ||
-    h === '0.0.0.0' ||
-    h.endsWith('.local') ||
-    h.endsWith('.internal') ||
-    h.endsWith('.localhost')
+    cleanHost === 'localhost' ||
+    cleanHost === '0.0.0.0' ||
+    cleanHost.endsWith('.local') ||
+    cleanHost.endsWith('.internal') ||
+    cleanHost.endsWith('.localhost')
   ) {
     return true;
   }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  const ipv4 = parseIPv4Octets(cleanHost);
   if (ipv4 !== null) {
-    const a = Number(ipv4[1]);
-    const b = Number(ipv4[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
+    return isPrivateIPv4Octets(ipv4[0], ipv4[1], ipv4[2], ipv4[3]);
   }
-  if (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:')) return true;
   return false;
 }
 
@@ -185,7 +295,63 @@ export function isAllowedRemoteUrl(
 
 type SafeFetchResult =
   | { readonly ok: true; readonly response: Response }
-  | { readonly ok: false; readonly status: 403 | 502; readonly reason: string };
+  | { readonly ok: false; readonly status: 403 | 502 | 504; readonly reason: string };
+
+function createTimeoutSignal(ms: number): { readonly signal: AbortSignal; readonly cleanup: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error(`Fetch timed out after ${ms}ms`)), ms);
+  return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
+}
+
+type ReadBodyResult =
+  | { readonly ok: true; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly receivedBytes: number };
+
+async function readBodyWithLimit(response: Response, maxBytes: number): Promise<ReadBodyResult> {
+  if (response.body === null) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      return { ok: false, receivedBytes: buf.byteLength };
+    }
+    return { ok: true, bytes: buf };
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, receivedBytes: total };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (chunks.length === 0) {
+    return { ok: true, bytes: new Uint8Array(0) };
+  }
+  if (chunks.length === 1) {
+    return { ok: true, bytes: chunks[0]! };
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
 
 /**
  * Fetch remote image with `redirect: 'manual'` and re-validate EVERY redirect hop
@@ -199,11 +365,25 @@ async function fetchWithSafeRedirects(
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= maxHops; hop += 1) {
-    const res = await fetch(currentUrl.toString(), {
-      method: 'GET',
-      headers: { accept: 'image/*' },
-      redirect: 'manual',
-    });
+    const { signal, cleanup } = createTimeoutSignal(FETCH_HOP_TIMEOUT_MS);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        headers: { accept: 'image/*' },
+        redirect: 'manual',
+        signal,
+      });
+    } catch (err: unknown) {
+      cleanup();
+      const timedOut = signal.aborted || (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError'));
+      return {
+        ok: false,
+        status: timedOut ? 504 : 502,
+        reason: timedOut ? `Upstream fetch timed out after ${FETCH_HOP_TIMEOUT_MS}ms` : 'Upstream fetch failed',
+      };
+    }
+    cleanup();
 
     const isRedirect =
       res.status === 301 ||
@@ -214,16 +394,19 @@ async function fetchWithSafeRedirects(
 
     if (!isRedirect) {
       if (!res.ok) {
+        void res.body?.cancel();
         return { ok: false, status: 502, reason: `Upstream fetch failed: ${res.status}` };
       }
       return { ok: true, response: res };
     }
 
+    const location = res.headers.get('location');
+    void res.body?.cancel();
+
     if (hop >= maxHops) {
       return { ok: false, status: 502, reason: `Too many redirects (> ${maxHops} hops)` };
     }
 
-    const location = res.headers.get('location');
     if (location === null || location.trim() === '') {
       return { ok: false, status: 502, reason: `Upstream redirect (${res.status}) missing Location header` };
     }
@@ -312,18 +495,22 @@ async function verifySignedUrl(url: URL, secret: string): Promise<boolean> {
   return timingSafeEqual(providedBytes, expectedBytes);
 }
 
-function negotiateFormat(
+export function negotiateFormat(
   explicitParam: string | null,
   acceptHeader: string | null,
-): { readonly format: OutputFormat; readonly metaOnly: boolean } {
+): { readonly format: OutputFormat | 'auto'; readonly metaOnly: boolean } {
   const f = (explicitParam ?? '').trim().toLowerCase();
+  const accept = (acceptHeader ?? '').toLowerCase();
   if (f === 'json') {
-    const accept = (acceptHeader ?? '').toLowerCase();
-    const fallback: OutputFormat = accept.includes('image/avif')
+    const fallback: OutputFormat | 'auto' = accept.includes('image/avif')
       ? 'avif'
       : accept.includes('image/webp')
         ? 'webp'
-        : 'png';
+        : accept.includes('image/jpeg')
+          ? 'jpeg'
+          : accept.includes('image/png')
+            ? 'png'
+            : 'auto';
     return { format: fallback, metaOnly: true };
   }
   if (f === 'avif') return { format: 'avif', metaOnly: false };
@@ -331,11 +518,13 @@ function negotiateFormat(
   if (f === 'png') return { format: 'png', metaOnly: false };
   if (f === 'jpeg' || f === 'jpg') return { format: 'jpeg', metaOnly: false };
 
-  const accept = (acceptHeader ?? '').toLowerCase();
   if (accept.includes('image/avif')) return { format: 'avif', metaOnly: false };
   if (accept.includes('image/webp')) return { format: 'webp', metaOnly: false };
   if (accept.includes('image/jpeg')) return { format: 'jpeg', metaOnly: false };
-  return { format: 'png', metaOnly: false };
+  if (accept.includes('image/png')) return { format: 'png', metaOnly: false };
+  // `Accept: */*`, `image/*`, or omitted: defer to input format (PNG -> PNG, photographic -> JPEG)
+  // instead of bloating JPEGs/HEICs into 8.5x larger PNGs!
+  return { format: 'auto', metaOnly: false };
 }
 
 function parseFitMode(val: string | null): FitMode {
@@ -423,7 +612,15 @@ export default {
       }
     }
 
-    const rawRemote = decodeURIComponent(reqUrl.pathname.slice(IMAGE_ROUTE_PREFIX.length));
+    let rawRemote: string;
+    try {
+      rawRemote = decodeURIComponent(reqUrl.pathname.slice(IMAGE_ROUTE_PREFIX.length));
+    } catch {
+      return new Response(
+        JSON.stringify({ error: 'Bad Request', reason: 'Malformed percent-encoding in image URL' }),
+        { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      );
+    }
     const check = isAllowedRemoteUrl(rawRemote, env);
     if (!check.ok) {
       return new Response(JSON.stringify({ error: 'Forbidden', reason: check.reason }), {
@@ -457,8 +654,9 @@ export default {
 
     const fetched = await fetchWithSafeRedirects(check.url, env, MAX_REDIRECT_HOPS);
     if (!fetched.ok) {
+      const errorLabel = fetched.status === 403 ? 'Forbidden' : fetched.status === 504 ? 'Gateway Timeout' : 'Bad Gateway';
       return new Response(
-        JSON.stringify({ error: fetched.status === 403 ? 'Forbidden' : 'Bad Gateway', reason: fetched.reason }),
+        JSON.stringify({ error: errorLabel, reason: fetched.reason }),
         {
           status: fetched.status,
           headers: { 'content-type': 'application/json; charset=utf-8' },
@@ -470,6 +668,7 @@ export default {
     if (clHeader !== null) {
       const declaredBytes = Number.parseInt(clHeader, 10);
       if (Number.isFinite(declaredBytes) && declaredBytes > MAX_INPUT_BYTES) {
+        void fetched.response.body?.cancel();
         return new Response(
           JSON.stringify({ error: 'Payload Too Large', reason: `Input exceeds ${MAX_INPUT_BYTES} byte limit` }),
           { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
@@ -477,13 +676,28 @@ export default {
       }
     }
 
-    const upstreamBytes = new Uint8Array(await fetched.response.arrayBuffer());
-    if (upstreamBytes.byteLength > MAX_INPUT_BYTES) {
+    let bodyRead: ReadBodyResult;
+    try {
+      bodyRead = await readBodyWithLimit(fetched.response, MAX_INPUT_BYTES);
+    } catch (err: unknown) {
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
       return new Response(
-        JSON.stringify({ error: 'Payload Too Large', reason: `Input (${upstreamBytes.byteLength} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
+        JSON.stringify({
+          error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
+          reason: timedOut ? 'Upstream body read timed out' : 'Upstream body read failed',
+        }),
+        { status: timedOut ? 504 : 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+      );
+    }
+    if (!bodyRead.ok) {
+      return new Response(
+        JSON.stringify({ error: 'Payload Too Large', reason: `Input (${bodyRead.receivedBytes} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
         { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
       );
     }
+    const upstreamBytes = bodyRead.bytes;
+    const outputFormat: OutputFormat =
+      neg.format === 'auto' ? resolveAutoOutputFormat(detectInputFormat(upstreamBytes)) : neg.format;
 
     if (env.WASMSHAKE_ON_TRAP !== undefined && env.WASMSHAKE_ON_TRAP !== 'recover' && env.WASMSHAKE_ON_TRAP !== 'error') {
       throw new Error(`WASMSHAKE_ON_TRAP must be "recover" or "error", got ${JSON.stringify(env.WASMSHAKE_ON_TRAP)}`);
@@ -495,8 +709,9 @@ export default {
         targetHeight,
         fit,
         quality,
-        outputFormat: neg.format,
+        outputFormat,
         needRgbaForThumbhash: wantThumbhash,
+        skipEncode: metaOnly,
       }),
     );
     let result;
@@ -516,7 +731,7 @@ export default {
       console.error(JSON.stringify({
         event: 'wasmshake.trap',
         source: String(check.url),
-        format: neg.format,
+        format: outputFormat,
         stack: String(err.stack ?? err),
       }));
       if (env.WASMSHAKE_ON_TRAP === 'error') {
@@ -530,7 +745,7 @@ export default {
 
     let thumbhashB64 = '';
     if (wantThumbhash && result.rgba !== undefined) {
-      const thBytes = rgbaToThumbHash(result.width, result.height, result.rgba);
+      const thBytes = rgbaToThumbHash(result.rgbaWidth ?? result.width, result.rgbaHeight ?? result.height, result.rgba);
       thumbhashB64 = bytesToBase64(thBytes);
     }
 
@@ -580,9 +795,7 @@ export default {
       if (wantThumbhash && thumbhashB64.length > 0) {
         headers.set('x-thumbhash', thumbhashB64);
       }
-      const bodySlice = new Uint8Array(result.bytes.byteLength);
-      bodySlice.set(result.bytes);
-      response = new Response(bodySlice, { status: 200, headers });
+      response = new Response(result.bytes, { status: 200, headers });
     }
 
     if (cache !== null) {

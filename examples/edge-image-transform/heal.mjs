@@ -83,59 +83,68 @@ else { console.error('usage: npm run heal -- --logs=<file> | --from-cloudflare[=
 
 // A logged event names its codec; give each codec only its own stacks (untagged lines go to all).
 const tagOf = (line) => /"codec"\s*:\s*"(\w+)"/.exec(line)?.[1] ?? CODECS.find(([n]) => line.startsWith(`${n} `))?.[0];
-const logFile = path.join(os.tmpdir(), `wasmshake-heal-${process.pid}.log`);
-fs.mkdirSync(HEAL, { recursive: true });
-let changed = 0;
-for (const [name, orig] of CODECS) {
-  fs.writeFileSync(logFile, logs.split('\n').filter((l) => (tagOf(l) ?? name) === name).join('\n'));
-  const healed = path.join(HEAL, `${name}.trace.json`);
-  const trace = fs.existsSync(healed) ? healed : path.join(ROOT, 'out/edge-image-build', `${name}.trace.json`);
-  const out = execFileSync(BIN, ['heal', path.join(ROOT, orig), path.join(HERE, 'wasm', `${name}.wasm`),
-    `--secondary=${path.join(HERE, 'wasm', `${name}_cold.wasm`)}`, `--trace=${trace}`, `--logs=${logFile}`, '-o', healed,
-    '--host-table-calls'], { encoding: 'utf8' });
-  const lines = out.trim().split('\n').filter((l) => !/not a site in this binary/.test(l));
-  console.log(`${name}:\n  ${lines.join('\n  ')}`);
-  if (/\+[1-9]\d* function/.test(out)) changed++;
-}
-fs.rmSync(logFile, { force: true });
-
-if (!changed) { console.log('\nnothing to heal'); process.exit(0); }
-if (opt('pr')) {
-  const restore = () => { git('checkout', 'HEAD', '--', ...OWNED); git('clean', '-fq', '--', ...OWNED); };
-  try {
-    // build_codecs proves every codec with verify-shake; the e2e suite runs the real worker bundle.
-    execFileSync(process.execPath, [path.join(HERE, 'build_codecs.mjs')], { stdio: 'inherit' });
-    execFileSync(process.execPath, [path.join(HERE, 'verify_edge_worker.mjs')], { stdio: 'inherit' });
-  } catch (e) {
-    restore();
-    console.error('\nrebuild or e2e failed; healed files discarded, no PR opened');
-    process.exit(1);
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasmshake-heal-'));
+fs.chmodSync(tmpDir, 0o700);
+try {
+  const logFile = path.join(tmpDir, 'cold.log');
+  fs.mkdirSync(HEAL, { recursive: true });
+  let changed = 0;
+  for (const [name, orig] of CODECS) {
+    fs.writeFileSync(logFile, logs.split('\n').filter((l) => (tagOf(l) ?? name) === name).join('\n'), { mode: 0o600 });
+    const healed = path.join(HEAL, `${name}.trace.json`);
+    const trace = fs.existsSync(healed) ? healed : path.join(ROOT, 'out/edge-image-build', `${name}.trace.json`);
+    const out = execFileSync(BIN, ['heal', path.join(ROOT, orig), path.join(HERE, 'wasm', `${name}.wasm`),
+      `--secondary=${path.join(HERE, 'wasm', `${name}_cold.wasm`)}`, `--trace=${trace}`, `--logs=${logFile}`, '-o', healed,
+      '--host-table-calls'], { encoding: 'utf8' });
+    const lines = out.trim().split('\n').filter((l) => !/not a site in this binary/.test(l));
+    console.log(`${name}:\n  ${lines.join('\n  ')}`);
+    if (/\+[1-9]\d* function/.test(out)) changed++;
   }
-  const branch = `heal/${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}`;
-  const index = path.join(os.tmpdir(), `wasmshake-heal-index-${process.pid}`);
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  const g = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', env }).trim();
-  g('read-tree', 'HEAD');
-  g('add', '--', ...OWNED);
-  const summary = `Heal edge codecs from ${opt('from-cloudflare') ? 'production cold loads' : 'logged stacks'}: ${changed} codec(s)`;
-  const commit = g('commit-tree', g('write-tree'), '-p', 'HEAD', '-m', summary);
-  fs.rmSync(index, { force: true });
-  git('push', 'origin', `${commit}:refs/heads/${branch}`);
-  restore();
-  const body = [
-    'Automated self-heal of the edge image worker.',
-    '',
-    `Workers Logs recorded cold loads (code the training never covered), so \`wasmshake heal\` moved those functions, plus everything they call, into the hot half of ${changed} codec(s).`,
-    '',
-    '- Every rebuilt codec is proven fail-stop by `verify-shake`.',
-    '- The edge e2e suite passed against the rebuilt worker bundle.',
-    '',
-    'Merge, then `npm run deploy` in `examples/edge-image-transform`.',
-  ].join('\n');
-  execFileSync('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', summary, '--body', body], { cwd: ROOT, stdio: 'inherit' });
-} else if (opt('rebuild')) {
-  execFileSync(process.execPath, [path.join(HERE, 'build_codecs.mjs')], { stdio: 'inherit' });
-  console.log('\nrebuilt with the healed traces; deploy with `npm run deploy`');
-} else {
-  console.log('\nhealed traces written to heal/; rebuild with `node build_codecs.mjs` (or rerun with --rebuild), then `npm run deploy`');
+
+  if (!changed) {
+    console.log('\nnothing to heal');
+  } else if (opt('pr')) {
+    const restore = () => { git('checkout', 'HEAD', '--', ...OWNED); git('clean', '-fq', '--', ...OWNED); };
+    let verified = true;
+    try {
+      // build_codecs proves every codec with verify-shake; the e2e suite runs the real worker bundle.
+      execFileSync(process.execPath, [path.join(HERE, 'build_codecs.mjs')], { stdio: 'inherit' });
+      execFileSync(process.execPath, [path.join(HERE, 'verify_edge_worker.mjs')], { stdio: 'inherit' });
+    } catch {
+      restore();
+      console.error('\nrebuild or e2e failed; healed files discarded, no PR opened');
+      process.exitCode = 1;
+      verified = false;
+    }
+    if (verified) {
+      const branch = `heal/${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}`;
+      const index = path.join(tmpDir, 'git-index');
+      const env = { ...process.env, GIT_INDEX_FILE: index };
+      const g = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', env }).trim();
+      g('read-tree', 'HEAD');
+      g('add', '--', ...OWNED);
+      const summary = `Heal edge codecs from ${opt('from-cloudflare') ? 'production cold loads' : 'logged stacks'}: ${changed} codec(s)`;
+      const commit = g('commit-tree', g('write-tree'), '-p', 'HEAD', '-m', summary);
+      git('push', 'origin', `${commit}:refs/heads/${branch}`);
+      restore();
+      const body = [
+        'Automated self-heal of the edge image worker.',
+        '',
+        `Workers Logs recorded cold loads (code the training never covered), so \`wasmshake heal\` moved those functions, plus everything they call, into the hot half of ${changed} codec(s).`,
+        '',
+        '- Every rebuilt codec is proven fail-stop by `verify-shake`.',
+        '- The edge e2e suite passed against the rebuilt worker bundle.',
+        '',
+        'Merge, then `npm run deploy` in `examples/edge-image-transform`.',
+      ].join('\n');
+      execFileSync('gh', ['pr', 'create', '--head', branch, '--base', 'main', '--title', summary, '--body', body], { cwd: ROOT, stdio: 'inherit' });
+    }
+  } else if (opt('rebuild')) {
+    execFileSync(process.execPath, [path.join(HERE, 'build_codecs.mjs')], { stdio: 'inherit' });
+    console.log('\nrebuilt with the healed traces; deploy with `npm run deploy`');
+  } else {
+    console.log('\nhealed traces written to heal/; rebuild with `node build_codecs.mjs` (or rerun with --rebuild), then `npm run deploy`');
+  }
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 }
