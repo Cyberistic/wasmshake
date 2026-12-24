@@ -20,7 +20,7 @@ export type FitMode = 'contain' | 'cover' | 'scale-down';
 
 export const MAX_PIXELS = 20_000_000; // 20 MP decoded pixel DoS guard
 export const CODEC_MEMORY_EVICT_BYTES = 48 * 1024 * 1024; // 48 MiB per-codec hard cap (evict singletons grown beyond this)
-export const CODEC_AGGREGATE_MEMORY_BUDGET_BYTES = 64 * 1024 * 1024; // 64 MiB aggregate warm linear-memory budget (< 128 MiB CF cap)
+export const CODEC_AGGREGATE_MEMORY_BUDGET_BYTES = 52 * 1024 * 1024; // 52 MiB aggregate warm linear-memory budget (< 128 MiB CF cap)
 
 export class PayloadTooLargeError extends Error {
   readonly status = 413;
@@ -167,13 +167,11 @@ interface JpegFastExports {
   jpeg_encode_len(): number;
 }
 
-let fastCodecsPromise: Promise<FastCodecsExports> | null = null;
 let fastCodecsSync: FastCodecsExports | null = null;
-let jpegFastPromise: Promise<JpegFastExports> | null = null;
+let jpegFastSync: JpegFastExports | null = null;
 let mozjpegPromise: Promise<MozJpegDecModule> | null = null;
-let avifEncPromise: Promise<AvifEncExports> | null = null;
 let avifEncSync: AvifEncExports | null = null;
-let libheifPromise: Promise<LibHeifExports> | null = null;
+let libheifSync: LibHeifExports | null = null;
 
 let fastCodecsMemoryRef: WebAssembly.Memory | null = null;
 let jpegFastMemoryRef: WebAssembly.Memory | null = null;
@@ -194,6 +192,27 @@ let mozjpegLastUsed = 0;
 let heifLastUsed = 0;
 let avifLastUsed = 0;
 
+function evictAvifEnc(): void {
+  avifEncSync = null;
+  avifMemoryRef = null;
+  avifInitialBytes = 0;
+  avifLastUsed = 0;
+}
+
+function evictLibHeif(): void {
+  libheifSync = null;
+  heifMemoryRef = null;
+  heifInitialBytes = 0;
+  heifLastUsed = 0;
+}
+
+function evictMozJpeg(): void {
+  mozjpegPromise = null;
+  mozjpegMemoryRef = null;
+  mozjpegInitialBytes = 0;
+  mozjpegLastUsed = 0;
+}
+
 interface CodecSlotInfo {
   readonly mem: WebAssembly.Memory | null;
   readonly initialBytes: number;
@@ -208,7 +227,6 @@ function getCodecSlots(): CodecSlotInfo[] {
       initialBytes: fastCodecsInitialBytes,
       lastUsed: fastCodecsLastUsed,
       evict: () => {
-        fastCodecsPromise = null;
         fastCodecsSync = null;
         fastCodecsMemoryRef = null;
         fastCodecsInitialBytes = 0;
@@ -220,7 +238,7 @@ function getCodecSlots(): CodecSlotInfo[] {
       initialBytes: jpegFastInitialBytes,
       lastUsed: jpegFastLastUsed,
       evict: () => {
-        jpegFastPromise = null;
+        jpegFastSync = null;
         jpegFastMemoryRef = null;
         jpegFastInitialBytes = 0;
         jpegFastLastUsed = 0;
@@ -230,35 +248,19 @@ function getCodecSlots(): CodecSlotInfo[] {
       mem: mozjpegMemoryRef,
       initialBytes: mozjpegInitialBytes,
       lastUsed: mozjpegLastUsed,
-      evict: () => {
-        mozjpegPromise = null;
-        mozjpegMemoryRef = null;
-        mozjpegInitialBytes = 0;
-        mozjpegLastUsed = 0;
-      },
+      evict: evictMozJpeg,
     },
     {
       mem: heifMemoryRef,
       initialBytes: heifInitialBytes,
       lastUsed: heifLastUsed,
-      evict: () => {
-        libheifPromise = null;
-        heifMemoryRef = null;
-        heifInitialBytes = 0;
-        heifLastUsed = 0;
-      },
+      evict: evictLibHeif,
     },
     {
       mem: avifMemoryRef,
       initialBytes: avifInitialBytes,
       lastUsed: avifLastUsed,
-      evict: () => {
-        avifEncPromise = null;
-        avifEncSync = null;
-        avifMemoryRef = null;
-        avifInitialBytes = 0;
-        avifLastUsed = 0;
-      },
+      evict: evictAvifEnc,
     },
   ];
 }
@@ -312,31 +314,30 @@ function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Impo
   return null;
 }
 
-async function getFastCodecs(): Promise<FastCodecsExports> {
+// Synchronous instantiation of precompiled CompiledWasm modules avoids cross-request
+// dangling promises if Cloudflare cancels a request mid-flight.
+function getFastCodecs(): FastCodecsExports {
   fastCodecsLastUsed = ++codecLruClock;
-  if (fastCodecsPromise === null) {
-    fastCodecsPromise = WebAssembly.instantiate(fastCodecsWasm, {}).then((inst) => {
-      const exports = inst.exports as unknown as FastCodecsExports;
-      fastCodecsSync = exports;
-      fastCodecsMemoryRef = exports.memory;
-      fastCodecsInitialBytes = exports.memory.buffer.byteLength;
-      return exports;
-    });
+  if (fastCodecsSync === null) {
+    const inst = new WebAssembly.Instance(fastCodecsWasm, {});
+    const exports = inst.exports as unknown as FastCodecsExports;
+    fastCodecsSync = exports;
+    fastCodecsMemoryRef = exports.memory;
+    fastCodecsInitialBytes = exports.memory.buffer.byteLength;
   }
-  return fastCodecsPromise;
+  return fastCodecsSync;
 }
 
-async function getJpegFast(): Promise<JpegFastExports> {
+function getJpegFast(): JpegFastExports {
   jpegFastLastUsed = ++codecLruClock;
-  if (jpegFastPromise === null) {
-    jpegFastPromise = WebAssembly.instantiate(jpegFastWasm, {}).then((inst) => {
-      const exports = inst.exports as unknown as JpegFastExports;
-      jpegFastMemoryRef = exports.memory;
-      jpegFastInitialBytes = exports.memory.buffer.byteLength;
-      return exports;
-    });
+  if (jpegFastSync === null) {
+    const inst = new WebAssembly.Instance(jpegFastWasm, {});
+    const exports = inst.exports as unknown as JpegFastExports;
+    jpegFastSync = exports;
+    jpegFastMemoryRef = exports.memory;
+    jpegFastInitialBytes = exports.memory.buffer.byteLength;
   }
-  return jpegFastPromise;
+  return jpegFastSync;
 }
 
 async function getMozJpegDec(): Promise<MozJpegDecModule> {
@@ -344,31 +345,34 @@ async function getMozJpegDec(): Promise<MozJpegDecModule> {
   if (mozjpegPromise === null) {
     mozjpegPromise = createMozJpegDec({
       instantiateWasm(imports, receiveInstance) {
-        WebAssembly.instantiate(mozjpegDecWasm, imports).then((inst) => {
-          mozjpegMemoryRef = findMemoryExport(inst, imports);
-          mozjpegInitialBytes = mozjpegMemoryRef?.buffer.byteLength ?? 0;
-          receiveInstance(inst, mozjpegDecWasm);
-        });
-        return {};
+        const inst = new WebAssembly.Instance(mozjpegDecWasm, imports);
+        mozjpegMemoryRef = findMemoryExport(inst, imports);
+        mozjpegInitialBytes = mozjpegMemoryRef?.buffer.byteLength ?? 0;
+        receiveInstance(inst, mozjpegDecWasm);
+        return inst.exports as Record<string, unknown>;
       },
+    }).catch((err: unknown) => {
+      evictMozJpeg();
+      throw err;
     });
   }
   return mozjpegPromise;
 }
 
-async function getAvifEnc(): Promise<AvifEncExports> {
+function getAvifEnc(): AvifEncExports {
   avifLastUsed = ++codecLruClock;
-  if (avifEncPromise === null) {
-    avifEncPromise = WebAssembly.instantiate(avifEncWasm, {}).then((inst) => {
-      const exports = inst.exports as unknown as AvifEncExports;
-      exports._initialize?.();
-      avifEncSync = exports;
-      avifMemoryRef = exports.memory;
-      avifInitialBytes = exports.memory.buffer.byteLength;
-      return exports;
-    });
+  if (avifEncSync === null) {
+    // Keep heavy codecs mutually exclusive so AVIF (15 MiB) and HEIC (31 MiB) never stack in isolate RAM.
+    evictLibHeif();
+    evictMozJpeg();
+    const inst = new WebAssembly.Instance(avifEncWasm, {});
+    const exports = inst.exports as unknown as AvifEncExports;
+    exports._initialize?.();
+    avifEncSync = exports;
+    avifMemoryRef = exports.memory;
+    avifInitialBytes = exports.memory.buffer.byteLength;
   }
-  return avifEncPromise;
+  return avifEncSync;
 }
 
 function createNoopWasiImports(getMemory: () => WebAssembly.Memory | null): WebAssembly.Imports {
@@ -411,21 +415,23 @@ function createNoopWasiImports(getMemory: () => WebAssembly.Memory | null): WebA
   };
 }
 
-async function getLibHeif(): Promise<LibHeifExports> {
+function getLibHeif(): LibHeifExports {
   heifLastUsed = ++codecLruClock;
-  if (libheifPromise === null) {
+  if (libheifSync === null) {
+    // Keep heavy codecs mutually exclusive so HEIC (31 MiB) and AVIF (15 MiB) never stack in isolate RAM.
+    evictAvifEnc();
+    evictMozJpeg();
     let memRef: WebAssembly.Memory | null = null;
     const imports = createNoopWasiImports(() => memRef);
-    libheifPromise = WebAssembly.instantiate(libheifWasm, imports).then((inst) => {
-      const exports = inst.exports as unknown as LibHeifExports;
-      memRef = exports.memory;
-      exports._initialize?.();
-      heifMemoryRef = exports.memory;
-      heifInitialBytes = exports.memory.buffer.byteLength;
-      return exports;
-    });
+    const inst = new WebAssembly.Instance(libheifWasm, imports);
+    const exports = inst.exports as unknown as LibHeifExports;
+    memRef = exports.memory;
+    exports._initialize?.();
+    libheifSync = exports;
+    heifMemoryRef = exports.memory;
+    heifInitialBytes = exports.memory.buffer.byteLength;
   }
-  return libheifPromise;
+  return libheifSync;
 }
 
 /** Detect image container format from magic bytes (PNG, JPEG, WebP, Apple HEIC/HEIF). */
@@ -899,10 +905,6 @@ function getLinearMemorySnapshotBytesSync(): number {
 }
 
 export async function getLinearMemorySnapshotBytes(): Promise<number> {
-  if (fastCodecsPromise !== null && fastCodecsMemoryRef === null) await fastCodecsPromise;
-  if (jpegFastPromise !== null && jpegFastMemoryRef === null) await jpegFastPromise;
-  if (avifEncPromise !== null && avifMemoryRef === null) await avifEncPromise;
-  if (libheifPromise !== null && heifMemoryRef === null) await libheifPromise;
   return getLinearMemorySnapshotBytesSync();
 }
 
