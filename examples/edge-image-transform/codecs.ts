@@ -1165,7 +1165,13 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
 
       if (!fastDecoded) {
         const jdec = await getMozJpegDec();
-        const imgData = jdec.decode(req.bytes, false);
+        let imgData: ReturnType<MozJpegDecModule['decode']>;
+        try {
+          imgData = jdec.decode(req.bytes, false);
+        } catch (err: unknown) {
+          evictMozJpeg();
+          throw err;
+        }
         if (imgData === null) {
           throw new Error('MozJPEG decode failed');
         }

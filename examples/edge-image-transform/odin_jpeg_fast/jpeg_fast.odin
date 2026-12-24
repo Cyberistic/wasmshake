@@ -62,11 +62,12 @@ g_dc_huff: [4]Huff_Table
 g_dc_fast: [4][LUT_SIZE]i32 // Combined DC LUT: (signed_v << 16) | total_bits; s==0: v=0, total_bits=len; 0=slow
 g_ac_huff: [4]Huff_Table
 g_ac_fast: [4][LUT_SIZE]i32 // Combined AC LUT: (signed_v << 16) | (run << 8) | total_bits; EOB: v=0, total_bits=len; 0=slow
-g_comps: [3]Comp_Info
+g_comps: [4]Comp_Info
 // 16x16 MCU max at 1/1 scale (+8 padding lanes so v128 loads never overrun)
 g_y_buf: [264]i16
 g_cb_buf: [264]i16
 g_cr_buf: [264]i16
+g_k_buf: [264]i16
 
 @(private="package")
 ensure_mem :: proc "contextless" (need_end: u32) -> bool {
@@ -886,7 +887,7 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 			width = read_be16(data, p + 3)
 			ncomp = u32(data[p + 5])
 			p += 6
-			if width == 0 || height == 0 || (ncomp != 1 && ncomp != 3) { return 0 }
+			if width == 0 || height == 0 || (ncomp != 1 && ncomp != 3 && ncomp != 4) { return 0 }
 			if p + ncomp * 3 > seg_end { return 0 }
 			for i in u32(0) ..< ncomp {
 				cid := data[p]
@@ -942,11 +943,12 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 		if g_comps[i].h_samp > h_max { h_max = g_comps[i].h_samp }
 		if g_comps[i].v_samp > v_max { v_max = g_comps[i].v_samp }
 	}
-	if ncomp == 3 {
+	if ncomp == 3 || ncomp == 4 {
 		if g_comps[0].h_samp != h_max || g_comps[0].v_samp != v_max { return 0 }
 		if g_comps[1].h_samp != g_comps[2].h_samp || g_comps[1].v_samp != g_comps[2].v_samp { return 0 }
 		if g_comps[1].h_samp != 1 && g_comps[1].h_samp != h_max { return 0 }
 		if g_comps[1].v_samp != 1 && g_comps[1].v_samp != v_max { return 0 }
+		if ncomp == 4 && (g_comps[3].h_samp != h_max || g_comps[3].v_samp != v_max) { return 0 }
 	}
 
 	b_size := u32(8) >> scale_shift // 8, 4, 2, or 1
@@ -966,9 +968,9 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 
 	mcu_out_w := h_max * b_size
 	mcu_out_h := v_max * b_size
-	ch_shift_x: u32 = (ncomp == 3 && g_comps[1].h_samp < h_max) ? 1 : 0
-	ch_shift_y: u32 = (ncomp == 3 && g_comps[1].v_samp < v_max) ? 1 : 0
-	ch_stride := (ncomp == 3) ? (g_comps[1].h_samp * b_size) : 1
+	ch_shift_x: u32 = (ncomp >= 3 && g_comps[1].h_samp < h_max) ? 1 : 0
+	ch_shift_y: u32 = (ncomp >= 3 && g_comps[1].v_samp < v_max) ? 1 : 0
+	ch_stride := (ncomp >= 3) ? (g_comps[1].h_samp * b_size) : 1
 
 	br := Bit_Reader{data = data, pos = sos_data_pos, end = in_len}
 	dc_only := scale_shift == 3
@@ -988,6 +990,7 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 				g_comps[0].dc_pred = 0
 				g_comps[1].dc_pred = 0
 				g_comps[2].dc_pred = 0
+				g_comps[3].dc_pred = 0
 				br.buf = 0
 				br.bits = 0
 				for br.pos + 1 < br.end {
@@ -1016,6 +1019,7 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 				cstride := mcu_out_w
 				if ci == 1 { cbuf = &g_cb_buf[0]; cstride = ch_stride }
 				else if ci == 2 { cbuf = &g_cr_buf[0]; cstride = ch_stride }
+				else if ci == 3 { cbuf = &g_k_buf[0]; cstride = mcu_out_w }
 
 				for bv in u32(0) ..< comp.v_samp {
 					for bh in u32(0) ..< comp.h_samp {
@@ -1053,6 +1057,33 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 					for x in u32(0) ..< col_lim {
 						v := u32(g_y_buf[y_row + x])
 						dst_row[x] = v | (v << 8) | (v << 16) | 0xFF000000
+					}
+				}
+			} else if ncomp == 4 {
+				// 4-component CMYK (adobe_transform != 2) or Adobe YCCK (adobe_transform == 2) -> RGBA
+				for y in u32(0) ..< row_lim {
+					dst_row := out32[(base_y + y) * out_w + base_x:]
+					y_row := y * mcu_out_w
+					c_row := (y >> ch_shift_y) * ch_stride
+					for x in u32(0) ..< col_lim {
+						cx := x >> ch_shift_x
+						k := u32(g_k_buf[y_row + x])
+						r_inv, g_inv, b_inv: u32
+						if adobe_transform == 2 {
+							px := ycbcr_to_rgba32(i32(g_y_buf[y_row + x]), i32(g_cb_buf[c_row + cx]), i32(g_cr_buf[c_row + cx]))
+							// Adobe YCCK stores (255-C, 255-M, 255-Y) in RGB after YCbCr->RGB; multiply by K/255
+							r_inv = px & 0xFF
+							g_inv = (px >> 8) & 0xFF
+							b_inv = (px >> 16) & 0xFF
+						} else {
+							r_inv = u32(g_y_buf[y_row + x])
+							g_inv = u32(g_cb_buf[c_row + cx])
+							b_inv = u32(g_cr_buf[c_row + cx])
+						}
+						r := (r_inv * k + 127) / 255
+						g := (g_inv * k + 127) / 255
+						b := (b_inv * k + 127) / 255
+						dst_row[x] = r | (g << 8) | (b << 16) | 0xFF000000
 					}
 				}
 			} else if col_lim >= 8 && (col_lim & 7) == 0 {
