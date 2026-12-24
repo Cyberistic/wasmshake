@@ -213,25 +213,6 @@ function parseAllowedDomains(env: Env): readonly string[] {
     .filter((s) => s.length > 0);
 }
 
-// A decoded photo is width*height*4 bytes of RGBA; a page asking for 12 uncached images at once would put
-// all of them in one isolate and blow its 128 MB limit. Queue transforms instead (cache hits never wait).
-const MAX_CONCURRENT_TRANSFORMS = 2;
-let activeTransforms = 0;
-const transformWaiters: Array<() => void> = [];
-
-async function withTransformSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeTransforms >= MAX_CONCURRENT_TRANSFORMS) {
-    await new Promise<void>((resolve) => transformWaiters.push(resolve));
-  }
-  activeTransforms++;
-  try {
-    return await fn();
-  } finally {
-    activeTransforms--;
-    transformWaiters.shift()?.();
-  }
-}
-
 const INPUT_MIME: Record<InputFormat, string> = {
   png: 'image/png',
   jpeg: 'image/jpeg',
@@ -747,7 +728,9 @@ export default {
     if (env.WASMSHAKE_ON_TRAP !== undefined && env.WASMSHAKE_ON_TRAP !== 'recover' && env.WASMSHAKE_ON_TRAP !== 'error') {
       throw new Error(`WASMSHAKE_ON_TRAP must be "recover" or "error", got ${JSON.stringify(env.WASMSHAKE_ON_TRAP)}`);
     }
-    const transform = () => withTransformSlot(() =>
+    // All primary SIMD128 codecs instantiate and execute synchronously (zero cross-request
+    // semaphore state that could leak and deadlock an isolate if Cloudflare cancels a request).
+    const transform = () =>
       decodeAndTransformImage({
         bytes: upstreamBytes,
         targetWidth,
@@ -757,8 +740,7 @@ export default {
         outputFormat,
         needRgbaForThumbhash: wantThumbhash,
         skipEncode: metaOnly,
-      }),
-    );
+      });
     const tTransformStart = performance.now();
     let result;
     try {
