@@ -20,6 +20,7 @@ const HOT_FILES: &[&str] = &[
     "src/dsp/yuv.c",
     "src/dsp/yuv_sse2.c",
     "src/utils/bit_reader_utils.c",
+    "src/utils/rescaler_utils.c",
 ];
 
 const COLD_FILES: &[&str] = &[
@@ -38,7 +39,6 @@ const COLD_FILES: &[&str] = &[
     "src/utils/huffman_utils.c",
     "src/utils/quant_levels_dec_utils.c",
     "src/utils/random_utils.c",
-    "src/utils/rescaler_utils.c",
     "src/utils/thread_utils.c",
     "src/utils/utils.c",
     "webp_bridge.c",

@@ -20,6 +20,9 @@
 #include "src/webp/types.h"
 #include "src/utils/rescaler_utils.h"
 #include "src/utils/utils.h"
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 
 //------------------------------------------------------------------------------
 
@@ -137,9 +140,22 @@ int WebPRescalerImport(WebPRescaler* const rescaler, int num_lines,
     }
     WebPRescalerImportRow(rescaler, src);
     if (!rescaler->y_expand) {    // Accumulate the contribution of the new row.
-      int x;
-      for (x = 0; x < rescaler->num_channels * rescaler->dst_width; ++x) {
-        rescaler->irow[x] += rescaler->frow[x];
+      const int n = rescaler->num_channels * rescaler->dst_width;
+      rescaler_t* WEBP_RESTRICT const irow = rescaler->irow;
+      const rescaler_t* WEBP_RESTRICT const frow = rescaler->frow;
+      int x = 0;
+#if defined(__wasm_simd128__)
+      for (; x + 8 <= n; x += 8) {
+        const v128_t a0 = wasm_v128_load(irow + x + 0);
+        const v128_t a1 = wasm_v128_load(irow + x + 4);
+        const v128_t b0 = wasm_v128_load(frow + x + 0);
+        const v128_t b1 = wasm_v128_load(frow + x + 4);
+        wasm_v128_store(irow + x + 0, wasm_i32x4_add(a0, b0));
+        wasm_v128_store(irow + x + 4, wasm_i32x4_add(a1, b1));
+      }
+#endif
+      for (; x < n; ++x) {
+        irow[x] += frow[x];
       }
     }
     ++rescaler->src_y;

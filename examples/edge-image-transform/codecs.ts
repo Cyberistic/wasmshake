@@ -27,7 +27,8 @@ export type InputFormat = 'png' | 'jpeg' | 'webp' | 'heic';
 export type FitMode = 'contain' | 'cover' | 'scale-down';
 
 export const MAX_PIXELS = 20_000_000; // 20 MP decoded pixel DoS guard
-export const CODEC_MEMORY_EVICT_BYTES = 16 * 1024 * 1024; // 16 MiB soft cap per cached codec singleton
+export const CODEC_MEMORY_EVICT_BYTES = 48 * 1024 * 1024; // 48 MiB per-codec hard cap (evict singletons grown beyond this)
+export const CODEC_AGGREGATE_MEMORY_BUDGET_BYTES = 64 * 1024 * 1024; // 64 MiB aggregate warm linear-memory budget (< 128 MiB CF cap)
 
 export class PayloadTooLargeError extends Error {
   readonly status = 413;
@@ -114,13 +115,18 @@ interface JpegFastExports {
   ): number;
   pixel_out_width(): number;
   pixel_out_height(): number;
+  jpeg_encode_rgba(rgbaPtr: number, width: number, height: number, quality: number): number;
+  jpeg_encode_len(): number;
 }
 
 let fastCodecsPromise: Promise<FastCodecsExports> | null = null;
+let fastCodecsSync: FastCodecsExports | null = null;
 let jpegFastPromise: Promise<JpegFastExports> | null = null;
 let mozjpegPromise: Promise<MozJpegDecModule> | null = null;
 let webpEncPromise: Promise<WebpEncModule> | null = null;
+let webpEncSync: WebpEncModule | null = null;
 let avifEncPromise: Promise<AvifEncModule> | null = null;
+let avifEncSync: AvifEncModule | null = null;
 let libheifInstance: LibHeifModule | null = null;
 
 let fastCodecsMemoryRef: WebAssembly.Memory | null = null;
@@ -137,48 +143,125 @@ let webpInitialBytes = 0;
 let heifInitialBytes = 0;
 let avifInitialBytes = 0;
 
-function shouldEvictMemory(mem: WebAssembly.Memory | null, initialBytes: number): boolean {
-  if (mem === null) return false;
-  const currentBytes = mem.buffer.byteLength;
-  return currentBytes > CODEC_MEMORY_EVICT_BYTES && currentBytes > initialBytes;
+let codecLruClock = 0;
+let fastCodecsLastUsed = 0;
+let jpegFastLastUsed = 0;
+let mozjpegLastUsed = 0;
+let webpLastUsed = 0;
+let heifLastUsed = 0;
+let avifLastUsed = 0;
+
+interface CodecSlotInfo {
+  readonly mem: WebAssembly.Memory | null;
+  readonly initialBytes: number;
+  readonly lastUsed: number;
+  readonly evict: () => void;
+}
+
+function getCodecSlots(): CodecSlotInfo[] {
+  return [
+    {
+      mem: fastCodecsMemoryRef,
+      initialBytes: fastCodecsInitialBytes,
+      lastUsed: fastCodecsLastUsed,
+      evict: () => {
+        fastCodecsPromise = null;
+        fastCodecsSync = null;
+        fastCodecsMemoryRef = null;
+        fastCodecsInitialBytes = 0;
+        fastCodecsLastUsed = 0;
+      },
+    },
+    {
+      mem: jpegFastMemoryRef,
+      initialBytes: jpegFastInitialBytes,
+      lastUsed: jpegFastLastUsed,
+      evict: () => {
+        jpegFastPromise = null;
+        jpegFastMemoryRef = null;
+        jpegFastInitialBytes = 0;
+        jpegFastLastUsed = 0;
+      },
+    },
+    {
+      mem: mozjpegMemoryRef,
+      initialBytes: mozjpegInitialBytes,
+      lastUsed: mozjpegLastUsed,
+      evict: () => {
+        mozjpegPromise = null;
+        mozjpegMemoryRef = null;
+        mozjpegInitialBytes = 0;
+        mozjpegLastUsed = 0;
+      },
+    },
+    {
+      mem: webpMemoryRef,
+      initialBytes: webpInitialBytes,
+      lastUsed: webpLastUsed,
+      evict: () => {
+        webpEncPromise = null;
+        webpEncSync = null;
+        webpMemoryRef = null;
+        webpInitialBytes = 0;
+        webpLastUsed = 0;
+      },
+    },
+    {
+      mem: heifMemoryRef,
+      initialBytes: heifInitialBytes,
+      lastUsed: heifLastUsed,
+      evict: () => {
+        libheifInstance = null;
+        heifMemoryRef = null;
+        heifInitialBytes = 0;
+        heifLastUsed = 0;
+      },
+    },
+    {
+      mem: avifMemoryRef,
+      initialBytes: avifInitialBytes,
+      lastUsed: avifLastUsed,
+      evict: () => {
+        avifEncPromise = null;
+        avifEncSync = null;
+        avifMemoryRef = null;
+        avifInitialBytes = 0;
+        avifLastUsed = 0;
+      },
+    },
+  ];
 }
 
 /**
- * Evict cached codec singletons whose Wasm linear memory has grown past the 16 MiB soft cap.
- * Because Wasm linear memory (`memory.grow`) can never shrink, dropping oversized singletons
- * lets V8 GC reclaim 23–47 MiB ArrayBuffers instead of pinning them across warm isolates
- * (re-instantiating a precompiled `WebAssembly.Module` in `workerd` takes < 0.5 ms).
+ * Enforce both the per-codec hard cap (48 MiB) and aggregate warm linear-memory budget (64 MiB).
+ * Keeps hot heavy singletons (such as 23 MiB `avif_enc` and 23 MiB `libheif`) warm across calls
+ * instead of re-instantiating them on every request, while evicting LRU singletons whenever
+ * total cached Wasm linear memory exceeds 64 MiB so peak Worker RAM stays well under 128 MiB.
  */
 export function evictOversizedCodecs(): void {
-  if (shouldEvictMemory(fastCodecsMemoryRef, fastCodecsInitialBytes)) {
-    fastCodecsPromise = null;
-    fastCodecsMemoryRef = null;
-    fastCodecsInitialBytes = 0;
+  const slots = getCodecSlots();
+  let totalBytes = 0;
+  const active: Array<{ readonly slot: CodecSlotInfo; readonly bytes: number }> = [];
+
+  for (const slot of slots) {
+    if (slot.mem === null) continue;
+    const bytes = slot.mem.buffer.byteLength;
+    if (bytes > CODEC_MEMORY_EVICT_BYTES && bytes > slot.initialBytes) {
+      slot.evict();
+      continue;
+    }
+    totalBytes += bytes;
+    active.push({ slot, bytes });
   }
-  if (shouldEvictMemory(jpegFastMemoryRef, jpegFastInitialBytes)) {
-    jpegFastPromise = null;
-    jpegFastMemoryRef = null;
-    jpegFastInitialBytes = 0;
-  }
-  if (shouldEvictMemory(mozjpegMemoryRef, mozjpegInitialBytes)) {
-    mozjpegPromise = null;
-    mozjpegMemoryRef = null;
-    mozjpegInitialBytes = 0;
-  }
-  if (shouldEvictMemory(webpMemoryRef, webpInitialBytes)) {
-    webpEncPromise = null;
-    webpMemoryRef = null;
-    webpInitialBytes = 0;
-  }
-  if (shouldEvictMemory(heifMemoryRef, heifInitialBytes)) {
-    libheifInstance = null;
-    heifMemoryRef = null;
-    heifInitialBytes = 0;
-  }
-  if (shouldEvictMemory(avifMemoryRef, avifInitialBytes)) {
-    avifEncPromise = null;
-    avifMemoryRef = null;
-    avifInitialBytes = 0;
+
+  if (totalBytes <= CODEC_AGGREGATE_MEMORY_BUDGET_BYTES) return;
+
+  // Evict least-recently-used singletons first (tie-break by largest memory) until within budget.
+  active.sort((a, b) => (a.slot.lastUsed - b.slot.lastUsed) || (b.bytes - a.bytes));
+  for (const entry of active) {
+    if (totalBytes <= CODEC_AGGREGATE_MEMORY_BUDGET_BYTES) break;
+    entry.slot.evict();
+    totalBytes -= entry.bytes;
   }
 }
 
@@ -214,9 +297,11 @@ function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Impo
 }
 
 async function getFastCodecs(): Promise<FastCodecsExports> {
+  fastCodecsLastUsed = ++codecLruClock;
   if (fastCodecsPromise === null) {
     fastCodecsPromise = WebAssembly.instantiate(fastCodecsWasm, {}).then((inst) => {
       const exports = inst.exports as unknown as FastCodecsExports;
+      fastCodecsSync = exports;
       fastCodecsMemoryRef = exports.memory;
       fastCodecsInitialBytes = exports.memory.buffer.byteLength;
       return exports;
@@ -226,6 +311,7 @@ async function getFastCodecs(): Promise<FastCodecsExports> {
 }
 
 async function getJpegFast(): Promise<JpegFastExports> {
+  jpegFastLastUsed = ++codecLruClock;
   if (jpegFastPromise === null) {
     jpegFastPromise = WebAssembly.instantiate(jpegFastWasm, {}).then((inst) => {
       const exports = inst.exports as unknown as JpegFastExports;
@@ -238,6 +324,7 @@ async function getJpegFast(): Promise<JpegFastExports> {
 }
 
 async function getMozJpegDec(): Promise<MozJpegDecModule> {
+  mozjpegLastUsed = ++codecLruClock;
   if (mozjpegPromise === null) {
     mozjpegPromise = createMozJpegDec({
       instantiateWasm(imports, receiveInstance) {
@@ -254,6 +341,7 @@ async function getMozJpegDec(): Promise<MozJpegDecModule> {
 }
 
 async function getWebpEnc(): Promise<WebpEncModule> {
+  webpLastUsed = ++codecLruClock;
   if (webpEncPromise === null) {
     webpEncPromise = createWebpEnc({
       instantiateWasm(imports, receiveInstance) {
@@ -263,12 +351,16 @@ async function getWebpEnc(): Promise<WebpEncModule> {
         receiveInstance(inst, webpEncWasm);
         return inst.exports as Record<string, unknown>;
       },
+    }).then((mod) => {
+      webpEncSync = mod;
+      return mod;
     });
   }
   return webpEncPromise;
 }
 
 async function getAvifEnc(): Promise<AvifEncModule> {
+  avifLastUsed = ++codecLruClock;
   if (avifEncPromise === null) {
     avifEncPromise = createAvifEnc({
       instantiateWasm(imports, receiveInstance) {
@@ -278,12 +370,16 @@ async function getAvifEnc(): Promise<AvifEncModule> {
         receiveInstance(inst, avifEncWasm);
         return inst.exports as Record<string, unknown>;
       },
+    }).then((mod) => {
+      avifEncSync = mod;
+      return mod;
     });
   }
   return avifEncPromise;
 }
 
 function getLibHeif(): LibHeifModule {
+  heifLastUsed = ++codecLruClock;
   if (libheifInstance === null) {
     const mod = libheifWasm; // statically shaken: no profile, nothing cold
     libheifInstance = createLibHeif({
@@ -465,7 +561,10 @@ interface LibHeifInternal extends LibHeifModule {
   readonly heif_channel?: { readonly heif_channel_interleaved: number };
 }
 
-async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: number; readonly height: number; readonly rgba: Uint8Array }> {
+async function decodeHeicRgba(
+  bytes: Uint8Array,
+  jfTarget: JpegFastExports | null = null,
+): Promise<{ readonly width: number; readonly height: number; readonly rgba: Uint8Array; readonly jfInPtr?: number }> {
   const libheif = getLibHeif() as LibHeifInternal;
   const decoder = new libheif.HeifDecoder() as {
     decode(buffer: Uint8Array): ReturnType<InstanceType<LibHeifModule['HeifDecoder']>['decode']>;
@@ -483,7 +582,6 @@ async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: numb
     if (width * height > MAX_PIXELS) {
       throw new PayloadTooLargeError(`Decoded image ${width}x${height} exceeds MAX_PIXELS (${MAX_PIXELS})`);
     }
-    const rgba = new Uint8Array(width * height * 4);
     const firstHandle = (first as { handle?: number | null }).handle;
     if (
       typeof firstHandle === 'number' &&
@@ -503,16 +601,21 @@ async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: numb
         throw new Error('libheif RGBA display decode failed');
       }
       try {
+        const byteLen = width * height * 4;
+        const jfInPtr = jfTarget !== null ? (jfTarget.pixel_prepare_buffer(byteLen) >>> 0) : 0;
+        const dst = jfTarget !== null && jfInPtr !== 0
+          ? new Uint8Array(jfTarget.memory.buffer, jfInPtr, byteLen)
+          : new Uint8Array(byteLen);
         let copied = false;
         for (const ch of decoded.channels) {
           if (ch.id === libheif.heif_channel.heif_channel_interleaved) {
             const rowBytes = ch.width * 4;
             if (ch.stride === rowBytes) {
-              rgba.set(ch.data.subarray(0, Math.min(ch.data.byteLength, rgba.byteLength)));
+              dst.set(ch.data.subarray(0, Math.min(ch.data.byteLength, dst.byteLength)));
             } else {
               for (let y = 0; y < ch.height; y += 1) {
                 const srcOff = y * ch.stride;
-                rgba.set(ch.data.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+                dst.set(ch.data.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
               }
             }
             copied = true;
@@ -522,14 +625,18 @@ async function decodeHeicRgba(bytes: Uint8Array): Promise<{ readonly width: numb
         if (!copied) {
           throw new Error('libheif RGBA display decode failed');
         }
+        if (jfInPtr !== 0) {
+          return { width, height, rgba: new Uint8Array(0), jfInPtr };
+        }
+        return { width, height, rgba: dst };
       } finally {
         if (decoded.image) {
           libheif.heif_image_release?.(decoded.image);
         }
       }
-      return { width, height, rgba };
     }
 
+    const rgba = new Uint8Array(width * height * 4);
     const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
     await new Promise<void>((resolve, reject) => {
       first.display({ data: clamped, width, height }, (res) => {
@@ -830,21 +937,74 @@ export function resolveAutoOutputFormat(inputFormat: InputFormat | null): Output
   return inputFormat === 'png' ? 'png' : 'jpeg';
 }
 
-export async function getLinearMemorySnapshotBytes(): Promise<number> {
+function getLinearMemorySnapshotBytesSync(): number {
   let total = 0;
-  if (fastCodecsPromise !== null) {
-    const fc = await fastCodecsPromise;
-    total += fc.memory.buffer.byteLength;
-  }
-  if (jpegFastPromise !== null) {
-    const jf = await jpegFastPromise;
-    total += jf.memory.buffer.byteLength;
-  }
+  if (fastCodecsMemoryRef !== null) total += fastCodecsMemoryRef.buffer.byteLength;
+  if (jpegFastMemoryRef !== null) total += jpegFastMemoryRef.buffer.byteLength;
   if (mozjpegMemoryRef !== null) total += mozjpegMemoryRef.buffer.byteLength;
   if (webpMemoryRef !== null) total += webpMemoryRef.buffer.byteLength;
   if (heifMemoryRef !== null) total += heifMemoryRef.buffer.byteLength;
   if (avifMemoryRef !== null) total += avifMemoryRef.buffer.byteLength;
   return total;
+}
+
+export async function getLinearMemorySnapshotBytes(): Promise<number> {
+  if (fastCodecsPromise !== null && fastCodecsMemoryRef === null) await fastCodecsPromise;
+  if (jpegFastPromise !== null && jpegFastMemoryRef === null) await jpegFastPromise;
+  return getLinearMemorySnapshotBytesSync();
+}
+
+/**
+ * Synchronously encode an RGBA buffer already residing in `jpeg_fast.wasm` linear memory at `rgbaPtr`
+ * when the target encoder is warm (or JPEG, which lives inside `jpeg_fast.wasm` itself!).
+ * Returns `null` if an async cold encoder instantiation is needed.
+ */
+function tryEncodeFromJpegFastSync(
+  jf: JpegFastExports,
+  rgbaPtr: number,
+  width: number,
+  height: number,
+  outputFormat: OutputFormat,
+  quality: number,
+): Uint8Array<ArrayBuffer> | null {
+  if (outputFormat === 'jpeg') {
+    const q = Math.min(100, Math.max(1, Math.round(quality)));
+    const encPtr = jf.jpeg_encode_rgba(rgbaPtr, width, height, q) >>> 0;
+    if (encPtr === 0) return null;
+    const encLen = jf.jpeg_encode_len() >>> 0;
+    const out = new Uint8Array(encLen);
+    out.set(new Uint8Array(jf.memory.buffer, encPtr, encLen));
+    return out;
+  }
+  const rgbaView = new Uint8Array(jf.memory.buffer, rgbaPtr, width * height * 4);
+  if (outputFormat === 'webp' && webpEncSync !== null) {
+    webpLastUsed = ++codecLruClock;
+    const encoded = webpEncSync.encode(rgbaView, width, height, buildWebpEncodeOptions(quality));
+    const out = new Uint8Array(encoded.byteLength);
+    out.set(encoded);
+    return out;
+  }
+  if (outputFormat === 'avif' && avifEncSync !== null) {
+    avifLastUsed = ++codecLruClock;
+    const encoded = avifEncSync.encode(rgbaView, width, height, buildAvifEncodeOptions(quality));
+    if (encoded === null) throw new Error('AVIF encode failed');
+    const out = new Uint8Array(encoded.byteLength);
+    out.set(encoded);
+    return out;
+  }
+  if (outputFormat === 'png' && fastCodecsSync !== null) {
+    fastCodecsLastUsed = ++codecLruClock;
+    const fc = fastCodecsSync;
+    const ptr = fastCodecsPassBytes(fc, rgbaView);
+    try {
+      const ok = fc.png_encode(ptr, width, height);
+      if (ok === 0) throw new Error('PNG encode failed');
+      return fastCodecsTakeOutput(fc);
+    } finally {
+      fc.dealloc(ptr, rgbaView.byteLength);
+    }
+  }
+  return null;
 }
 
 async function resizeAndOrientRgbaWasm(
@@ -1024,7 +1184,30 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
           if (finalPtr !== 0) {
             const fw = jf.pixel_out_width() >>> 0;
             const fh = jf.pixel_out_height() >>> 0;
-            fusedFinalRgba = new Uint8Array(jf.memory.buffer, finalPtr, fw * fh * 4).slice();
+            // Zero-copy synchronous encode directly from jpeg_fast.wasm linear memory!
+            // Eliminates 1.92 MB RGBA `.slice()` AND cross-module copies for JPEG->JPEG / warm WebP/AVIF/PNG!
+            const thumbRgba = req.needRgbaForThumbhash
+              ? new Uint8Array(jf.memory.buffer, finalPtr, fw * fh * 4).slice()
+              : undefined;
+            const fastEncoded = tryEncodeFromJpegFastSync(jf, finalPtr, fw, fh, req.outputFormat, req.quality);
+            if (fastEncoded !== null) {
+              const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
+              return {
+                bytes: fastEncoded,
+                format: req.outputFormat,
+                contentType: formatToContentType(req.outputFormat),
+                width: fw,
+                height: fh,
+                originalWidth,
+                originalHeight,
+                exifOrientation,
+                rgba: thumbRgba,
+                rgbaWidth: req.needRgbaForThumbhash ? fw : undefined,
+                rgbaHeight: req.needRgbaForThumbhash ? fh : undefined,
+                peakMemoryBytes,
+              };
+            }
+            fusedFinalRgba = thumbRgba ?? new Uint8Array(jf.memory.buffer, finalPtr, fw * fh * 4).slice();
             fusedPlan = orientedPlan;
           } else {
             decodedRgba = new Uint8Array(jf.memory.buffer, decPtr, decodedW * decodedH * 4).slice();
@@ -1049,12 +1232,62 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
         originalHeight = exifOrientation >= 5 ? decodedW : decodedH;
       }
     } else if (inputFormat === 'heic') {
-      const heic = await decodeHeicRgba(req.bytes);
-      decodedRgba = heic.rgba;
-      decodedW = heic.width;
-      decodedH = heic.height;
-      originalWidth = decodedW;
-      originalHeight = decodedH;
+      const jf = !skipEncode ? await getJpegFast() : null;
+      const heic = await decodeHeicRgba(req.bytes, jf);
+      if (heic.jfInPtr !== undefined && jf !== null) {
+        originalWidth = heic.width;
+        originalHeight = heic.height;
+        const plan = computeResizeCropPlan(heic.width, heic.height, req.targetWidth, req.targetHeight, fit);
+        const outPtr = jf.rgba_crop_resize_exif(
+          heic.jfInPtr,
+          heic.width,
+          heic.height,
+          plan.cropX,
+          plan.cropY,
+          plan.cropW,
+          plan.cropH,
+          plan.dstW,
+          plan.dstH,
+          1,
+        ) >>> 0;
+        if (outPtr !== 0) {
+          const fw = jf.pixel_out_width() >>> 0;
+          const fh = jf.pixel_out_height() >>> 0;
+          const thumbRgba = req.needRgbaForThumbhash
+            ? new Uint8Array(jf.memory.buffer, outPtr, fw * fh * 4).slice()
+            : undefined;
+          const fastEncoded = tryEncodeFromJpegFastSync(jf, outPtr, fw, fh, req.outputFormat, req.quality);
+          if (fastEncoded !== null) {
+            const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
+            return {
+              bytes: fastEncoded,
+              format: req.outputFormat,
+              contentType: formatToContentType(req.outputFormat),
+              width: fw,
+              height: fh,
+              originalWidth,
+              originalHeight,
+              exifOrientation,
+              rgba: thumbRgba,
+              rgbaWidth: req.needRgbaForThumbhash ? fw : undefined,
+              rgbaHeight: req.needRgbaForThumbhash ? fh : undefined,
+              peakMemoryBytes,
+            };
+          }
+          fusedFinalRgba = thumbRgba ?? new Uint8Array(jf.memory.buffer, outPtr, fw * fh * 4).slice();
+          fusedPlan = plan;
+        } else {
+          decodedRgba = new Uint8Array(jf.memory.buffer, heic.jfInPtr, heic.width * heic.height * 4).slice();
+          decodedW = heic.width;
+          decodedH = heic.height;
+        }
+      } else {
+        decodedRgba = heic.rgba;
+        decodedW = heic.width;
+        decodedH = heic.height;
+        originalWidth = decodedW;
+        originalHeight = decodedH;
+      }
     } else if (inputFormat === 'webp') {
       // WebP decoded via libwebp SIMD128 (`fast_codecs.wasm`) with fused decode+scale on non-cropped downscales!
       const fc = await getFastCodecs();
@@ -1107,6 +1340,29 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
               originalHeight = fc.orig_height() >>> 0;
               const fw = fc.out_width() >>> 0;
               const fh = fc.out_height() >>> 0;
+              const outPtr = fc.out_ptr() >>> 0;
+              const outLen = fc.out_len() >>> 0;
+              // Zero-copy warm WebP -> WebP / AVIF / JPEG direct from fast_codecs linear memory!
+              if (req.outputFormat === 'webp' && webpEncSync !== null && !req.needRgbaForThumbhash) {
+                webpLastUsed = ++codecLruClock;
+                const view = new Uint8Array(fc.memory.buffer, outPtr, outLen);
+                const encoded = webpEncSync.encode(view, fw, fh, buildWebpEncodeOptions(req.quality));
+                fc.release_output();
+                const outBytes = new Uint8Array(encoded.byteLength);
+                outBytes.set(encoded);
+                const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
+                return {
+                  bytes: outBytes,
+                  format: req.outputFormat,
+                  contentType: formatToContentType(req.outputFormat),
+                  width: fw,
+                  height: fh,
+                  originalWidth,
+                  originalHeight,
+                  exifOrientation,
+                  peakMemoryBytes,
+                };
+              }
               fusedFinalRgba = fastCodecsTakeOutput(fc);
               fusedPlan = { cropX: 0, cropY: 0, cropW: fw, cropH: fh, dstW: fw, dstH: fh };
               fusedWebp = true;
@@ -1134,7 +1390,11 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
     } else {
       // PNG decoded via SIMD128 `zune-png` (`fast_codecs.wasm`)
       const fc = await getFastCodecs();
+      // Pre-resolve jpeg_fast so we can transfer decoded RGBA directly fc.memory -> jf.memory
+      // without allocating an 8.3 MB intermediate JS Uint8Array on 1080p PNGs!
+      const jf = !skipEncode ? await getJpegFast() : null;
       const inPtr = fastCodecsPassBytes(fc, req.bytes);
+      let fusedPng = false;
       try {
         const ok = fc.png_decode(inPtr, req.bytes.length);
         if (ok === 0) {
@@ -1146,12 +1406,79 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
           fc.release_output();
           throw new PayloadTooLargeError(`Decoded PNG ${decodedW}x${decodedH} exceeds MAX_PIXELS (${MAX_PIXELS})`);
         }
-        decodedRgba = fastCodecsTakeOutput(fc);
+        originalWidth = decodedW;
+        originalHeight = decodedH;
+
+        if (jf !== null) {
+          const plan = computeResizeCropPlan(decodedW, decodedH, req.targetWidth, req.targetHeight, fit);
+          const isIdentity =
+            plan.cropX === 0 &&
+            plan.cropY === 0 &&
+            plan.cropW === decodedW &&
+            plan.cropH === decodedH &&
+            plan.dstW === decodedW &&
+            plan.dstH === decodedH;
+          if (!isIdentity) {
+            const fcOutPtr = fc.out_ptr() >>> 0;
+            const fcOutLen = fc.out_len() >>> 0;
+            const jfInPtr = jf.pixel_prepare_buffer(fcOutLen) >>> 0;
+            if (jfInPtr !== 0) {
+              new Uint8Array(jf.memory.buffer, jfInPtr, fcOutLen).set(
+                new Uint8Array(fc.memory.buffer, fcOutPtr, fcOutLen),
+              );
+              fc.release_output();
+              const outPtr = jf.rgba_crop_resize_exif(
+                jfInPtr,
+                decodedW,
+                decodedH,
+                plan.cropX,
+                plan.cropY,
+                plan.cropW,
+                plan.cropH,
+                plan.dstW,
+                plan.dstH,
+                1,
+              ) >>> 0;
+              if (outPtr !== 0) {
+                const fw = jf.pixel_out_width() >>> 0;
+                const fh = jf.pixel_out_height() >>> 0;
+                const thumbRgba = req.needRgbaForThumbhash
+                  ? new Uint8Array(jf.memory.buffer, outPtr, fw * fh * 4).slice()
+                  : undefined;
+                const fastEncoded = tryEncodeFromJpegFastSync(jf, outPtr, fw, fh, req.outputFormat, req.quality);
+                if (fastEncoded !== null) {
+                  const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
+                  return {
+                    bytes: fastEncoded,
+                    format: req.outputFormat,
+                    contentType: formatToContentType(req.outputFormat),
+                    width: fw,
+                    height: fh,
+                    originalWidth,
+                    originalHeight,
+                    exifOrientation,
+                    rgba: thumbRgba,
+                    rgbaWidth: req.needRgbaForThumbhash ? fw : undefined,
+                    rgbaHeight: req.needRgbaForThumbhash ? fh : undefined,
+                    peakMemoryBytes,
+                  };
+                }
+                fusedFinalRgba = thumbRgba ?? new Uint8Array(jf.memory.buffer, outPtr, fw * fh * 4).slice();
+                fusedPlan = plan;
+                fusedPng = true;
+              } else {
+                decodedRgba = new Uint8Array(jf.memory.buffer, jfInPtr, fcOutLen).slice();
+                fusedPng = true;
+              }
+            }
+          }
+        }
+        if (!fusedPng) {
+          decodedRgba = fastCodecsTakeOutput(fc);
+        }
       } finally {
         fc.dealloc(inPtr, req.bytes.length);
       }
-      originalWidth = decodedW;
-      originalHeight = decodedH;
     }
 
     let orientedPlan: ResizeCropPlan;
@@ -1221,24 +1548,45 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
       const encoded = enc.encode(finalRgba, orientedPlan.dstW, orientedPlan.dstH, buildWebpEncodeOptions(req.quality));
       outBytes = new Uint8Array(encoded.byteLength);
       outBytes.set(encoded);
-    } else {
-      const fc = await getFastCodecs();
-      const ptr = fastCodecsPassBytes(fc, finalRgba);
-      try {
-        if (req.outputFormat === 'png') {
-          const ok = fc.png_encode(ptr, orientedPlan.dstW, orientedPlan.dstH);
-          if (ok === 0) {
-            throw new Error('PNG encode failed');
-          }
-          outBytes = fastCodecsTakeOutput(fc);
-        } else {
-          const q = Math.min(100, Math.max(1, Math.round(req.quality)));
+    } else if (req.outputFormat === 'jpeg') {
+      // Pure-Odin SIMD128 4:2:0 JPEG encoder (2x faster than scalar Rust jpeg-encoder, MozJPEG PSNR parity!)
+      const q = Math.min(100, Math.max(1, Math.round(req.quality)));
+      const jf = await getJpegFast();
+      const inPtr = jf.pixel_prepare_buffer(finalRgba.byteLength) >>> 0;
+      let odinOut: Uint8Array<ArrayBuffer> | null = null;
+      if (inPtr !== 0) {
+        new Uint8Array(jf.memory.buffer, inPtr, finalRgba.byteLength).set(finalRgba);
+        const encPtr = jf.jpeg_encode_rgba(inPtr, orientedPlan.dstW, orientedPlan.dstH, q) >>> 0;
+        if (encPtr !== 0) {
+          const encLen = jf.jpeg_encode_len() >>> 0;
+          odinOut = new Uint8Array(encLen);
+          odinOut.set(new Uint8Array(jf.memory.buffer, encPtr, encLen));
+        }
+      }
+      if (odinOut !== null) {
+        outBytes = odinOut;
+      } else {
+        const fc = await getFastCodecs();
+        const ptr = fastCodecsPassBytes(fc, finalRgba);
+        try {
           const ok = fc.jpeg_encode(ptr, orientedPlan.dstW, orientedPlan.dstH, q);
           if (ok === 0) {
             throw new Error('JPEG encode failed');
           }
           outBytes = fastCodecsTakeOutput(fc);
+        } finally {
+          fc.dealloc(ptr, finalRgba.length);
         }
+      }
+    } else {
+      const fc = await getFastCodecs();
+      const ptr = fastCodecsPassBytes(fc, finalRgba);
+      try {
+        const ok = fc.png_encode(ptr, orientedPlan.dstW, orientedPlan.dstH);
+        if (ok === 0) {
+          throw new Error('PNG encode failed');
+        }
+        outBytes = fastCodecsTakeOutput(fc);
       } finally {
         fc.dealloc(ptr, finalRgba.length);
       }

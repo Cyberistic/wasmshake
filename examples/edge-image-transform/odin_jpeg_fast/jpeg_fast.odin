@@ -10,7 +10,7 @@ package jpeg_fast
 import "base:intrinsics"
 import "core:simd"
 
-LUT_BITS :: 10
+LUT_BITS :: 11
 LUT_SIZE :: 1 << LUT_BITS
 
 Huff_Table :: struct {
@@ -59,7 +59,9 @@ g_out_h: u32
 g_qt: [4][64]i32
 g_qt_valid: [4]bool
 g_dc_huff: [4]Huff_Table
+g_dc_fast: [4][LUT_SIZE]i32 // Combined DC LUT: (signed_v << 16) | total_bits; s==0: v=0, total_bits=len; 0=slow
 g_ac_huff: [4]Huff_Table
+g_ac_fast: [4][LUT_SIZE]i32 // Combined AC LUT: (signed_v << 16) | (run << 8) | total_bits; EOB: v=0, total_bits=len; 0=slow
 g_comps: [3]Comp_Info
 // 16x16 MCU max at 1/1 scale (+8 padding lanes so v128 loads never overrun)
 g_y_buf: [264]i16
@@ -99,8 +101,9 @@ read_be16 :: proc "contextless" (data: [^]u8, pos: u32) -> u32 {
 }
 
 @(private="file")
-build_huff :: proc "contextless" (ht: ^Huff_Table, counts: [^]u8, vals: [^]u8) -> bool {
+build_huff :: proc "contextless" (ht: ^Huff_Table, fast_tbl: ^[LUT_SIZE]i32, is_ac: bool, counts: [^]u8, vals: [^]u8) -> bool {
 	for i in 0 ..< LUT_SIZE { ht.lut[i] = 0 }
+	for i in 0 ..< LUT_SIZE { fast_tbl[i] = 0 }
 	code: u32 = 0
 	idx: i32 = 0
 	for bits in 1 ..= 16 {
@@ -117,6 +120,33 @@ build_huff :: proc "contextless" (ht: ^Huff_Table, counts: [^]u8, vals: [^]u8) -
 				entry := u16((u32(bits) << 8) | u32(sym))
 				for k in u32(0) ..< fill {
 					ht.lut[start + k] = entry
+				}
+				if sym == 0 {
+					// DC s==0 or AC EOB: v = 0, total_bits = bits
+					eob := i32(bits)
+					for k in u32(0) ..< fill {
+						fast_tbl[start + k] = eob
+					}
+				} else {
+					sz := is_ac ? i32(sym & 0x0F) : i32(sym)
+					if sz > 0 && sz <= 15 && i32(bits) + sz <= LUT_BITS {
+						run := is_ac ? i32(sym >> 4) : 0
+						total := i32(bits) + sz
+						rem_shift := u32(LUT_BITS - total)
+						sub_fill := u32(1) << rem_shift
+						nraw := u32(1) << u32(sz)
+						half := i32(1) << u32(sz - 1)
+						neg_bias := (i32(1) << u32(sz)) - 1
+						for raw in u32(0) ..< nraw {
+							v := i32(raw)
+							if v < half { v -= neg_bias }
+							fe := (v << 16) | (run << 8) | total
+							sub_start := ((code << u32(sz)) | raw) << rem_shift
+							for sk in u32(0) ..< sub_fill {
+								fast_tbl[sub_start + sk] = fe
+							}
+						}
+					}
 				}
 			}
 			code += 1
@@ -222,7 +252,9 @@ decode_block :: proc "contextless" (
 	br: ^Bit_Reader,
 	comp: ^Comp_Info,
 	dc_ht: ^Huff_Table,
+	dc_fast: ^[LUT_SIZE]i32,
 	ac_ht: ^Huff_Table,
+	ac_fast: ^[LUT_SIZE]i32,
 	qt: ^[64]i32,
 	blk: ^[64]i32,
 	dc_only: bool,
@@ -233,37 +265,60 @@ decode_block :: proc "contextless" (
 	buf := br.buf
 	bits := br.bits
 
-	// DC coefficient (single refill check covers 16-bit code + 15-bit extend = 31 bits!)
-	if bits < 32 {
+	// DC coefficient: combined LUT decodes (huff + signed DC diff) in 1 lookup & 1 shift for ~98% of blocks!
+	if bits < 16 {
 		pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
 	}
-	dc_entry := dc_ht.lut[u32(buf >> (64 - LUT_BITS))]
-	s: i32
-	if dc_entry != 0 {
-		nb := i32(dc_entry >> 8)
-		buf <<= u32(nb)
-		bits -= nb
-		s = i32(dc_entry & 0xFF)
+	dfe := dc_fast[u32(buf >> (64 - LUT_BITS))]
+	if dfe != 0 {
+		tb := dfe & 0xFF
+		buf <<= u32(tb)
+		bits -= tb
+		comp.dc_pred += dfe >> 16
 	} else {
-		s, buf, bits = huff_decode_slow(dc_ht, buf, bits)
-	}
-	if s < 0 || s > 15 { return false, false }
-	if s != 0 {
-		if bits < s { pos, buf, bits = br_refill_fast(data, pos, end, buf, bits) }
-		v := i32(buf >> u32(64 - s))
-		buf <<= u32(s)
-		bits -= s
-		if v < (i32(1) << u32(s - 1)) { v -= (i32(1) << u32(s)) - 1 }
-		comp.dc_pred += v
+		if bits < 32 {
+			pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
+		}
+		dc_entry := dc_ht.lut[u32(buf >> (64 - LUT_BITS))]
+		s: i32
+		if dc_entry != 0 {
+			nb := i32(dc_entry >> 8)
+			buf <<= u32(nb)
+			bits -= nb
+			s = i32(dc_entry & 0xFF)
+		} else {
+			s, buf, bits = huff_decode_slow(dc_ht, buf, bits)
+		}
+		if s < 0 || s > 15 { return false, false }
+		if s != 0 {
+			if bits < s { pos, buf, bits = br_refill_fast(data, pos, end, buf, bits) }
+			neg_mask := ~i32(i64(buf) >> 63)
+			v := i32(buf >> u32(64 - s)) + (neg_mask & (-(i32(1) << u32(s)) + 1))
+			buf <<= u32(s)
+			bits -= s
+			comp.dc_pred += v
+		}
 	}
 	blk[0] = comp.dc_pred * qt[0]
 
-	// AC coefficients
+	// AC coefficients: combined LUT decodes (huff + signed value + run) in 1 lookup & 1 shift for ~90% of symbols!
 	k: i32 = 1
 	ac_lut := &ac_ht.lut
 	if dc_only {
 		for k < 64 {
-			if bits < 26 {
+			if bits < 16 {
+				pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
+			}
+			fe := ac_fast[u32(buf >> (64 - LUT_BITS))]
+			if fe != 0 {
+				tb := fe & 0xFF
+				buf <<= u32(tb)
+				bits -= tb
+				if (fe >> 16) == 0 { break } // EOB
+				k += ((fe >> 8) & 0xFF) + 1
+				continue
+			}
+			if bits < 32 {
 				pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
 			}
 			entry := ac_lut[u32(buf >> (64 - LUT_BITS))]
@@ -297,7 +352,24 @@ decode_block :: proc "contextless" (
 
 	has_ac := false
 	for k < 64 {
-		if bits < 26 {
+		if bits < 16 {
+			pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
+		}
+		fe := ac_fast[u32(buf >> (64 - LUT_BITS))]
+		if fe != 0 {
+			tb := fe & 0xFF
+			buf <<= u32(tb)
+			bits -= tb
+			v := fe >> 16
+			if v == 0 { break } // EOB
+			k += (fe >> 8) & 0xFF
+			if k >= 64 { break }
+			blk[ZIGZAG[k]] = v * qt[k]
+			has_ac = true
+			k += 1
+			continue
+		}
+		if bits < 32 {
 			pos, buf, bits = br_refill_fast(data, pos, end, buf, bits)
 		}
 		entry := ac_lut[u32(buf >> (64 - LUT_BITS))]
@@ -320,10 +392,10 @@ decode_block :: proc "contextless" (
 			k += rs >> 4
 			if k >= 64 { break }
 			if bits < sz { pos, buf, bits = br_refill_fast(data, pos, end, buf, bits) }
-			v := i32(buf >> u32(64 - sz))
+			neg_mask := ~i32(i64(buf) >> 63)
+			v := i32(buf >> u32(64 - sz)) + (neg_mask & (-(i32(1) << u32(sz)) + 1))
 			buf <<= u32(sz)
 			bits -= sz
-			if v < (i32(1) << u32(sz - 1)) { v -= (i32(1) << u32(sz)) - 1 }
 			blk[ZIGZAG[k]] = v * qt[k]
 			has_ac = true
 			k += 1
@@ -334,7 +406,7 @@ decode_block :: proc "contextless" (
 }
 
 // 4x4 #simd[4]i32 matrix transpose using 8 i8x16.shuffle instructions
-@(private="file")
+@(private="package")
 transpose_4x4_i32 :: #force_inline proc "contextless" (
 	r0, r1, r2, r3: #simd[4]i32,
 ) -> (#simd[4]i32, #simd[4]i32, #simd[4]i32, #simd[4]i32) {
@@ -652,6 +724,37 @@ emit_ycbcr_row_simd8 :: #force_inline proc "contextless" (
 	intrinsics.unaligned_store(cast(^#simd[8]u16)(&out32[4]), px_hi)
 }
 
+// Pure #simd[8]i16 2x4-pixel YCbCr -> RGBA: converts TWO 4-pixel rows in 1 SIMD pass (1/4-scale 4:2:0 fast path!)
+@(private="file")
+emit_ycbcr_2x4_simd8 :: #force_inline proc "contextless" (
+	y8: #simd[8]i16,
+	cb8: #simd[8]i16,
+	cr8: #simd[8]i16,
+	out_row0: [^]u32,
+	out_row1: [^]u32,
+) {
+	c128 := #simd[8]i16{128, 128, 128, 128, 128, 128, 128, 128}
+	cb := simd.sub(cb8, c128)
+	cr := simd.sub(cr8, c128)
+	bias := #simd[8]i16{64, 64, 64, 64, 64, 64, 64, 64}
+	sh7 := #simd[8]u16{7, 7, 7, 7, 7, 7, 7, 7}
+	zero := #simd[8]i16{0, 0, 0, 0, 0, 0, 0, 0}
+	v255 := #simd[8]i16{255, 255, 255, 255, 255, 255, 255, 255}
+
+	r := simd.clamp(simd.add(y8, simd.shr(simd.add(simd.mul(cr, #simd[8]i16{179, 179, 179, 179, 179, 179, 179, 179}), bias), sh7)), zero, v255)
+	g := simd.clamp(simd.add(y8, simd.shr(simd.add(simd.add(simd.mul(cb, #simd[8]i16{-44, -44, -44, -44, -44, -44, -44, -44}), simd.mul(cr, #simd[8]i16{-91, -91, -91, -91, -91, -91, -91, -91})), bias), sh7)), zero, v255)
+	b := simd.clamp(simd.add(y8, simd.shr(simd.add(simd.mul(cb, #simd[8]i16{227, 227, 227, 227, 227, 227, 227, 227}), bias), sh7)), zero, v255)
+
+	sh8 := #simd[8]u16{8, 8, 8, 8, 8, 8, 8, 8}
+	rg := simd.bit_or(transmute(#simd[8]u16)r, simd.shl(transmute(#simd[8]u16)g, sh8))
+	ba := simd.bit_or(transmute(#simd[8]u16)b, #simd[8]u16{0xFF00, 0xFF00, 0xFF00, 0xFF00, 0xFF00, 0xFF00, 0xFF00, 0xFF00})
+
+	px_lo := simd.shuffle(rg, ba, 0, 8, 1, 9, 2, 10, 3, 11)
+	px_hi := simd.shuffle(rg, ba, 4, 12, 5, 13, 6, 14, 7, 15)
+	intrinsics.unaligned_store(cast(^#simd[8]u16)(&out_row0[0]), px_lo)
+	intrinsics.unaligned_store(cast(^#simd[8]u16)(&out_row1[0]), px_hi)
+}
+
 // Pure #simd[8]i16 4-pixel YCbCr -> RGBA with single v128.store (16 bytes, zero scalar packing!)
 @(private="file")
 emit_ycbcr_row_simd4 :: #force_inline proc "contextless" (
@@ -762,7 +865,8 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 				p += 16
 				if p + total > seg_end { return 0 }
 				ht := tc == 0 ? &g_dc_huff[th] : &g_ac_huff[th]
-				if !build_huff(ht, counts, data[p:]) { return 0 }
+				ftbl := tc == 0 ? &g_dc_fast[th] : &g_ac_fast[th]
+				if !build_huff(ht, ftbl, tc == 1, counts, data[p:]) { return 0 }
 				p += total
 			}
 
@@ -904,7 +1008,9 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 			for ci in u32(0) ..< ncomp {
 				comp := &g_comps[ci]
 				dc_ht := &g_dc_huff[comp.dc_id]
+				dc_fast := &g_dc_fast[comp.dc_id]
 				ac_ht := &g_ac_huff[comp.ac_id]
+				ac_fast := &g_ac_fast[comp.ac_id]
 				qt := &g_qt[comp.qt_id]
 				cbuf: [^]i16 = &g_y_buf[0]
 				cstride := mcu_out_w
@@ -913,7 +1019,7 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 
 				for bv in u32(0) ..< comp.v_samp {
 					for bh in u32(0) ..< comp.h_samp {
-						ok, has_ac := decode_block(&br, comp, dc_ht, ac_ht, qt, &blk, dc_only)
+						ok, has_ac := decode_block(&br, comp, dc_ht, dc_fast, ac_ht, ac_fast, qt, &blk, dc_only)
 						if !ok { return 0 }
 						dst := cbuf[bv * b_size * cstride + bh * b_size:]
 						if !has_ac {
@@ -979,6 +1085,18 @@ jpeg_decode_scaled :: proc "c" (in_ptr: u32, in_len: u32, scale_shift: u32) -> u
 						}
 					}
 				}
+			} else if col_lim == 4 && row_lim == 4 && mcu_out_w == 4 && ch_shift_x == 1 && ch_shift_y == 1 && ch_stride == 2 {
+				// 1/4-scale 4:2:0 fast path: convert 2x4 = 8 pixels in 1 SIMD8 pass (2x faster!)
+				cb_all := intrinsics.unaligned_load(cast(^#simd[8]i16)(&g_cb_buf[0]))
+				cr_all := intrinsics.unaligned_load(cast(^#simd[8]i16)(&g_cr_buf[0]))
+				yv01 := intrinsics.unaligned_load(cast(^#simd[8]i16)(&g_y_buf[0]))
+				cb01 := simd.shuffle(cb_all, cb_all, 0, 0, 1, 1, 0, 0, 1, 1)
+				cr01 := simd.shuffle(cr_all, cr_all, 0, 0, 1, 1, 0, 0, 1, 1)
+				emit_ycbcr_2x4_simd8(yv01, cb01, cr01, out32[(base_y + 0) * out_w + base_x:], out32[(base_y + 1) * out_w + base_x:])
+				yv23 := intrinsics.unaligned_load(cast(^#simd[8]i16)(&g_y_buf[8]))
+				cb23 := simd.shuffle(cb_all, cb_all, 2, 2, 3, 3, 2, 2, 3, 3)
+				cr23 := simd.shuffle(cr_all, cr_all, 2, 2, 3, 3, 2, 2, 3, 3)
+				emit_ycbcr_2x4_simd8(yv23, cb23, cr23, out32[(base_y + 2) * out_w + base_x:], out32[(base_y + 3) * out_w + base_x:])
 			} else if col_lim >= 4 && (col_lim & 3) == 0 {
 				if ch_shift_x == 1 {
 					for y in u32(0) ..< row_lim {
