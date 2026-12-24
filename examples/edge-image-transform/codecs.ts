@@ -1,25 +1,17 @@
 // Cloudflare Workers `workerd`-native Wasm Image Codec Layer (WasmShake v0.10.0)
-// - Static `CompiledWasm` module imports ONLY (ZERO runtime WebAssembly.compile / WebAssembly.Module!)
-// - ZERO Node.js built-ins or polyfills
-// - Inputs:  PNG (zune-png SIMD128), JPEG (Odin SIMD128 + MozJPEG fallback), WebP (libwebp SIMD128), Apple `.heic`
-// - Outputs: AVIF (shaken libaom!), WebP (libwebp SIMD128), PNG (fdeflate SIMD128), JPEG (jpeg-encoder 4:2:0)
+// - 100% STATIC `CompiledWasm` module imports ONLY (ZERO cold splits, ZERO runtime WebAssembly.compile / WebAssembly.Module!)
+// - ZERO Node.js built-ins or polyfills; ZERO Emscripten glue for WebP, AVIF, HEIC, PNG, or fast JPEG
+// - Inputs:  PNG (zune-png SIMD128), JPEG (Odin SIMD128 + MozJPEG fallback), WebP (libwebp 1.6.0 SIMD128), Apple `.heic` (libheif+libde265 SIMD128)
+// - Outputs: AVIF (static 0-import libaom v3.12.1 SIMD128), WebP (embedded libwebp 1.6.0 SIMD128 + zero-copy YUV420 transcode), PNG (fdeflate SIMD128), JPEG (Odin SIMD128 4:2:0)
 // - Features: EXIF Orientation 1..8 auto-rotate, `fit=contain|cover|scale-down` center-crop + separable
 //             Lanczos3/area resampling, `MAX_PIXELS` DoS guard (413 Payload Too Large)
 
 import fastCodecsWasm from './wasm/fast_codecs.wasm';
 import jpegFastWasm from './wasm/jpeg_fast.wasm';
 import mozjpegDecWasm from './wasm/mozjpeg_dec.wasm';
-import webpEncWasm from './wasm/webp_enc.wasm';
 import libheifWasm from './wasm/libheif.wasm';
 import avifEncWasm from './wasm/avif_enc.wasm';
-// Cold halves of the split (profile-shaken) codecs: loaded synchronously on first use.
-import webpEncColdWasm from './wasm/webp_enc_cold.wasm';
-import avifEncColdWasm from './wasm/avif_enc_cold.wasm';
-import { instantiateSplitModulesSync } from '../../packages/wasmshake-plugin/split-runtime.mjs';
 import createMozJpegDec, { type MozJpegDecModule } from './vendor/mozjpeg_dec.mjs';
-import createWebpEnc, { type WebpEncModule, type WebpEncodeOptions } from './vendor/webp_enc.mjs';
-import createLibHeif, { type LibHeifModule } from './vendor/libheif.mjs';
-import createAvifEnc, { type AvifEncModule, type AvifEncodeOptions } from './vendor/avif_enc.mjs';
 import { applyExifOrientationRgba, parseJpegExifOrientation, type ExifOrientation } from './exif';
 
 export type OutputFormat = 'avif' | 'webp' | 'png' | 'jpeg';
@@ -90,6 +82,62 @@ interface FastCodecsExports {
     dstW: number,
     dstH: number,
   ): number;
+  webp_encode(rgbaPtr: number, width: number, height: number, quality: number): number;
+  webp_encode_opts(
+    rgbaPtr: number,
+    width: number,
+    height: number,
+    quality: number,
+    method: number,
+    lossless: number,
+  ): number;
+  webp_encode_yuv420(yuvPtr: number, width: number, height: number, quality: number, method: number): number;
+  webp_encode_yuv420_planes(
+    yPtr: number,
+    uPtr: number,
+    vPtr: number,
+    yStride: number,
+    uvStride: number,
+    width: number,
+    height: number,
+    quality: number,
+    method: number,
+  ): number;
+  webp_transcode_opts(
+    inPtr: number,
+    inLen: number,
+    cropX: number,
+    cropY: number,
+    cropW: number,
+    cropH: number,
+    dstW: number,
+    dstH: number,
+    quality: number,
+    method: number,
+  ): number;
+}
+
+interface AvifEncExports {
+  readonly memory: WebAssembly.Memory;
+  _initialize?(): void;
+  alloc(size: number): number;
+  dealloc(ptr: number, size: number): void;
+  out_ptr(): number;
+  out_len(): number;
+  release_output(): void;
+  avif_encode(rgbaPtr: number, width: number, height: number, quality: number, speed: number): number;
+}
+
+interface LibHeifExports {
+  readonly memory: WebAssembly.Memory;
+  _initialize?(): void;
+  alloc(size: number): number;
+  dealloc(ptr: number, size: number): void;
+  out_ptr(): number;
+  out_width(): number;
+  out_height(): number;
+  release_output(): void;
+  heic_decode(inPtr: number, inLen: number): number;
 }
 
 interface JpegFastExports {
@@ -123,23 +171,19 @@ let fastCodecsPromise: Promise<FastCodecsExports> | null = null;
 let fastCodecsSync: FastCodecsExports | null = null;
 let jpegFastPromise: Promise<JpegFastExports> | null = null;
 let mozjpegPromise: Promise<MozJpegDecModule> | null = null;
-let webpEncPromise: Promise<WebpEncModule> | null = null;
-let webpEncSync: WebpEncModule | null = null;
-let avifEncPromise: Promise<AvifEncModule> | null = null;
-let avifEncSync: AvifEncModule | null = null;
-let libheifInstance: LibHeifModule | null = null;
+let avifEncPromise: Promise<AvifEncExports> | null = null;
+let avifEncSync: AvifEncExports | null = null;
+let libheifPromise: Promise<LibHeifExports> | null = null;
 
 let fastCodecsMemoryRef: WebAssembly.Memory | null = null;
 let jpegFastMemoryRef: WebAssembly.Memory | null = null;
 let mozjpegMemoryRef: WebAssembly.Memory | null = null;
-let webpMemoryRef: WebAssembly.Memory | null = null;
 let heifMemoryRef: WebAssembly.Memory | null = null;
 let avifMemoryRef: WebAssembly.Memory | null = null;
 
 let fastCodecsInitialBytes = 0;
 let jpegFastInitialBytes = 0;
 let mozjpegInitialBytes = 0;
-let webpInitialBytes = 0;
 let heifInitialBytes = 0;
 let avifInitialBytes = 0;
 
@@ -147,7 +191,6 @@ let codecLruClock = 0;
 let fastCodecsLastUsed = 0;
 let jpegFastLastUsed = 0;
 let mozjpegLastUsed = 0;
-let webpLastUsed = 0;
 let heifLastUsed = 0;
 let avifLastUsed = 0;
 
@@ -195,23 +238,11 @@ function getCodecSlots(): CodecSlotInfo[] {
       },
     },
     {
-      mem: webpMemoryRef,
-      initialBytes: webpInitialBytes,
-      lastUsed: webpLastUsed,
-      evict: () => {
-        webpEncPromise = null;
-        webpEncSync = null;
-        webpMemoryRef = null;
-        webpInitialBytes = 0;
-        webpLastUsed = 0;
-      },
-    },
-    {
       mem: heifMemoryRef,
       initialBytes: heifInitialBytes,
       lastUsed: heifLastUsed,
       evict: () => {
-        libheifInstance = null;
+        libheifPromise = null;
         heifMemoryRef = null;
         heifInitialBytes = 0;
         heifLastUsed = 0;
@@ -263,21 +294,6 @@ export function evictOversizedCodecs(): void {
     entry.slot.evict();
     totalBytes -= entry.bytes;
   }
-}
-
-// WebP encoder and AVIF encoder are profile-shaken and split (`--on-cold=split`, proven fail-stop by
-// `wasmshake verify-shake --secondary`): code the training used is in <codec>.wasm, the rest in
-// <codec>_cold.wasm, which loads synchronously the first time any of it is needed. Nothing traps
-// on unusual inputs; the first one per isolate just pays the cold load, which is logged with the
-// stack so `npm run heal` can move that code into the hot half on the next build.
-function onColdLoad(codec: string) {
-  return (stack: string | undefined): void => {
-    console.error(JSON.stringify({ event: 'wasmshake.cold_load', codec, stack: stack ?? '' }));
-  };
-}
-
-function splitInstance(codec: string, hot: WebAssembly.Module, cold: WebAssembly.Module, imports: WebAssembly.Imports): WebAssembly.Instance {
-  return instantiateSplitModulesSync(hot, cold, imports, { onColdLoad: onColdLoad(codec) }).instance;
 }
 
 function findMemoryExport(inst: WebAssembly.Instance, imports?: WebAssembly.Imports): WebAssembly.Memory | null {
@@ -340,59 +356,76 @@ async function getMozJpegDec(): Promise<MozJpegDecModule> {
   return mozjpegPromise;
 }
 
-async function getWebpEnc(): Promise<WebpEncModule> {
-  webpLastUsed = ++codecLruClock;
-  if (webpEncPromise === null) {
-    webpEncPromise = createWebpEnc({
-      instantiateWasm(imports, receiveInstance) {
-        const inst = splitInstance('webp_enc', webpEncWasm, webpEncColdWasm, imports);
-        webpMemoryRef = findMemoryExport(inst, imports);
-        webpInitialBytes = webpMemoryRef?.buffer.byteLength ?? 0;
-        receiveInstance(inst, webpEncWasm);
-        return inst.exports as Record<string, unknown>;
-      },
-    }).then((mod) => {
-      webpEncSync = mod;
-      return mod;
-    });
-  }
-  return webpEncPromise;
-}
-
-async function getAvifEnc(): Promise<AvifEncModule> {
+async function getAvifEnc(): Promise<AvifEncExports> {
   avifLastUsed = ++codecLruClock;
   if (avifEncPromise === null) {
-    avifEncPromise = createAvifEnc({
-      instantiateWasm(imports, receiveInstance) {
-        const inst = splitInstance('avif_enc', avifEncWasm, avifEncColdWasm, imports);
-        avifMemoryRef = findMemoryExport(inst, imports);
-        avifInitialBytes = avifMemoryRef?.buffer.byteLength ?? 0;
-        receiveInstance(inst, avifEncWasm);
-        return inst.exports as Record<string, unknown>;
-      },
-    }).then((mod) => {
-      avifEncSync = mod;
-      return mod;
+    avifEncPromise = WebAssembly.instantiate(avifEncWasm, {}).then((inst) => {
+      const exports = inst.exports as unknown as AvifEncExports;
+      exports._initialize?.();
+      avifEncSync = exports;
+      avifMemoryRef = exports.memory;
+      avifInitialBytes = exports.memory.buffer.byteLength;
+      return exports;
     });
   }
   return avifEncPromise;
 }
 
-function getLibHeif(): LibHeifModule {
-  heifLastUsed = ++codecLruClock;
-  if (libheifInstance === null) {
-    const mod = libheifWasm; // statically shaken: no profile, nothing cold
-    libheifInstance = createLibHeif({
-      instantiateWasm(imports, receiveInstance) {
-        const inst = new WebAssembly.Instance(mod, imports);
-        heifMemoryRef = findMemoryExport(inst, imports);
-        heifInitialBytes = heifMemoryRef?.buffer.byteLength ?? 0;
-        receiveInstance(inst, mod);
-        return inst.exports as Record<string, unknown>;
+function createNoopWasiImports(getMemory: () => WebAssembly.Memory | null): WebAssembly.Imports {
+  const EBADF = 8;
+  return {
+    wasi_snapshot_preview1: {
+      environ_get: (): number => 0,
+      environ_sizes_get: (countPtr: number, bufSizePtr: number): number => {
+        const mem = getMemory();
+        if (mem !== null) {
+          const dv = new DataView(mem.buffer);
+          dv.setUint32(countPtr >>> 0, 0, true);
+          dv.setUint32(bufSizePtr >>> 0, 0, true);
+        }
+        return 0;
       },
+      fd_close: (): number => 0,
+      fd_fdstat_get: (): number => EBADF,
+      fd_prestat_get: (): number => EBADF,
+      fd_prestat_dir_name: (): number => EBADF,
+      fd_read: (): number => EBADF,
+      fd_seek: (): number => EBADF,
+      fd_write: (_fd: number, iovs: number, iovsLen: number, nwrittenPtr: number): number => {
+        const mem = getMemory();
+        if (mem !== null) {
+          const dv = new DataView(mem.buffer);
+          let written = 0;
+          for (let i = 0; i < (iovsLen >>> 0); i += 1) {
+            written += dv.getUint32(((iovs >>> 0) + i * 8 + 4) >>> 0, true);
+          }
+          dv.setUint32(nwrittenPtr >>> 0, written >>> 0, true);
+        }
+        return 0;
+      },
+      path_unlink_file: (): number => EBADF,
+      proc_exit: (code: number): never => {
+        throw new Error(`libheif WASI proc_exit(${code})`);
+      },
+    },
+  };
+}
+
+async function getLibHeif(): Promise<LibHeifExports> {
+  heifLastUsed = ++codecLruClock;
+  if (libheifPromise === null) {
+    let memRef: WebAssembly.Memory | null = null;
+    const imports = createNoopWasiImports(() => memRef);
+    libheifPromise = WebAssembly.instantiate(libheifWasm, imports).then((inst) => {
+      const exports = inst.exports as unknown as LibHeifExports;
+      memRef = exports.memory;
+      exports._initialize?.();
+      heifMemoryRef = exports.memory;
+      heifInitialBytes = exports.memory.buffer.byteLength;
+      return exports;
     });
   }
-  return libheifInstance;
+  return libheifPromise;
 }
 
 /** Detect image container format from magic bytes (PNG, JPEG, WebP, Apple HEIC/HEIF). */
@@ -534,126 +567,48 @@ function fastCodecsTakeOutput(fc: FastCodecsExports): Uint8Array<ArrayBuffer> {
   return copy;
 }
 
-interface LibHeifDecodedChannel {
-  readonly id: number;
-  readonly stride: number;
-  readonly width: number;
-  readonly height: number;
-  readonly data: Uint8Array;
-}
-
-interface LibHeifDecodedImage {
-  readonly code?: number;
-  readonly image: number;
-  readonly channels: readonly LibHeifDecodedChannel[];
-}
-
-interface LibHeifInternal extends LibHeifModule {
-  heif_context_free?(ctx: number): void;
-  heif_image_release?(img: number): void;
-  heif_js_decode_image2?(
-    handle: number,
-    colorspace: number,
-    chroma: number,
-  ): LibHeifDecodedImage | Promise<LibHeifDecodedImage | null> | null;
-  readonly heif_colorspace?: { readonly heif_colorspace_RGB: number };
-  readonly heif_chroma?: { readonly heif_chroma_interleaved_RGBA: number };
-  readonly heif_channel?: { readonly heif_channel_interleaved: number };
-}
-
 async function decodeHeicRgba(
   bytes: Uint8Array,
   jfTarget: JpegFastExports | null = null,
 ): Promise<{ readonly width: number; readonly height: number; readonly rgba: Uint8Array; readonly jfInPtr?: number }> {
-  const libheif = getLibHeif() as LibHeifInternal;
-  const decoder = new libheif.HeifDecoder() as {
-    decode(buffer: Uint8Array): ReturnType<InstanceType<LibHeifModule['HeifDecoder']>['decode']>;
-    decoder?: number | null;
-  };
-  let images: ReturnType<InstanceType<LibHeifModule['HeifDecoder']>['decode']> = [];
+  const heif = await getLibHeif();
+  const inPtr = heif.alloc(bytes.byteLength) >>> 0;
+  if (inPtr === 0 && bytes.byteLength > 0) {
+    throw new Error('libheif allocation failed');
+  }
   try {
-    images = decoder.decode(bytes);
-    const first = images[0];
-    if (first === undefined) {
+    new Uint8Array(heif.memory.buffer, inPtr, bytes.byteLength).set(bytes);
+    const ok = heif.heic_decode(inPtr, bytes.byteLength);
+    if (ok === 0) {
+      throw new Error('libheif RGBA decode failed');
+    }
+    const width = heif.out_width() >>> 0;
+    const height = heif.out_height() >>> 0;
+    const outPtr = heif.out_ptr() >>> 0;
+    if (width === 0 || height === 0 || outPtr === 0) {
+      heif.release_output();
       throw new Error('HEIC stream contained no decodable image');
     }
-    const width = first.get_width();
-    const height = first.get_height();
     if (width * height > MAX_PIXELS) {
+      heif.release_output();
       throw new PayloadTooLargeError(`Decoded image ${width}x${height} exceeds MAX_PIXELS (${MAX_PIXELS})`);
     }
-    const firstHandle = (first as { handle?: number | null }).handle;
-    if (
-      typeof firstHandle === 'number' &&
-      firstHandle !== 0 &&
-      typeof libheif.heif_js_decode_image2 === 'function' &&
-      libheif.heif_colorspace !== undefined &&
-      libheif.heif_chroma !== undefined &&
-      libheif.heif_channel !== undefined
-    ) {
-      // Direct decode avoids libheif's setTimeout(..., 0) wrapper and per-row `.slice()` allocations.
-      const decoded = await libheif.heif_js_decode_image2(
-        firstHandle,
-        libheif.heif_colorspace.heif_colorspace_RGB,
-        libheif.heif_chroma.heif_chroma_interleaved_RGBA,
-      );
-      if (decoded === null || decoded === undefined || (decoded.code !== undefined && decoded.code !== 0)) {
-        throw new Error('libheif RGBA display decode failed');
-      }
-      try {
-        const byteLen = width * height * 4;
-        const jfInPtr = jfTarget !== null ? (jfTarget.pixel_prepare_buffer(byteLen) >>> 0) : 0;
-        const dst = jfTarget !== null && jfInPtr !== 0
-          ? new Uint8Array(jfTarget.memory.buffer, jfInPtr, byteLen)
-          : new Uint8Array(byteLen);
-        let copied = false;
-        for (const ch of decoded.channels) {
-          if (ch.id === libheif.heif_channel.heif_channel_interleaved) {
-            const rowBytes = ch.width * 4;
-            if (ch.stride === rowBytes) {
-              dst.set(ch.data.subarray(0, Math.min(ch.data.byteLength, dst.byteLength)));
-            } else {
-              for (let y = 0; y < ch.height; y += 1) {
-                const srcOff = y * ch.stride;
-                dst.set(ch.data.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
-              }
-            }
-            copied = true;
-            break;
-          }
-        }
-        if (!copied) {
-          throw new Error('libheif RGBA display decode failed');
-        }
-        if (jfInPtr !== 0) {
-          return { width, height, rgba: new Uint8Array(0), jfInPtr };
-        }
-        return { width, height, rgba: dst };
-      } finally {
-        if (decoded.image) {
-          libheif.heif_image_release?.(decoded.image);
-        }
+    const byteLen = width * height * 4;
+    const srcView = new Uint8Array(heif.memory.buffer, outPtr, byteLen);
+    if (jfTarget !== null) {
+      const jfInPtr = jfTarget.pixel_prepare_buffer(byteLen) >>> 0;
+      if (jfInPtr !== 0) {
+        new Uint8Array(jfTarget.memory.buffer, jfInPtr, byteLen).set(srcView);
+        heif.release_output();
+        return { width, height, rgba: new Uint8Array(0), jfInPtr };
       }
     }
-
-    const rgba = new Uint8Array(width * height * 4);
-    const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
-    await new Promise<void>((resolve, reject) => {
-      first.display({ data: clamped, width, height }, (res) => {
-        if (res !== null) resolve();
-        else reject(new Error('libheif RGBA display decode failed'));
-      });
-    });
+    const rgba = new Uint8Array(byteLen);
+    rgba.set(srcView);
+    heif.release_output();
     return { width, height, rgba };
   } finally {
-    // Always release every HEIF image handle AND the native heif_context so repeated HEIC decodes leak 0 bytes.
-    for (const img of images) {
-      img.free?.();
-    }
-    if (decoder.decoder !== undefined && decoder.decoder !== null && decoder.decoder !== 0) {
-      libheif.heif_context_free?.(decoder.decoder);
-      decoder.decoder = null;
-    }
+    heif.dealloc(inPtr, bytes.byteLength);
   }
 }
 
@@ -874,53 +829,49 @@ function cropAndResizeRgba(src: Uint8Array, srcW: number, srcH: number, plan: Re
   return out;
 }
 
-function buildWebpEncodeOptions(quality: number): WebpEncodeOptions {
-  return {
-    quality: Math.min(100, Math.max(1, Math.round(quality))),
-    target_size: 0,
-    target_PSNR: 0,
-    method: 1,
-    sns_strength: 50,
-    filter_strength: 60,
-    filter_sharpness: 0,
-    filter_type: 1,
-    partitions: 0,
-    segments: 4,
-    pass: 1,
-    show_compressed: 0,
-    preprocessing: 0,
-    autofilter: 0,
-    partition_limit: 0,
-    alpha_compression: 1,
-    alpha_filtering: 1,
-    alpha_quality: 100,
-    lossless: 0,
-    exact: 0,
-    image_hint: 0,
-    emulate_jpeg_size: 0,
-    thread_level: 0,
-    low_memory: 0,
-    near_lossless: 100,
-    use_delta_palette: 0,
-    use_sharp_yuv: 0,
-  };
+function encodeWebpWithFastCodecs(
+  fc: FastCodecsExports,
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  quality: number,
+): Uint8Array<ArrayBuffer> {
+  const q = Math.min(100, Math.max(1, Math.round(quality)));
+  const ptr = fastCodecsPassBytes(fc, rgba);
+  try {
+    const ok = fc.webp_encode(ptr, width, height, q);
+    if (ok === 0) throw new Error('WebP encode failed');
+    return fastCodecsTakeOutput(fc);
+  } finally {
+    fc.dealloc(ptr, rgba.byteLength);
+  }
 }
 
-function buildAvifEncodeOptions(quality: number): AvifEncodeOptions {
-  return {
-    quality: Math.min(100, Math.max(1, Math.round(quality))),
-    qualityAlpha: -1,
-    denoiseLevel: 0,
-    tileRowsLog2: 0,
-    tileColsLog2: 0,
-    speed: 9,
-    subsample: 1,
-    chromaDeltaQ: false,
-    sharpness: 0,
-    enableSharpYUV: false,
-    tune: 0,
-    bitDepth: 8,
-  };
+function encodeAvifWithWasm(
+  aenc: AvifEncExports,
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  quality: number,
+): Uint8Array<ArrayBuffer> {
+  const q = Math.min(100, Math.max(1, Math.round(quality)));
+  const ptr = aenc.alloc(rgba.byteLength) >>> 0;
+  if (ptr === 0 && rgba.byteLength > 0) {
+    throw new Error('avif_enc allocation failed');
+  }
+  try {
+    new Uint8Array(aenc.memory.buffer, ptr, rgba.byteLength).set(rgba);
+    const encodedLen = aenc.avif_encode(ptr, width, height, q, 9) >>> 0;
+    if (encodedLen === 0) throw new Error('AVIF encode failed');
+    const outPtr = aenc.out_ptr() >>> 0;
+    const outLen = aenc.out_len() >>> 0;
+    const out = new Uint8Array(outLen);
+    out.set(new Uint8Array(aenc.memory.buffer, outPtr, outLen));
+    aenc.release_output();
+    return out;
+  } finally {
+    aenc.dealloc(ptr, rgba.byteLength);
+  }
 }
 
 export function formatToContentType(format: OutputFormat): string {
@@ -942,7 +893,6 @@ function getLinearMemorySnapshotBytesSync(): number {
   if (fastCodecsMemoryRef !== null) total += fastCodecsMemoryRef.buffer.byteLength;
   if (jpegFastMemoryRef !== null) total += jpegFastMemoryRef.buffer.byteLength;
   if (mozjpegMemoryRef !== null) total += mozjpegMemoryRef.buffer.byteLength;
-  if (webpMemoryRef !== null) total += webpMemoryRef.buffer.byteLength;
   if (heifMemoryRef !== null) total += heifMemoryRef.buffer.byteLength;
   if (avifMemoryRef !== null) total += avifMemoryRef.buffer.byteLength;
   return total;
@@ -951,6 +901,8 @@ function getLinearMemorySnapshotBytesSync(): number {
 export async function getLinearMemorySnapshotBytes(): Promise<number> {
   if (fastCodecsPromise !== null && fastCodecsMemoryRef === null) await fastCodecsPromise;
   if (jpegFastPromise !== null && jpegFastMemoryRef === null) await jpegFastPromise;
+  if (avifEncPromise !== null && avifMemoryRef === null) await avifEncPromise;
+  if (libheifPromise !== null && heifMemoryRef === null) await libheifPromise;
   return getLinearMemorySnapshotBytesSync();
 }
 
@@ -977,20 +929,13 @@ function tryEncodeFromJpegFastSync(
     return out;
   }
   const rgbaView = new Uint8Array(jf.memory.buffer, rgbaPtr, width * height * 4);
-  if (outputFormat === 'webp' && webpEncSync !== null) {
-    webpLastUsed = ++codecLruClock;
-    const encoded = webpEncSync.encode(rgbaView, width, height, buildWebpEncodeOptions(quality));
-    const out = new Uint8Array(encoded.byteLength);
-    out.set(encoded);
-    return out;
+  if (outputFormat === 'webp' && fastCodecsSync !== null) {
+    fastCodecsLastUsed = ++codecLruClock;
+    return encodeWebpWithFastCodecs(fastCodecsSync, rgbaView, width, height, quality);
   }
   if (outputFormat === 'avif' && avifEncSync !== null) {
     avifLastUsed = ++codecLruClock;
-    const encoded = avifEncSync.encode(rgbaView, width, height, buildAvifEncodeOptions(quality));
-    if (encoded === null) throw new Error('AVIF encode failed');
-    const out = new Uint8Array(encoded.byteLength);
-    out.set(encoded);
-    return out;
+    return encodeAvifWithWasm(avifEncSync, rgbaView, width, height, quality);
   }
   if (outputFormat === 'png' && fastCodecsSync !== null) {
     fastCodecsLastUsed = ++codecLruClock;
@@ -1289,7 +1234,7 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
         originalHeight = decodedH;
       }
     } else if (inputFormat === 'webp') {
-      // WebP decoded via libwebp SIMD128 (`fast_codecs.wasm`) with fused decode+scale on non-cropped downscales!
+      // WebP decoded & transcoded via embedded libwebp 1.6.0 SIMD128 (`fast_codecs.wasm`)!
       const fc = await getFastCodecs();
       const inPtr = fastCodecsPassBytes(fc, req.bytes);
       try {
@@ -1333,6 +1278,44 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
                 };
               }
             }
+          } else if (req.outputFormat === 'webp' && !req.needRgbaForThumbhash) {
+            // Zero-copy planar YUV420/YUVA420 WebP -> WebP transcode (crop + scale + encode inside libwebp!)
+            const q = Math.min(100, Math.max(1, Math.round(req.quality)));
+            const ok = fc.webp_transcode_opts(
+              inPtr,
+              req.bytes.length,
+              estPlan.cropX,
+              estPlan.cropY,
+              estPlan.cropW,
+              estPlan.cropH,
+              estPlan.dstW,
+              estPlan.dstH,
+              q,
+              1,
+            );
+            if (ok !== 0) {
+              originalWidth = fc.orig_width() >>> 0;
+              originalHeight = fc.orig_height() >>> 0;
+              const fw = fc.out_width() >>> 0;
+              const fh = fc.out_height() >>> 0;
+              if (originalWidth * originalHeight > MAX_PIXELS) {
+                fc.release_output();
+                throw new PayloadTooLargeError(`Decoded WebP ${originalWidth}x${originalHeight} exceeds MAX_PIXELS (${MAX_PIXELS})`);
+              }
+              const outBytes = fastCodecsTakeOutput(fc);
+              const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
+              return {
+                bytes: outBytes,
+                format: req.outputFormat,
+                contentType: formatToContentType(req.outputFormat),
+                width: fw,
+                height: fh,
+                originalWidth,
+                originalHeight,
+                exifOrientation,
+                peakMemoryBytes,
+              };
+            }
           } else if (isUncropped && (estPlan.dstW < probed.width || estPlan.dstH < probed.height)) {
             const ok = fc.webp_decode_opts(inPtr, req.bytes.length, 0, 0, 0, 0, estPlan.dstW, estPlan.dstH);
             if (ok !== 0) {
@@ -1340,29 +1323,6 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
               originalHeight = fc.orig_height() >>> 0;
               const fw = fc.out_width() >>> 0;
               const fh = fc.out_height() >>> 0;
-              const outPtr = fc.out_ptr() >>> 0;
-              const outLen = fc.out_len() >>> 0;
-              // Zero-copy warm WebP -> WebP / AVIF / JPEG direct from fast_codecs linear memory!
-              if (req.outputFormat === 'webp' && webpEncSync !== null && !req.needRgbaForThumbhash) {
-                webpLastUsed = ++codecLruClock;
-                const view = new Uint8Array(fc.memory.buffer, outPtr, outLen);
-                const encoded = webpEncSync.encode(view, fw, fh, buildWebpEncodeOptions(req.quality));
-                fc.release_output();
-                const outBytes = new Uint8Array(encoded.byteLength);
-                outBytes.set(encoded);
-                const peakMemoryBytes = getLinearMemorySnapshotBytesSync();
-                return {
-                  bytes: outBytes,
-                  format: req.outputFormat,
-                  contentType: formatToContentType(req.outputFormat),
-                  width: fw,
-                  height: fh,
-                  originalWidth,
-                  originalHeight,
-                  exifOrientation,
-                  peakMemoryBytes,
-                };
-              }
               fusedFinalRgba = fastCodecsTakeOutput(fc);
               fusedPlan = { cropX: 0, cropY: 0, cropW: fw, cropH: fh, dstW: fw, dstH: fh };
               fusedWebp = true;
@@ -1537,17 +1497,10 @@ export async function decodeAndTransformImage(req: TransformRequest): Promise<Tr
     let outBytes: Uint8Array<ArrayBuffer>;
     if (req.outputFormat === 'avif') {
       const aenc = await getAvifEnc();
-      const encoded = aenc.encode(finalRgba, orientedPlan.dstW, orientedPlan.dstH, buildAvifEncodeOptions(req.quality));
-      if (encoded === null) {
-        throw new Error('AVIF encode failed');
-      }
-      outBytes = new Uint8Array(encoded.byteLength);
-      outBytes.set(encoded);
+      outBytes = encodeAvifWithWasm(aenc, finalRgba, orientedPlan.dstW, orientedPlan.dstH, req.quality);
     } else if (req.outputFormat === 'webp') {
-      const enc = await getWebpEnc();
-      const encoded = enc.encode(finalRgba, orientedPlan.dstW, orientedPlan.dstH, buildWebpEncodeOptions(req.quality));
-      outBytes = new Uint8Array(encoded.byteLength);
-      outBytes.set(encoded);
+      const fc = await getFastCodecs();
+      outBytes = encodeWebpWithFastCodecs(fc, finalRgba, orientedPlan.dstW, orientedPlan.dstH, req.quality);
     } else if (req.outputFormat === 'jpeg') {
       // Pure-Odin SIMD128 4:2:0 JPEG encoder (2x faster than scalar Rust jpeg-encoder, MozJPEG PSNR parity!)
       const q = Math.min(100, Math.max(1, Math.round(req.quality)));

@@ -452,27 +452,24 @@ static int GetLargeValue(VP8BitReader* const br, const uint8_t* const p) {
 
 // Returns the position of the last non-zero coeff plus one
 
-// Register-cached VP8 boolean bit reader: keeps range/bits/value in Wasm locals
-// across all 16 coefficients of a 4x4 block (eliminating ~30M linear memory loads/stores!).
-#define LOCAL_REFILL() do { \
-  if (l_bits < 0) { \
-    if (l_buf < l_buf_max) { \
-      uint64_t in_bits; \
-      memcpy(&in_bits, l_buf, 8); \
-      l_buf += (BITS >> 3); \
-      uint64_t nb = BSwap64(in_bits) >> (64 - BITS); \
-      l_value = nb | (l_value << BITS); \
-      l_bits += BITS; \
+// Single-check 32-bit-into-64-bit VP8 boolean decoder:
+// Refills 32 bits (BSwap32) into 64-bit l_value whenever l_bits < 24 (guaranteed <= 55).
+// Eliminates 3 of 4 refill checks and all BSwap64 + VP8LoadFinalBytes spills from the hot loop!
+#define FAST_REFILL_24() do { \
+  if (l_bits < 24) { \
+    if (__builtin_expect(l_buf < l_buf_max, 1)) { \
+      uint32_t _w; \
+      memcpy(&_w, l_buf, 4); \
+      l_buf += 4; \
+      l_value = (l_value << 32) | (uint64_t)BSwap32(_w); \
+      l_bits += 32; \
     } else { \
-      br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf; \
-      VP8LoadFinalBytes(br); \
-      l_value = br->value; l_range = br->range; l_bits = br->bits; l_buf = br->buf; \
+      goto tail_fallback; \
     } \
   } \
 } while (0)
 
-#define LOCAL_GET_BIT(PROB, OUT_BIT) do { \
-  LOCAL_REFILL(); \
+#define FAST_GET_BIT_NOREFILL(PROB, OUT_BIT) do { \
   const range_t split = (l_range * (PROB)) >> 8; \
   const range_t val = (range_t)(l_value >> l_bits); \
   if (val > split) { \
@@ -489,8 +486,7 @@ static int GetLargeValue(VP8BitReader* const br, const uint8_t* const p) {
   } \
 } while (0)
 
-#define LOCAL_GET_SIGNED(V, OUT_S) do { \
-  LOCAL_REFILL(); \
+#define FAST_GET_SIGNED_NOREFILL(V, OUT_S) do { \
   const int pos = l_bits; \
   const range_t split = l_range >> 1; \
   const range_t val = (range_t)(l_value >> pos); \
@@ -502,6 +498,32 @@ static int GetLargeValue(VP8BitReader* const br, const uint8_t* const p) {
   (OUT_S) = ((V) ^ mask) - mask; \
 } while (0)
 
+static __attribute__((noinline)) int GetCoeffsTail(VP8BitReader* WEBP_RESTRICT const br,
+                         const VP8BandProbas* const prob[],
+                         const uint8_t* p, const quant_t dq, int n,
+                         int16_t* WEBP_RESTRICT out) {
+  for (; n < 16; ++n) {
+    if (!VP8GetBit(br, p[0], "coeffs")) return n;
+    while (!VP8GetBit(br, p[1], "coeffs")) {
+      p = prob[++n]->probas[0];
+      if (n == 16) return 16;
+    }
+    {
+      const VP8ProbaArray* const p_ctx = &prob[n + 1]->probas[0];
+      int v;
+      if (!VP8GetBit(br, p[2], "coeffs")) {
+        v = 1;
+        p = p_ctx[1];
+      } else {
+        v = GetLargeValue(br, p);
+        p = p_ctx[2];
+      }
+      out[kZigzag[n]] = (int16_t)(VP8GetSigned(br, v, "coeffs") * dq[n > 0]);
+    }
+  }
+  return 16;
+}
+
 static int GetCoeffsFast(VP8BitReader* WEBP_RESTRICT const br,
                          const VP8BandProbas* const prob[],
                          int ctx, const quant_t dq, int n,
@@ -512,15 +534,41 @@ static int GetCoeffsFast(VP8BitReader* WEBP_RESTRICT const br,
   const uint8_t* l_buf = br->buf;
   const uint8_t* const l_buf_max = br->buf_max;
   const uint8_t* p = prob[n]->probas[ctx];
+  if (__builtin_expect(l_buf >= l_buf_max, 0)) {
+    return GetCoeffsTail(br, prob, p, dq, n, out);
+  }
   for (; n < 16; ++n) {
     int b;
-    LOCAL_GET_BIT(p[0], b);
+    FAST_REFILL_24();
+    FAST_GET_BIT_NOREFILL(p[0], b);
     if (!b) {
       br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
       return n;
     }
     for (;;) {
-      LOCAL_GET_BIT(p[1], b);
+      if (l_bits < 16) {
+        if (__builtin_expect(l_buf < l_buf_max, 1)) {
+          uint32_t _w;
+          memcpy(&_w, l_buf, 4);
+          l_buf += 4;
+          l_value = (l_value << 32) | (uint64_t)BSwap32(_w);
+          l_bits += 32;
+        } else {
+          // Finish this zero-run safely via VP8GetBit
+          br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
+          while (!VP8GetBit(br, p[1], "coeffs")) {
+            p = prob[++n]->probas[0];
+            if (n == 16) return 16;
+          }
+          const VP8ProbaArray* const p_ctx = &prob[n + 1]->probas[0];
+          int v;
+          if (!VP8GetBit(br, p[2], "coeffs")) { v = 1; p = p_ctx[1]; }
+          else { v = GetLargeValue(br, p); p = p_ctx[2]; }
+          out[kZigzag[n]] = (int16_t)(VP8GetSigned(br, v, "coeffs") * dq[n > 0]);
+          return GetCoeffsTail(br, prob, p, dq, n + 1, out);
+        }
+      }
+      FAST_GET_BIT_NOREFILL(p[1], b);
       if (b) break;
       p = prob[++n]->probas[0];
       if (n == 16) {
@@ -531,7 +579,9 @@ static int GetCoeffsFast(VP8BitReader* WEBP_RESTRICT const br,
     {
       const VP8ProbaArray* const p_ctx = &prob[n + 1]->probas[0];
       int v;
-      LOCAL_GET_BIT(p[2], b);
+      // l_bits is guaranteed >= 9 (p[1] ran with l_bits >= 16, consumed <= 7)!
+      // p[2] consumes <= 7, sign consumes 1 -> total <= 8 <= 9! ZERO REFILL NEEDED!
+      FAST_GET_BIT_NOREFILL(p[2], b);
       if (!b) {
         v = 1;
         p = p_ctx[1];
@@ -539,15 +589,28 @@ static int GetCoeffsFast(VP8BitReader* WEBP_RESTRICT const br,
         br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
         v = GetLargeValue(br, p);
         l_value = br->value; l_range = br->range; l_bits = br->bits; l_buf = br->buf;
+        if (l_bits < 1) {
+          if (__builtin_expect(l_buf < l_buf_max, 1)) {
+            uint32_t _w; memcpy(&_w, l_buf, 4); l_buf += 4;
+            l_value = (l_value << 32) | (uint64_t)BSwap32(_w); l_bits += 32;
+          } else {
+            br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
+            out[kZigzag[n]] = (int16_t)(VP8GetSigned(br, v, "coeffs") * dq[n > 0]);
+            return GetCoeffsTail(br, prob, p_ctx[2], dq, n + 1, out);
+          }
+        }
         p = p_ctx[2];
       }
       int sv;
-      LOCAL_GET_SIGNED(v, sv);
+      FAST_GET_SIGNED_NOREFILL(v, sv);
       out[kZigzag[n]] = (int16_t)(sv * dq[n > 0]);
     }
   }
   br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
   return 16;
+tail_fallback:
+  br->value = l_value; br->range = l_range; br->bits = l_bits; br->buf = l_buf;
+  return GetCoeffsTail(br, prob, p, dq, n, out);
 }
 
 extern VP8CPUInfo VP8GetCPUInfo;

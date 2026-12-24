@@ -1,9 +1,13 @@
-// Drop-In Cloudflare Workers Free-Tier `next-image-transformation` Service
-// Powered by WasmShake v0.10.0 (`photon` + `mozjpeg_dec` + `webp_enc` + `libheif` + `avif_enc`)
+// Drop-In Cloudflare Workers `next-image-transformation` Service
+// Powered by WasmShake v0.10.0 — 100% Static SIMD128 Codecs (zero cold splits!):
+//   `fast_codecs.wasm` (PNG + WebP dec/enc/YUV420 transcode) + `jpeg_fast.wasm` (Odin SIMD128 JPEG/Lanczos3/EXIF)
+//   + `mozjpeg_dec.wasm` (progressive/CMYK JPEG fallback) + `libheif.wasm` (SIMD128 HEIC) + `avif_enc.wasm` (SIMD128 libaom AVIF)
 //
 // URL Contract:
-//   GET /healthz
-//   GET /image/<remote_url>?width=400&height=400&fit=cover|contain|scale-down&quality=80&format=avif|webp|png|jpeg|json&thumbhash=1&meta=1[&sig=<hmac-sha256-hex>]
+//   GET  /healthz
+//   GET  /image/<remote_url>?width=400&height=400&fit=cover|contain|scale-down&quality=80&format=avif|webp|png|jpeg|json&thumbhash=1&meta=1[&sig=<hmac-sha256-hex>]
+//   POST /transform?width=400&height=400&fit=cover|contain|scale-down&quality=80&format=avif|webp|png|jpeg|json&thumbhash=1&meta=1[&sig=<hmac-sha256-hex>]
+//        (raw image bytes in request body; respects MAX_INPUT_BYTES=15 MiB, MAX_PIXELS=20 MP, SIGNING_SECRET)
 //
 // Production Hardening (v0.10.0):
 //   - Input formats:  PNG, 12 MP JPEG (MozJPEG), WebP, tiled Apple `.heic`
@@ -56,8 +60,9 @@ export interface ImageMetaResponse {
 }
 
 const IMAGE_ROUTE_PREFIX = '/image/';
+const TRANSFORM_ROUTE = '/transform';
 const MAX_TARGET_DIM = 4096;
-export const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MiB input cap
+const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MiB input cap
 const MAX_REDIRECT_HOPS = 5;
 const FETCH_HOP_TIMEOUT_MS = 10_000;
 
@@ -310,16 +315,16 @@ type ReadBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly receivedBytes: number };
 
-async function readBodyWithLimit(response: Response, maxBytes: number): Promise<ReadBodyResult> {
-  if (response.body === null) {
-    const buf = new Uint8Array(await response.arrayBuffer());
+async function readBodyWithLimit(source: Request | Response, maxBytes: number): Promise<ReadBodyResult> {
+  if (source.body === null) {
+    const buf = new Uint8Array(await source.arrayBuffer());
     if (buf.byteLength > maxBytes) {
       return { ok: false, receivedBytes: buf.byteLength };
     }
     return { ok: true, bytes: buf };
   }
 
-  const reader = response.body.getReader();
+  const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -543,11 +548,11 @@ function parsePositiveInt(val: string | null, min: number, max: number): number 
 
 const CORS_HEADERS: Readonly<Record<string, string>> = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
   'access-control-allow-headers':
     'Accept, Content-Type, Cache-Control, Pragma, If-None-Match, If-Modified-Since',
   'access-control-expose-headers':
-    'x-image-width, x-image-height, x-original-width, x-original-height, x-thumbhash, x-cache, cf-cache-status',
+    'x-image-width, x-image-height, x-original-width, x-original-height, x-thumbhash, x-cache, cf-cache-status, x-transform-ms, x-peak-memory-bytes, server-timing',
   'cross-origin-resource-policy': 'cross-origin',
   'timing-allow-origin': '*',
 };
@@ -564,7 +569,7 @@ export default {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: withCorsHeaders(new Headers()) });
     }
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+    if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST') {
       return new Response('Method Not Allowed', { status: 405, headers: withCorsHeaders(new Headers()) });
     }
 
@@ -576,6 +581,8 @@ export default {
           ok: true,
           service: 'wasmshake-edge-image-transform',
           version: '0.10.0',
+          static_codecs: ['fast_codecs', 'jpeg_fast', 'mozjpeg_dec', 'libheif', 'avif_enc'],
+          cold_splits: 0,
           inputs: ['png', 'jpeg', 'webp', 'heic'],
           outputs: ['avif', 'webp', 'png', 'jpeg'],
           features: [
@@ -584,6 +591,7 @@ export default {
             'fit-cover-contain-scale-down',
             'thumbhash',
             'meta-json',
+            'direct-post-transform',
             'redirect-ssrf-guard',
             'hmac-sha256-signing',
             'dos-413-limits',
@@ -597,8 +605,12 @@ export default {
       );
     }
 
-    if (!reqUrl.pathname.startsWith(IMAGE_ROUTE_PREFIX)) {
-      return new Response('Not Found (use /image/<remote_url>?width=400&quality=80)', { status: 404 });
+    const isDirectPost = request.method === 'POST' && reqUrl.pathname === TRANSFORM_ROUTE;
+    if (!isDirectPost && (request.method === 'POST' || !reqUrl.pathname.startsWith(IMAGE_ROUTE_PREFIX))) {
+      return new Response(
+        'Not Found (use GET /image/<remote_url>?width=400&quality=80 or POST /transform?width=400&quality=80)',
+        { status: 404, headers: withCorsHeaders(new Headers()) },
+      );
     }
 
     // Optional HMAC-SHA256 Signed URL Verification (`env.SIGNING_SECRET`)
@@ -607,26 +619,9 @@ export default {
       if (!valid) {
         return new Response(JSON.stringify({ error: 'Unauthorized', reason: 'Missing or invalid HMAC-SHA256 signature' }), {
           status: 401,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
+          headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })),
         });
       }
-    }
-
-    let rawRemote: string;
-    try {
-      rawRemote = decodeURIComponent(reqUrl.pathname.slice(IMAGE_ROUTE_PREFIX.length));
-    } catch {
-      return new Response(
-        JSON.stringify({ error: 'Bad Request', reason: 'Malformed percent-encoding in image URL' }),
-        { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } },
-      );
-    }
-    const check = isAllowedRemoteUrl(rawRemote, env);
-    if (!check.ok) {
-      return new Response(JSON.stringify({ error: 'Forbidden', reason: check.reason }), {
-        status: 403,
-        headers: { 'content-type': 'application/json; charset=utf-8' },
-      });
     }
 
     const targetWidth = parsePositiveInt(reqUrl.searchParams.get('width'), 1, MAX_TARGET_DIM);
@@ -637,65 +632,115 @@ export default {
     const metaOnly = neg.metaOnly || reqUrl.searchParams.get('meta') === '1';
     const wantThumbhash = metaOnly || reqUrl.searchParams.get('thumbhash') === '1';
 
-    // Key edge cache by canonical URL + negotiated format so AVIF vs WebP vs PNG never collide.
-    const cacheKeyUrl = new URL(reqUrl.toString());
-    cacheKeyUrl.searchParams.set('__neg_fmt', metaOnly ? 'json' : neg.format);
-    const cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
-    const cache = getEdgeCache();
-    if (cache !== null) {
-      const hit = await cache.match(cacheKey);
-      if (hit !== undefined) {
-        const cloned = new Response(hit.body, hit);
-        cloned.headers.set('x-cache', 'HIT');
-        withCorsHeaders(cloned.headers);
-        return cloned;
+    let upstreamBytes: Uint8Array;
+    let sourceLabel = 'direct-post';
+    let cacheKey: Request | null = null;
+    const cache = isDirectPost ? null : getEdgeCache();
+
+    if (isDirectPost) {
+      const clHeader = request.headers.get('content-length');
+      if (clHeader !== null) {
+        const declaredBytes = Number.parseInt(clHeader, 10);
+        if (Number.isFinite(declaredBytes) && declaredBytes > MAX_INPUT_BYTES) {
+          return new Response(
+            JSON.stringify({ error: 'Payload Too Large', reason: `Input exceeds ${MAX_INPUT_BYTES} byte limit` }),
+            { status: 413, headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })) },
+          );
+        }
       }
-    }
-
-    const fetched = await fetchWithSafeRedirects(check.url, env, MAX_REDIRECT_HOPS);
-    if (!fetched.ok) {
-      const errorLabel = fetched.status === 403 ? 'Forbidden' : fetched.status === 504 ? 'Gateway Timeout' : 'Bad Gateway';
-      return new Response(
-        JSON.stringify({ error: errorLabel, reason: fetched.reason }),
-        {
-          status: fetched.status,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
-        },
-      );
-    }
-
-    const clHeader = fetched.response.headers.get('content-length');
-    if (clHeader !== null) {
-      const declaredBytes = Number.parseInt(clHeader, 10);
-      if (Number.isFinite(declaredBytes) && declaredBytes > MAX_INPUT_BYTES) {
-        void fetched.response.body?.cancel();
+      const bodyRead = await readBodyWithLimit(request, MAX_INPUT_BYTES);
+      if (!bodyRead.ok) {
         return new Response(
-          JSON.stringify({ error: 'Payload Too Large', reason: `Input exceeds ${MAX_INPUT_BYTES} byte limit` }),
+          JSON.stringify({ error: 'Payload Too Large', reason: `Input (${bodyRead.receivedBytes} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
+          { status: 413, headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })) },
+        );
+      }
+      if (bodyRead.bytes.byteLength === 0) {
+        return new Response(
+          JSON.stringify({ error: 'Bad Request', reason: 'Empty request body (expected PNG, JPEG, WebP, or HEIC bytes)' }),
+          { status: 400, headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })) },
+        );
+      }
+      upstreamBytes = bodyRead.bytes;
+    } else {
+      let rawRemote: string;
+      try {
+        rawRemote = decodeURIComponent(reqUrl.pathname.slice(IMAGE_ROUTE_PREFIX.length));
+      } catch {
+        return new Response(
+          JSON.stringify({ error: 'Bad Request', reason: 'Malformed percent-encoding in image URL' }),
+          { status: 400, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        );
+      }
+      const check = isAllowedRemoteUrl(rawRemote, env);
+      if (!check.ok) {
+        return new Response(JSON.stringify({ error: 'Forbidden', reason: check.reason }), {
+          status: 403,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        });
+      }
+      sourceLabel = String(check.url);
+
+      // Key edge cache by canonical URL + negotiated format so AVIF vs WebP vs PNG never collide.
+      const cacheKeyUrl = new URL(reqUrl.toString());
+      cacheKeyUrl.searchParams.set('__neg_fmt', metaOnly ? 'json' : neg.format);
+      cacheKey = new Request(cacheKeyUrl.toString(), { method: 'GET' });
+      if (cache !== null) {
+        const hit = await cache.match(cacheKey);
+        if (hit !== undefined) {
+          const cloned = new Response(hit.body, hit);
+          cloned.headers.set('x-cache', 'HIT');
+          withCorsHeaders(cloned.headers);
+          return cloned;
+        }
+      }
+
+      const fetched = await fetchWithSafeRedirects(check.url, env, MAX_REDIRECT_HOPS);
+      if (!fetched.ok) {
+        const errorLabel = fetched.status === 403 ? 'Forbidden' : fetched.status === 504 ? 'Gateway Timeout' : 'Bad Gateway';
+        return new Response(
+          JSON.stringify({ error: errorLabel, reason: fetched.reason }),
+          {
+            status: fetched.status,
+            headers: { 'content-type': 'application/json; charset=utf-8' },
+          },
+        );
+      }
+
+      const clHeader = fetched.response.headers.get('content-length');
+      if (clHeader !== null) {
+        const declaredBytes = Number.parseInt(clHeader, 10);
+        if (Number.isFinite(declaredBytes) && declaredBytes > MAX_INPUT_BYTES) {
+          void fetched.response.body?.cancel();
+          return new Response(
+            JSON.stringify({ error: 'Payload Too Large', reason: `Input exceeds ${MAX_INPUT_BYTES} byte limit` }),
+            { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
+          );
+        }
+      }
+
+      let bodyRead: ReadBodyResult;
+      try {
+        bodyRead = await readBodyWithLimit(fetched.response, MAX_INPUT_BYTES);
+      } catch (err: unknown) {
+        const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+        return new Response(
+          JSON.stringify({
+            error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
+            reason: timedOut ? 'Upstream body read timed out' : 'Upstream body read failed',
+          }),
+          { status: timedOut ? 504 : 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
+        );
+      }
+      if (!bodyRead.ok) {
+        return new Response(
+          JSON.stringify({ error: 'Payload Too Large', reason: `Input (${bodyRead.receivedBytes} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
           { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
         );
       }
+      upstreamBytes = bodyRead.bytes;
     }
 
-    let bodyRead: ReadBodyResult;
-    try {
-      bodyRead = await readBodyWithLimit(fetched.response, MAX_INPUT_BYTES);
-    } catch (err: unknown) {
-      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-      return new Response(
-        JSON.stringify({
-          error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
-          reason: timedOut ? 'Upstream body read timed out' : 'Upstream body read failed',
-        }),
-        { status: timedOut ? 504 : 502, headers: { 'content-type': 'application/json; charset=utf-8' } },
-      );
-    }
-    if (!bodyRead.ok) {
-      return new Response(
-        JSON.stringify({ error: 'Payload Too Large', reason: `Input (${bodyRead.receivedBytes} B) exceeds ${MAX_INPUT_BYTES} byte limit` }),
-        { status: 413, headers: { 'content-type': 'application/json; charset=utf-8' } },
-      );
-    }
-    const upstreamBytes = bodyRead.bytes;
     const outputFormat: OutputFormat =
       neg.format === 'auto' ? resolveAutoOutputFormat(detectInputFormat(upstreamBytes)) : neg.format;
 
@@ -714,6 +759,7 @@ export default {
         skipEncode: metaOnly,
       }),
     );
+    const tTransformStart = performance.now();
     let result;
     try {
       result = await transform();
@@ -721,16 +767,15 @@ export default {
       if (err instanceof PayloadTooLargeError) {
         return new Response(JSON.stringify({ error: 'Payload Too Large', reason: err.message }), {
           status: 413,
-          headers: { 'content-type': 'application/json; charset=utf-8' },
+          headers: withCorsHeaders(new Headers({ 'content-type': 'application/json; charset=utf-8' })),
         });
       }
       if (!(err instanceof WebAssembly.RuntimeError)) throw err;
-      // Split codecs load cold code instead of trapping, so a trap here is a real failure (for
-      // example an input even the original codec rejects). Log it and serve the original image
-      // uncached, or fail hard with WASMSHAKE_ON_TRAP=error.
+      // All 5 codecs are statically shaken (zero cold splits), so a trap here is a real codec
+      // failure. Log it and serve the original image uncached, or fail hard with WASMSHAKE_ON_TRAP=error.
       console.error(JSON.stringify({
         event: 'wasmshake.trap',
-        source: String(check.url),
+        source: sourceLabel,
         format: outputFormat,
         stack: String(err.stack ?? err),
       }));
@@ -748,6 +793,8 @@ export default {
       const thBytes = rgbaToThumbHash(result.rgbaWidth ?? result.width, result.rgbaHeight ?? result.height, result.rgba);
       thumbhashB64 = bytesToBase64(thBytes);
     }
+    const transformMs = Number((performance.now() - tTransformStart).toFixed(2));
+    const cacheControl = isDirectPost ? 'no-store' : 'public, max-age=31536000, immutable';
 
     let response: Response;
     if (metaOnly) {
@@ -760,45 +807,53 @@ export default {
         bytes: result.bytes.byteLength,
         thumbhash: thumbhashB64,
       };
-      response = new Response(JSON.stringify(meta), {
-        status: 200,
-        headers: withCorsHeaders(
-          new Headers({
-            'content-type': 'application/json; charset=utf-8',
-            'cache-control': 'public, max-age=31536000, immutable',
-            'cdn-cache-control': 'public, max-age=31536000, immutable',
-            vary: 'Accept',
-            'x-image-width': String(result.width),
-            'x-image-height': String(result.height),
-            'x-original-width': String(result.originalWidth),
-            'x-original-height': String(result.originalHeight),
-            'x-thumbhash': thumbhashB64,
-            'x-cache': 'MISS',
-          }),
-        ),
-      });
-    } else {
       const headers = withCorsHeaders(
         new Headers({
-          'content-type': result.contentType,
-          'content-length': String(result.bytes.byteLength),
-          'cache-control': 'public, max-age=31536000, immutable',
-          'cdn-cache-control': 'public, max-age=31536000, immutable',
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': cacheControl,
           vary: 'Accept',
           'x-image-width': String(result.width),
           'x-image-height': String(result.height),
           'x-original-width': String(result.originalWidth),
           'x-original-height': String(result.originalHeight),
-          'x-cache': 'MISS',
+          'x-thumbhash': thumbhashB64,
+          'x-transform-ms': String(transformMs),
+          'x-peak-memory-bytes': String(result.peakMemoryBytes),
+          'server-timing': `transform;dur=${transformMs}`,
+          'x-cache': isDirectPost ? 'BYPASS' : 'MISS',
         }),
       );
+      if (!isDirectPost) {
+        headers.set('cdn-cache-control', 'public, max-age=31536000, immutable');
+      }
+      response = new Response(JSON.stringify(meta), { status: 200, headers });
+    } else {
+      const headers = withCorsHeaders(
+        new Headers({
+          'content-type': result.contentType,
+          'content-length': String(result.bytes.byteLength),
+          'cache-control': cacheControl,
+          vary: 'Accept',
+          'x-image-width': String(result.width),
+          'x-image-height': String(result.height),
+          'x-original-width': String(result.originalWidth),
+          'x-original-height': String(result.originalHeight),
+          'x-transform-ms': String(transformMs),
+          'x-peak-memory-bytes': String(result.peakMemoryBytes),
+          'server-timing': `transform;dur=${transformMs}`,
+          'x-cache': isDirectPost ? 'BYPASS' : 'MISS',
+        }),
+      );
+      if (!isDirectPost) {
+        headers.set('cdn-cache-control', 'public, max-age=31536000, immutable');
+      }
       if (wantThumbhash && thumbhashB64.length > 0) {
         headers.set('x-thumbhash', thumbhashB64);
       }
       response = new Response(result.bytes, { status: 200, headers });
     }
 
-    if (cache !== null) {
+    if (cache !== null && cacheKey !== null) {
       ctx.waitUntil(cache.put(cacheKey, response.clone()));
     }
     return response;

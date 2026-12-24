@@ -20,6 +20,36 @@
 #include "src/dec/vp8i_dec.h"
 #include "src/dec/webpi_dec.h"
 #include "src/dsp/dsp.h"
+
+extern void Transform_SSE2(const int16_t* WEBP_RESTRICT in, uint8_t* WEBP_RESTRICT dst, int do_two);
+extern void TransformDC_WasmSIMD(const int16_t* WEBP_RESTRICT in, uint8_t* WEBP_RESTRICT dst);
+extern void VFilter16_SSE2(uint8_t* p, int stride, int thresh, int ithresh, int hev_thresh);
+extern void HFilter16_SSE2(uint8_t* p, int stride, int thresh, int ithresh, int hev_thresh);
+extern void VFilter8_SSE2(uint8_t* u, uint8_t* v, int stride, int thresh, int ithresh, int hev_thresh);
+extern void HFilter8_SSE2(uint8_t* u, uint8_t* v, int stride, int thresh, int ithresh, int hev_thresh);
+extern void VFilter16i_SSE2(uint8_t* p, int stride, int thresh, int ithresh, int hev_thresh);
+extern void HFilter16i_SSE2(uint8_t* p, int stride, int thresh, int ithresh, int hev_thresh);
+extern void VFilter8i_SSE2(uint8_t* u, uint8_t* v, int stride, int thresh, int ithresh, int hev_thresh);
+extern void HFilter8i_SSE2(uint8_t* u, uint8_t* v, int stride, int thresh, int ithresh, int hev_thresh);
+extern void SimpleVFilter16_SSE2(uint8_t* p, int stride, int thresh);
+extern void SimpleHFilter16_SSE2(uint8_t* p, int stride, int thresh);
+extern void SimpleVFilter16i_SSE2(uint8_t* p, int stride, int thresh);
+extern void SimpleHFilter16i_SSE2(uint8_t* p, int stride, int thresh);
+#define VP8Transform Transform_SSE2
+#define VP8TransformDC TransformDC_WasmSIMD
+#define VP8VFilter16 VFilter16_SSE2
+#define VP8HFilter16 HFilter16_SSE2
+#define VP8VFilter8 VFilter8_SSE2
+#define VP8HFilter8 HFilter8_SSE2
+#define VP8VFilter16i VFilter16i_SSE2
+#define VP8HFilter16i HFilter16i_SSE2
+#define VP8VFilter8i VFilter8i_SSE2
+#define VP8HFilter8i HFilter8i_SSE2
+#define VP8SimpleVFilter16 SimpleVFilter16_SSE2
+#define VP8SimpleHFilter16 SimpleHFilter16_SSE2
+#define VP8SimpleVFilter16i SimpleVFilter16i_SSE2
+#define VP8SimpleHFilter16i SimpleHFilter16i_SSE2
+
 #include "src/utils/random_utils.h"
 #include "src/utils/thread_utils.h"
 #include "src/utils/utils.h"

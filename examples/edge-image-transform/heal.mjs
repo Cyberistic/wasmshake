@@ -22,10 +22,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const BIN = path.join(ROOT, 'wasmshake');
 const HEAL = path.join(HERE, 'heal');
-const CODECS = [
-  ['webp_enc', 'corpus/real-world/node_modules/@jsquash/webp/codec/enc/webp_enc_simd.wasm'],
-  ['avif_enc', 'out/edge-image-deps/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm'],
-];
+const CODECS = []; // All 5 edge codecs (fast_codecs, jpeg_fast, mozjpeg_dec, libheif, avif_enc) are now 100% static with 0 cold splits.
 
 const args = process.argv.slice(2);
 const opt = (name) => args.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));

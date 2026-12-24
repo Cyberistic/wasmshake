@@ -63,6 +63,7 @@ pub unsafe extern "C" fn free(ptr: *mut u8) {
 
 extern "C" {
     fn WebPGetInfo(data: *const u8, data_size: usize, width: *mut i32, height: *mut i32) -> i32;
+    fn webp_free_buf(ptr: *mut u8);
     fn webp_decode_rgba_configured(
         data: *const u8,
         data_size: usize,
@@ -77,6 +78,50 @@ extern "C" {
         use_scale: i32,
         sw: i32,
         sh: i32,
+    ) -> i32;
+    fn webp_encode_rgba_configured(
+        rgba: *const u8,
+        width: i32,
+        height: i32,
+        is_opaque: i32,
+        quality: f32,
+        method: i32,
+        lossless: i32,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+    fn webp_encode_yuv420_configured(
+        y: *mut u8,
+        y_stride: i32,
+        u: *mut u8,
+        v: *mut u8,
+        uv_stride: i32,
+        width: i32,
+        height: i32,
+        quality: f32,
+        method: i32,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32;
+    fn webp_transcode_yuv_configured(
+        data: *const u8,
+        data_size: usize,
+        use_crop: i32,
+        cx: i32,
+        cy: i32,
+        cw: i32,
+        ch: i32,
+        use_scale: i32,
+        sw: i32,
+        sh: i32,
+        quality: f32,
+        method: i32,
+        out_buf: *mut *mut u8,
+        out_len: *mut usize,
+        orig_w: *mut i32,
+        orig_h: *mut i32,
+        final_w: *mut i32,
+        final_h: *mut i32,
     ) -> i32;
 }
 
@@ -536,4 +581,241 @@ pub extern "C" fn webp_decode_opts(
 #[no_mangle]
 pub extern "C" fn webp_decode(in_ptr: *const u8, in_len: usize) -> i32 {
     webp_decode_opts(in_ptr, in_len, 0, 0, 0, 0, 0, 0)
+}
+
+// ============================================================================
+// 5. WebP Encode (`libwebp 1.6.0` SIMD128 C encoder: RGBA/RGBX & Planar YUV420)
+// ============================================================================
+#[no_mangle]
+pub extern "C" fn webp_encode_opts(
+    rgba_ptr: *const u8,
+    width: u32,
+    height: u32,
+    quality: u8,
+    method: u8,
+    lossless: u8,
+) -> i32 {
+    if rgba_ptr.is_null() || width == 0 || height == 0 || width > 16383 || height > 16383 {
+        return 0;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let rgba_len = match w.checked_mul(h).and_then(|p| p.checked_mul(4)) {
+        Some(n) if n <= 20_000_000 * 4 => n,
+        _ => return 0,
+    };
+    let rgba = unsafe { std::slice::from_raw_parts(rgba_ptr, rgba_len) };
+    let is_opaque = if lossless == 0 && is_all_opaque(rgba) { 1 } else { 0 };
+    let mut out_ptr: *mut u8 = std::ptr::null_mut();
+    let mut out_len: usize = 0;
+    let ok = unsafe {
+        webp_encode_rgba_configured(
+            rgba_ptr,
+            width as i32,
+            height as i32,
+            is_opaque,
+            quality.min(100) as f32,
+            method.min(6) as i32,
+            if lossless != 0 { 1 } else { 0 },
+            &mut out_ptr,
+            &mut out_len,
+        )
+    };
+    if ok == 0 || out_ptr.is_null() || out_len == 0 {
+        unsafe { webp_free_buf(out_ptr); }
+        return 0;
+    }
+    let mut out = Vec::with_capacity(out_len);
+    unsafe {
+        std::ptr::copy_nonoverlapping(out_ptr, out.as_mut_ptr(), out_len);
+        out.set_len(out_len);
+        webp_free_buf(out_ptr);
+    }
+    set_output(out, width, height, width, height);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn webp_encode(rgba_ptr: *const u8, width: u32, height: u32, quality: u8) -> i32 {
+    webp_encode_opts(rgba_ptr, width, height, quality, 1, 0)
+}
+
+#[no_mangle]
+pub extern "C" fn webp_encode_yuv420_planes(
+    y_ptr: *mut u8,
+    u_ptr: *mut u8,
+    v_ptr: *mut u8,
+    y_stride: u32,
+    uv_stride: u32,
+    width: u32,
+    height: u32,
+    quality: u8,
+    method: u8,
+) -> i32 {
+    if y_ptr.is_null()
+        || u_ptr.is_null()
+        || v_ptr.is_null()
+        || width == 0
+        || height == 0
+        || width > 16383
+        || height > 16383
+    {
+        return 0;
+    }
+    let uv_w = (width + 1) >> 1;
+    if y_stride < width || uv_stride < uv_w {
+        return 0;
+    }
+    let mut out_ptr: *mut u8 = std::ptr::null_mut();
+    let mut out_len: usize = 0;
+    let ok = unsafe {
+        webp_encode_yuv420_configured(
+            y_ptr,
+            y_stride as i32,
+            u_ptr,
+            v_ptr,
+            uv_stride as i32,
+            width as i32,
+            height as i32,
+            quality.min(100) as f32,
+            method.min(6) as i32,
+            &mut out_ptr,
+            &mut out_len,
+        )
+    };
+    if ok == 0 || out_ptr.is_null() || out_len == 0 {
+        unsafe { webp_free_buf(out_ptr); }
+        return 0;
+    }
+    let mut out = Vec::with_capacity(out_len);
+    unsafe {
+        std::ptr::copy_nonoverlapping(out_ptr, out.as_mut_ptr(), out_len);
+        out.set_len(out_len);
+        webp_free_buf(out_ptr);
+    }
+    set_output(out, width, height, width, height);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn webp_encode_yuv420(
+    yuv_ptr: *mut u8,
+    width: u32,
+    height: u32,
+    quality: u8,
+    method: u8,
+) -> i32 {
+    if yuv_ptr.is_null() || width == 0 || height == 0 || width > 16383 || height > 16383 {
+        return 0;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let uv_w = (w + 1) >> 1;
+    let uv_h = (h + 1) >> 1;
+    let y_bytes = match w.checked_mul(h) {
+        Some(n) if n <= 20_000_000 => n,
+        _ => return 0,
+    };
+    let uv_bytes = match uv_w.checked_mul(uv_h) {
+        Some(n) => n,
+        None => return 0,
+    };
+    unsafe {
+        let u_ptr = yuv_ptr.add(y_bytes);
+        let v_ptr = u_ptr.add(uv_bytes);
+        webp_encode_yuv420_planes(
+            yuv_ptr,
+            u_ptr,
+            v_ptr,
+            width,
+            uv_w as u32,
+            width,
+            height,
+            quality,
+            method,
+        )
+    }
+}
+
+// ============================================================================
+// 6. Zero-Copy Planar YUV420/YUVA420 WebP -> WebP Transcode
+// ============================================================================
+#[no_mangle]
+pub extern "C" fn webp_transcode_opts(
+    in_ptr: *const u8,
+    in_len: usize,
+    crop_x: u32,
+    crop_y: u32,
+    crop_w: u32,
+    crop_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    quality: u8,
+    method: u8,
+) -> i32 {
+    if in_ptr.is_null() || in_len < 12 {
+        return 0;
+    }
+    let mut ow: i32 = 0;
+    let mut oh: i32 = 0;
+    if unsafe { WebPGetInfo(in_ptr, in_len, &mut ow, &mut oh) } == 0 || ow <= 0 || oh <= 0 {
+        return 0;
+    }
+    let use_crop = if crop_w > 0
+        && crop_h > 0
+        && (crop_x != 0 || crop_y != 0 || crop_w != ow as u32 || crop_h != oh as u32)
+    {
+        1
+    } else {
+        0
+    };
+    let base_w = if use_crop != 0 { crop_w as usize } else { ow as usize };
+    let base_h = if use_crop != 0 { crop_h as usize } else { oh as usize };
+    let eff_w = if dst_w > 0 { dst_w as usize } else { base_w };
+    let eff_h = if dst_h > 0 { dst_h as usize } else { base_h };
+    let use_scale = if dst_w > 0 && dst_h > 0 && (eff_w != base_w || eff_h != base_h) {
+        1
+    } else {
+        0
+    };
+    let mut out_ptr: *mut u8 = std::ptr::null_mut();
+    let mut out_len: usize = 0;
+    let mut got_ow: i32 = 0;
+    let mut got_oh: i32 = 0;
+    let mut got_fw: i32 = 0;
+    let mut got_fh: i32 = 0;
+    let ok = unsafe {
+        webp_transcode_yuv_configured(
+            in_ptr,
+            in_len,
+            use_crop,
+            crop_x as i32,
+            crop_y as i32,
+            crop_w as i32,
+            crop_h as i32,
+            use_scale,
+            eff_w as i32,
+            eff_h as i32,
+            quality.min(100) as f32,
+            method.min(6) as i32,
+            &mut out_ptr,
+            &mut out_len,
+            &mut got_ow,
+            &mut got_oh,
+            &mut got_fw,
+            &mut got_fh,
+        )
+    };
+    if ok == 0 || out_ptr.is_null() || out_len == 0 {
+        unsafe { webp_free_buf(out_ptr); }
+        return 0;
+    }
+    let mut out = Vec::with_capacity(out_len);
+    unsafe {
+        std::ptr::copy_nonoverlapping(out_ptr, out.as_mut_ptr(), out_len);
+        out.set_len(out_len);
+        webp_free_buf(out_ptr);
+    }
+    set_output(out, got_fw as u32, got_fh as u32, got_ow as u32, got_oh as u32);
+    1
 }

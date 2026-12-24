@@ -33,8 +33,102 @@
 //------------------------------------------------------------------------------
 // Transforms (Paragraph 14.4)
 
-static void Transform_SSE2(const int16_t* WEBP_RESTRICT in,
+#if defined(__wasm_simd128__)
+static WEBP_INLINE v128_t MulHi4_i16(v128_t a, v128_t b) {
+  // Exact signed high-16 of low 4 i16 lanes: 2 instructions instead of 3!
+  v128_t prod = wasm_i32x4_extmul_low_i16x8(a, b);
+  return wasm_i16x8_shuffle(prod, prod, 1, 3, 5, 7, 1, 3, 5, 7);
+}
+
+static void TransformOne_WasmSIMD(const int16_t* WEBP_RESTRICT in,
+                                  uint8_t* WEBP_RESTRICT dst) {
+  const v128_t k1 = wasm_i16x8_splat(20091);
+  const v128_t k2 = wasm_i16x8_splat(-30068);
+
+  const v128_t in0 = wasm_v128_load64_zero(&in[0]);
+  const v128_t in1 = wasm_v128_load64_zero(&in[4]);
+  const v128_t in2 = wasm_v128_load64_zero(&in[8]);
+  const v128_t in3 = wasm_v128_load64_zero(&in[12]);
+
+  // Vertical pass
+  const v128_t va = wasm_i16x8_add(in0, in2);
+  const v128_t vb = wasm_i16x8_sub(in0, in2);
+  const v128_t vc = wasm_i16x8_add(wasm_i16x8_sub(in1, in3),
+                                   wasm_i16x8_sub(MulHi4_i16(in1, k2), MulHi4_i16(in3, k1)));
+  const v128_t vd = wasm_i16x8_add(wasm_i16x8_add(in1, in3),
+                                   wasm_i16x8_add(MulHi4_i16(in1, k1), MulHi4_i16(in3, k2)));
+
+  const v128_t vt0 = wasm_i16x8_add(va, vd);
+  const v128_t vt1 = wasm_i16x8_add(vb, vc);
+  const v128_t vt2 = wasm_i16x8_sub(vb, vc);
+  const v128_t vt3 = wasm_i16x8_sub(va, vd);
+
+  // Transpose 4x4 of low 4 i16 lanes (4 shuffles)
+  const v128_t u01 = wasm_i16x8_shuffle(vt0, vt1, 0, 8, 1, 9, 2, 10, 3, 11);
+  const v128_t u23 = wasm_i16x8_shuffle(vt2, vt3, 0, 8, 1, 9, 2, 10, 3, 11);
+  const v128_t T0 = wasm_i32x4_shuffle(u01, u23, 0, 4, 0, 4);
+  const v128_t T1 = wasm_i32x4_shuffle(u01, u23, 1, 5, 1, 5);
+  const v128_t T2 = wasm_i32x4_shuffle(u01, u23, 2, 6, 2, 6);
+  const v128_t T3 = wasm_i32x4_shuffle(u01, u23, 3, 7, 3, 7);
+
+  // Horizontal pass
+  const v128_t dc = wasm_i16x8_add(T0, wasm_i16x8_splat(4));
+  const v128_t ha = wasm_i16x8_add(dc, T2);
+  const v128_t hb = wasm_i16x8_sub(dc, T2);
+  const v128_t hc = wasm_i16x8_add(wasm_i16x8_sub(T1, T3),
+                                   wasm_i16x8_sub(MulHi4_i16(T1, k2), MulHi4_i16(T3, k1)));
+  const v128_t hd = wasm_i16x8_add(wasm_i16x8_add(T1, T3),
+                                   wasm_i16x8_add(MulHi4_i16(T1, k1), MulHi4_i16(T3, k2)));
+
+  const v128_t sh0 = wasm_i16x8_shr(wasm_i16x8_add(ha, hd), 3);
+  const v128_t sh1 = wasm_i16x8_shr(wasm_i16x8_add(hb, hc), 3);
+  const v128_t sh2 = wasm_i16x8_shr(wasm_i16x8_sub(hb, hc), 3);
+  const v128_t sh3 = wasm_i16x8_shr(wasm_i16x8_sub(ha, hd), 3);
+
+  // Transpose back & pack rows 0+1 and 2+3 into 2 vectors (8 pixels each -> 2 adds instead of 4!)
+  const v128_t p01 = wasm_i16x8_shuffle(sh0, sh1, 0, 8, 1, 9, 2, 10, 3, 11);
+  const v128_t p23 = wasm_i16x8_shuffle(sh2, sh3, 0, 8, 1, 9, 2, 10, 3, 11);
+  const v128_t r01 = wasm_i32x4_shuffle(p01, p23, 0, 4, 1, 5); // row0 in [0..3], row1 in [4..7]
+  const v128_t r23 = wasm_i32x4_shuffle(p01, p23, 2, 6, 3, 7); // row2 in [0..3], row3 in [4..7]
+
+  // Load 4 rows of dst into 2 v128s, extend u8->i16, add, narrow u8!
+  v128_t d01 = wasm_v128_load32_zero(dst + 0 * BPS);
+  d01 = wasm_v128_load32_lane(dst + 1 * BPS, d01, 1);
+  v128_t d23 = wasm_v128_load32_zero(dst + 2 * BPS);
+  d23 = wasm_v128_load32_lane(dst + 3 * BPS, d23, 1);
+
+  const v128_t s01 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d01), r01);
+  const v128_t s23 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d23), r23);
+  const v128_t out = wasm_u8x16_narrow_i16x8(s01, s23);
+
+  wasm_v128_store32_lane(dst + 0 * BPS, out, 0);
+  wasm_v128_store32_lane(dst + 1 * BPS, out, 1);
+  wasm_v128_store32_lane(dst + 2 * BPS, out, 2);
+  wasm_v128_store32_lane(dst + 3 * BPS, out, 3);
+}
+
+void TransformDC_WasmSIMD(const int16_t* WEBP_RESTRICT in,
+                                 uint8_t* WEBP_RESTRICT dst) {
+  const v128_t dc = wasm_i16x8_splat((int16_t)((in[0] + 4) >> 3));
+  v128_t d01 = wasm_v128_load32_zero(dst + 0 * BPS);
+  d01 = wasm_v128_load32_lane(dst + 1 * BPS, d01, 1);
+  v128_t d23 = wasm_v128_load32_zero(dst + 2 * BPS);
+  d23 = wasm_v128_load32_lane(dst + 3 * BPS, d23, 1);
+  const v128_t s01 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d01), dc);
+  const v128_t s23 = wasm_i16x8_add(wasm_u16x8_extend_low_u8x16(d23), dc);
+  const v128_t out = wasm_u8x16_narrow_i16x8(s01, s23);
+  wasm_v128_store32_lane(dst + 0 * BPS, out, 0);
+  wasm_v128_store32_lane(dst + 1 * BPS, out, 1);
+  wasm_v128_store32_lane(dst + 2 * BPS, out, 2);
+  wasm_v128_store32_lane(dst + 3 * BPS, out, 3);
+}
+#endif
+
+void Transform_SSE2(const int16_t* WEBP_RESTRICT in,
                            uint8_t* WEBP_RESTRICT dst, int do_two) {
+#if defined(__wasm_simd128__)
+  if (!do_two) { TransformOne_WasmSIMD(in, dst); return; }
+#endif
   // This implementation makes use of 16-bit fixed point versions of two
   // multiply constants:
   //    K1 = sqrt(2) * cos (pi/8) ~= 85627 / 2^16
@@ -453,11 +547,19 @@ static WEBP_INLINE void DoFilter6_SSE2(__m128i* const p2, __m128i* const p1,
     const __m128i m = _mm_and_si128(not_hev, *mask);
     const __m128i f = _mm_and_si128(a, m);
 
+#if defined(__wasm_simd128__)
+    const __m128i f_lo = wasm_i16x8_extend_low_i8x16(f);
+    const __m128i f_hi = wasm_i16x8_extend_high_i8x16(f);
+    const __m128i f9_lo = wasm_i16x8_add(wasm_i16x8_shl(f_lo, 3), f_lo);
+    const __m128i f9_hi = wasm_i16x8_add(wasm_i16x8_shl(f_hi, 3), f_hi);
+    (void)k9;
+#else
     const __m128i f_lo = _mm_unpacklo_epi8(zero, f);
     const __m128i f_hi = _mm_unpackhi_epi8(zero, f);
 
     const __m128i f9_lo = _mm_mulhi_epi16(f_lo, k9);    // Filter (lo) * 9
     const __m128i f9_hi = _mm_mulhi_epi16(f_hi, k9);    // Filter (hi) * 9
+#endif
 
     const __m128i a2_lo = _mm_add_epi16(f9_lo, k63);    // Filter * 9 + 63
     const __m128i a2_hi = _mm_add_epi16(f9_hi, k63);    // Filter * 9 + 63
@@ -593,7 +695,7 @@ static WEBP_INLINE void Store16x4_SSE2(const __m128i* const p1,
 //------------------------------------------------------------------------------
 // Simple In-loop filtering (Paragraph 15.2)
 
-static void SimpleVFilter16_SSE2(uint8_t* p, int stride, int thresh) {
+void SimpleVFilter16_SSE2(uint8_t* p, int stride, int thresh) {
   // Load
   __m128i p1 = _mm_loadu_si128((__m128i*)&p[-2 * stride]);
   __m128i p0 = _mm_loadu_si128((__m128i*)&p[-stride]);
@@ -607,7 +709,7 @@ static void SimpleVFilter16_SSE2(uint8_t* p, int stride, int thresh) {
   _mm_storeu_si128((__m128i*)&p[0], q0);
 }
 
-static void SimpleHFilter16_SSE2(uint8_t* p, int stride, int thresh) {
+void SimpleHFilter16_SSE2(uint8_t* p, int stride, int thresh) {
   __m128i p1, p0, q0, q1;
 
   p -= 2;  // beginning of p1
@@ -617,7 +719,7 @@ static void SimpleHFilter16_SSE2(uint8_t* p, int stride, int thresh) {
   Store16x4_SSE2(&p1, &p0, &q0, &q1, p, p + 8 * stride, stride);
 }
 
-static void SimpleVFilter16i_SSE2(uint8_t* p, int stride, int thresh) {
+void SimpleVFilter16i_SSE2(uint8_t* p, int stride, int thresh) {
   int k;
   for (k = 3; k > 0; --k) {
     p += 4 * stride;
@@ -625,7 +727,7 @@ static void SimpleVFilter16i_SSE2(uint8_t* p, int stride, int thresh) {
   }
 }
 
-static void SimpleHFilter16i_SSE2(uint8_t* p, int stride, int thresh) {
+void SimpleHFilter16i_SSE2(uint8_t* p, int stride, int thresh) {
   int k;
   for (k = 3; k > 0; --k) {
     p += 4;
@@ -689,7 +791,7 @@ static WEBP_INLINE void ComplexMask_SSE2(const __m128i* const p1,
 }
 
 // on macroblock edges
-static void VFilter16_SSE2(uint8_t* p, int stride,
+void VFilter16_SSE2(uint8_t* p, int stride,
                            int thresh, int ithresh, int hev_thresh) {
   __m128i t1;
   __m128i mask;
@@ -715,7 +817,7 @@ static void VFilter16_SSE2(uint8_t* p, int stride,
   _mm_storeu_si128((__m128i*)&p[+2 * stride], q2);
 }
 
-static void HFilter16_SSE2(uint8_t* p, int stride,
+void HFilter16_SSE2(uint8_t* p, int stride,
                            int thresh, int ithresh, int hev_thresh) {
   __m128i mask;
   __m128i p3, p2, p1, p0, q0, q1, q2, q3;
@@ -735,7 +837,7 @@ static void HFilter16_SSE2(uint8_t* p, int stride,
 }
 
 // on three inner edges
-static void VFilter16i_SSE2(uint8_t* p, int stride,
+void VFilter16i_SSE2(uint8_t* p, int stride,
                             int thresh, int ithresh, int hev_thresh) {
   int k;
   __m128i p3, p2, p1, p0;   // loop invariants
@@ -768,7 +870,7 @@ static void VFilter16i_SSE2(uint8_t* p, int stride,
   }
 }
 
-static void HFilter16i_SSE2(uint8_t* p, int stride,
+void HFilter16i_SSE2(uint8_t* p, int stride,
                             int thresh, int ithresh, int hev_thresh) {
   int k;
   __m128i p3, p2, p1, p0;   // loop invariants
@@ -797,7 +899,7 @@ static void HFilter16i_SSE2(uint8_t* p, int stride,
 }
 
 // 8-pixels wide variant, for chroma filtering
-static void VFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
+void VFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
                           int stride, int thresh, int ithresh, int hev_thresh) {
   __m128i mask;
   __m128i t1, p2, p1, p0, q0, q1, q2;
@@ -822,7 +924,7 @@ static void VFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
   STOREUV(q2, u, v, 2 * stride);
 }
 
-static void HFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
+void HFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
                           int stride, int thresh, int ithresh, int hev_thresh) {
   __m128i mask;
   __m128i p3, p2, p1, p0, q0, q1, q2, q3;
@@ -842,7 +944,7 @@ static void HFilter8_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
   Store16x4_SSE2(&q0, &q1, &q2, &q3, u, v, stride);
 }
 
-static void VFilter8i_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
+void VFilter8i_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
                            int stride,
                            int thresh, int ithresh, int hev_thresh) {
   __m128i mask;
@@ -869,7 +971,7 @@ static void VFilter8i_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
   STOREUV(q1, u, v, 1 * stride);
 }
 
-static void HFilter8i_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
+void HFilter8i_SSE2(uint8_t* WEBP_RESTRICT u, uint8_t* WEBP_RESTRICT v,
                            int stride,
                            int thresh, int ithresh, int hev_thresh) {
   __m128i mask;
@@ -1185,6 +1287,9 @@ extern void VP8DspInitSSE2(void);
 
 WEBP_TSAN_IGNORE_FUNCTION void VP8DspInitSSE2(void) {
   VP8Transform = Transform_SSE2;
+#if defined(__wasm_simd128__)
+  VP8TransformDC = TransformDC_WasmSIMD;
+#endif
 #if (USE_TRANSFORM_AC3 == 1)
   VP8TransformAC3 = TransformAC3_SSE2;
 #endif

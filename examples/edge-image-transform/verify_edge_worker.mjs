@@ -5,8 +5,8 @@
 //   2. Bundles `worker.ts` with `esbuild` targeting Cloudflare Workers (`platform: 'neutral'`,
 //      `conditions: ['workerd', 'worker']`, `.wasm` kept as external CompiledWasm imports)
 //      and asserts ZERO Node built-ins, ZERO `WebAssembly.compile`, ZERO `WebAssembly.Module()`!
-//   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all shaken codecs + *_cold split halves:
-//      `fast_codecs.wasm` + `jpeg_fast.wasm` + `mozjpeg_dec.wasm` + `webp_enc.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
+//   3. Verifies the Cloudflare Workers size limit (64 MiB uncompressed) across all 5 static codecs (0 cold splits!):
+//      `fast_codecs.wasm` + `jpeg_fast.wasm` + `mozjpeg_dec.wasm` + `libheif.wasm` + `avif_enc.wasm` + `worker.mjs`!
 //   4. Executes the bundled Worker inside a STRICT `workerd`-faithful lockdown sandbox (BLOCKS
 //      `WebAssembly.Module`, `WebAssembly.compile`, `WebAssembly.compileStreaming`,
 //      `WebAssembly.instantiateStreaming`, `WebAssembly.instantiate(ArrayBuffer)`!).
@@ -36,20 +36,14 @@ const HIRES_TMP = path.join(ROOT, 'out/edge-worker-hires');
 fs.mkdirSync(DIST, { recursive: true });
 fs.mkdirSync(HIRES_TMP, { recursive: true });
 
-// Step 1: Ensure all 6 shaken codecs & workerd vendor glue exist.
+// Step 1: Ensure all 5 static shaken codecs & workerd vendor glue exist.
 const requiredFiles = [
   'wasm/fast_codecs.wasm',
   'wasm/jpeg_fast.wasm',
   'wasm/mozjpeg_dec.wasm',
-  'wasm/webp_enc.wasm',
   'wasm/libheif.wasm',
   'wasm/avif_enc.wasm',
-  'wasm/webp_enc_cold.wasm',
-  'wasm/avif_enc_cold.wasm',
   'vendor/mozjpeg_dec.mjs',
-  'vendor/webp_enc.mjs',
-  'vendor/libheif.mjs',
-  'vendor/avif_enc.mjs',
 ];
 if (requiredFiles.some((f) => !fs.existsSync(path.join(__dirname, f)))) {
   execFileSync(process.execPath, [path.join(__dirname, 'build_codecs.mjs')], { stdio: 'inherit' });
@@ -93,11 +87,11 @@ for (const forbidden of [
 }
 console.log(`[PASS] esbuild Cloudflare Workers bundle clean (0 Node built-ins, 0 WebAssembly.compile/Module): ${bundledJs.length} B raw`);
 
-// Copy shaken .wasm files (plus the *_cold halves of the split codecs) alongside the bundle.
+// Copy the 5 static shaken .wasm files alongside the bundle (0 cold splits!).
 const wasmDir = path.join(DIST, 'wasm');
+fs.rmSync(wasmDir, { recursive: true, force: true });
 fs.mkdirSync(wasmDir, { recursive: true });
-const wasmFiles = ['fast_codecs.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'webp_enc.wasm', 'libheif.wasm', 'avif_enc.wasm',
-  'webp_enc_cold.wasm', 'avif_enc_cold.wasm'];
+const wasmFiles = ['fast_codecs.wasm', 'jpeg_fast.wasm', 'mozjpeg_dec.wasm', 'libheif.wasm', 'avif_enc.wasm'];
 const sizeBreakdown = [];
 let totalRaw = Buffer.byteLength(bundledJs);
 let totalGz = gzipSync(bundledJs, { level: 9 }).length;
@@ -305,20 +299,10 @@ const pixelBombPng = Buffer.from([
 const precompiledModules = Object.fromEntries(wasmFiles.map((wf) =>
   [wf.replace(/\.wasm$/, ''), new WebAssembly.Module(fs.readFileSync(path.join(wasmDir, wf)))]));
 
-// A webp_enc whose every function is a cold-trap stub (profile with nothing executed): the first
-// call through it hits the cold split or `unreachable`, exactly like a real input outside the
-// training profile. Uses the tracked full webp_enc so this runs on a clean checkout.
-const WEBP_ORIG = path.join(__dirname, 'wasm/webp_enc_full.wasm');
+// All-stubs trap build: every fast_codecs export traps, like a real codec failure.
 const emptyProfilePath = path.join(DIST, 'empty_profile.json');
 fs.writeFileSync(emptyProfilePath, JSON.stringify({ executed_funcs: [] }));
 const WS = path.join(ROOT, 'wasmshake');
-// All-cold split pair: every webp_enc function lives in the cold half, so any call loads it.
-const allColdPath = path.join(DIST, 'webp_enc_allcold.wasm');
-execFileSync(WS, ['shake', WEBP_ORIG, '-o', allColdPath, `--profile=${emptyProfilePath}`,
-  '--on-cold=split', `--split-out=${allColdPath.replace(/\.wasm$/, '_cold.wasm')}`, '--quiet']);
-precompiledModules.webp_enc_allcold = new WebAssembly.Module(fs.readFileSync(allColdPath));
-precompiledModules.webp_enc_allcold_cold = new WebAssembly.Module(fs.readFileSync(allColdPath.replace(/\.wasm$/, '_cold.wasm')));
-// All-stubs trap build: every fast_codecs export traps, like a real codec failure.
 const coldTrapPath = path.join(DIST, 'fast_codecs_coldtrap.wasm');
 execFileSync(WS, ['shake', path.join(wasmDir, 'fast_codecs.wasm'), '-o', coldTrapPath, `--profile=${emptyProfilePath}`, '--on-cold=trap', '--quiet']);
 precompiledModules.fast_codecs_coldtrap = new WebAssembly.Module(fs.readFileSync(coldTrapPath));
@@ -330,11 +314,7 @@ const sandboxJs = bundledJs.replace(
 );
 const sandboxEntry = path.join(DIST, 'worker.workerd-sandbox.mjs');
 fs.writeFileSync(sandboxEntry, sandboxJs, 'utf8');
-// Independent worker instances: one whose webp_enc is entirely cold (split), one whose fast_codecs traps.
-const coldLoadSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldload.mjs');
-fs.writeFileSync(coldLoadSandboxEntry, sandboxJs
-  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.webp_enc;/, 'globalThis.__WORKERD_COMPILED_WASM__.webp_enc_allcold;')
-  .replace(/globalThis\.__WORKERD_COMPILED_WASM__\.webp_enc_cold;/, 'globalThis.__WORKERD_COMPILED_WASM__.webp_enc_allcold_cold;'), 'utf8');
+// Independent worker instance whose fast_codecs traps (tests WASMSHAKE_ON_TRAP=error & passthrough fallback).
 const trapSandboxEntry = path.join(DIST, 'worker.workerd-sandbox-coldtrap.mjs');
 fs.writeFileSync(trapSandboxEntry, sandboxJs.replace(
   /globalThis\.__WORKERD_COMPILED_WASM__\.fast_codecs;/, 'globalThis.__WORKERD_COMPILED_WASM__.fast_codecs_coldtrap;'), 'utf8');
@@ -811,24 +791,28 @@ try {
   const peakMiB = peakLinearMemBytes / (1024 * 1024);
   const CF_RAM_CAP_BYTES = 128 * 1024 * 1024;
   assert.ok(peakLinearMemBytes < CF_RAM_CAP_BYTES, `Peak Wasm linear memory ${peakMiB.toFixed(2)} MiB exceeds 128 MiB cap!`);
-  // Test 11: split cold load. webp_enc is entirely in its cold half: the first call loads it,
-  // the worker logs wasmshake.cold_load, and the image is still correct.
+  // Test 11: Direct POST /transform (WebP->WebP zero-copy YUV420 transcode + X-Transform-Ms + Server-Timing)
   {
-    const coldWorker = (await import(pathToFileURL(coldLoadSandboxEntry).href)).default;
-    const logged = [];
-    const origError = console.error;
-    console.error = (msg) => logged.push(String(msg));
-    let r;
-    try {
-      r = await coldWorker.fetch(new Request('https://img.edge.test/image/https://cdn.example.com/photo.png?width=20&format=webp&v=cold'), env, ctx);
-      await Promise.all(pendingWaitUntil.splice(0));
-    } finally {
-      console.error = origError;
-    }
+    const r = await worker.fetch(
+      new Request('https://img.edge.test/transform?width=32&quality=80&format=webp', {
+        method: 'POST',
+        body: new Uint8Array(webpFixture),
+      }),
+      env,
+      ctx,
+    );
     assert.equal(r.status, 200);
-    assert.equal(r.headers.get('x-image-width'), '20');
-    assert.ok(logged.some((l) => l.includes('wasmshake.cold_load') && l.includes('"codec":"webp_enc"')), 'cold load was not logged');
-    console.log(`[PASS] Split cold load: all-cold webp_enc loaded its cold half on first use, logged wasmshake.cold_load, correct 20px WebP`);
+    assert.equal(r.headers.get('content-type'), 'image/webp');
+    assert.equal(r.headers.get('x-image-width'), '32');
+    assert.equal(r.headers.get('x-image-height'), '24');
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.ok(r.headers.get('x-transform-ms') !== null, 'missing x-transform-ms header');
+    assert.ok((r.headers.get('server-timing') || '').includes('transform;dur='), 'missing server-timing header');
+    const outBuf = new Uint8Array(await r.arrayBuffer());
+    const d = parseWebpDimensions(outBuf);
+    assert.equal(d.width, 32);
+    assert.equal(d.height, 24);
+    console.log(`[PASS] POST /transform WebP->WebP YUV420 transcode (32x24, ${outBuf.length} B, x-transform-ms=${r.headers.get('x-transform-ms')} ms)`);
   }
 
   // Test 12: a real trap. Default: serve the original image uncached; WASMSHAKE_ON_TRAP=error: 500.

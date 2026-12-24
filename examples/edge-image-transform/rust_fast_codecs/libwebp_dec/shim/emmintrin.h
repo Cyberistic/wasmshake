@@ -210,4 +210,22 @@ static __inline__ __attribute__((always_inline)) __m128i _mm_srli_epi64(__m128i 
     _WASM_BSR_LANE(12, (n)), _WASM_BSR_LANE(13, (n)), _WASM_BSR_LANE(14, (n)), _WASM_BSR_LANE(15, (n))) \
 )
 
+
+static __inline__ __attribute__((always_inline)) __m128i _mm_max_epi16(__m128i a, __m128i b) { return wasm_i16x8_max(a, b); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_min_epi16(__m128i a, __m128i b) { return wasm_i16x8_min(a, b); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_cmplt_epi8(__m128i a, __m128i b) { return wasm_i8x16_lt(a, b); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_cmplt_epi16(__m128i a, __m128i b) { return wasm_i16x8_lt(a, b); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_cmplt_epi32(__m128i a, __m128i b) { return wasm_i32x4_lt(a, b); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_set_epi8(
+    char e15, char e14, char e13, char e12, char e11, char e10, char e9, char e8,
+    char e7, char e6, char e5, char e4, char e3, char e2, char e1, char e0) {
+  return wasm_i8x16_make(e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11, e12, e13, e14, e15);
+}
+static __inline__ __attribute__((always_inline)) __m128i _mm_set1_epi64x(long long a) { return wasm_i64x2_splat(a); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_set_epi64x(long long e1, long long e0) { return wasm_i64x2_make(e0, e1); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_cvtsi64_si128(long long a) { return wasm_i64x2_make(a, 0); }
+static __inline__ __attribute__((always_inline)) long long _mm_cvtsi128_si64(__m128i a) { return wasm_i64x2_extract_lane(a, 0); }
+static __inline__ __attribute__((always_inline)) __m128i _mm_avg_epu16(__m128i a, __m128i b) { return wasm_u16x8_avgr(a, b); }
+#define _mm_extract_epi16(a, imm) ((int)(uint16_t)wasm_u16x8_extract_lane((a), (imm) & 7))
+
 #endif
